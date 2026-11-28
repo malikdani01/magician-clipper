@@ -47,6 +47,14 @@ export interface PresetSettings {
   stabilization?: boolean
   denoise_cleanup?: boolean
   speed_ramps?: boolean
+  /** Batch 18 (2026-11-28): manual windows + series — optional
+   * here so a cloned job can carry them into the wizard, but a
+   * preset NEVER stores them (they name moments in one specific
+   * source; a preset is meant to be reused across sources). The
+   * preset snapshot in Clipper.tsx leaves them out on purpose. */
+  manual_windows?: { start: number; end: number }[] | null
+  series_parts?: number | null
+  series_title?: string | null
   /** Batch 2 headline look + caption position (2026-11-25); defaults
    * bold_bar / bottom. */
   headline_style: HeadlineStyle

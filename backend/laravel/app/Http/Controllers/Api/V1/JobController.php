@@ -336,6 +336,16 @@ class JobController extends Controller
             ], 422);
         }
 
+        // Batch 18: manual windows and series are per-source
+        // choices — the same windows / parts cannot apply to
+        // several different files. Create one job per file instead.
+        if (! empty($validated['manual_windows']) || ! empty($validated['series_parts'])) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Manual windows and series are not supported for bulk jobs — create one job per file instead.',
+            ], 422);
+        }
+
         if (($sharedError = $this->checkSharedRules($validated)) !== null) {
             return $sharedError;
         }
@@ -487,6 +497,57 @@ class JobController extends Controller
             ], 422);
         }
 
+        // Batch 18: manual windows + series are mutually exclusive,
+        // and manual windows must be ordered, non-overlapping, and
+        // no more than clip_count. The worker renders exactly the
+        // picked windows, so a bad list must fail here, not
+        // mid-render. (Whether a window fits inside the source is
+        // checked by the worker once it has probed the source —
+        // the server cannot know the duration for a link source.)
+        $windows = $validated['manual_windows'] ?? null;
+        $parts = $validated['series_parts'] ?? null;
+        if (! empty($windows) && ! empty($parts)) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Pick either manual windows or a series, not both.',
+            ], 422);
+        }
+        if (! empty($windows)) {
+            if (count($windows) > (int) ($validated['clip_count'] ?? 0)) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => 'Manual windows ('.count($windows).') exceed the clip count ('.$validated['clip_count'].').',
+                ], 422);
+            }
+            $sorted = array_map(fn ($w) => [
+                'start' => (float) $w['start'],
+                'end' => (float) $w['end'],
+            ], $windows);
+            usort($sorted, fn ($a, $b) => $a['start'] <=> $b['start']);
+            $prevEnd = null;
+            foreach ($sorted as $w) {
+                if ($w['start'] >= $w['end']) {
+                    return response()->json([
+                        'error' => 'validation_error',
+                        'message' => 'Each manual window needs a start before its end.',
+                    ], 422);
+                }
+                if ($w['end'] - $w['start'] < 1 || $w['end'] - $w['start'] > 180) {
+                    return response()->json([
+                        'error' => 'validation_error',
+                        'message' => 'Each manual window must be between 1 and 180 seconds long.',
+                    ], 422);
+                }
+                if ($prevEnd !== null && $w['start'] < $prevEnd) {
+                    return response()->json([
+                        'error' => 'validation_error',
+                        'message' => 'Manual windows must not overlap.',
+                    ], 422);
+                }
+                $prevEnd = $w['end'];
+            }
+        }
+
         return null;
     }
 
@@ -543,7 +604,11 @@ class JobController extends Controller
             'aspect_ratio' => $validated['aspect_ratio'],
             // Cast: multipart (FormData) sends numbers as strings; the
             // stored settings must hold real numbers for the UI + worker.
-            'clip_count' => (int) $validated['clip_count'],
+            // Batch 18: a series job renders one clip per part, so its
+            // clip count IS the part count, whatever the client sent.
+            'clip_count' => ! empty($validated['series_parts'])
+                ? (int) $validated['series_parts']
+                : (int) $validated['clip_count'],
             'duration_mode' => $validated['duration_mode'],
             'duration_seconds' => (int) $validated['duration_seconds'],
             'duration_min_seconds' => isset($validated['duration_min_seconds']) ? (int) $validated['duration_min_seconds'] : null,
@@ -659,6 +724,20 @@ class JobController extends Controller
             'stabilization' => $validated['stabilization'] ?? true,
             'denoise_cleanup' => $validated['denoise_cleanup'] ?? true,
             'speed_ramps' => $validated['speed_ramps'] ?? true,
+            // Batch 18 — Workflow: manual windows (stored in the
+            // order given, as floats) + series / parts (title
+            // trimmed, null when empty). Absent on jobs made before
+            // this batch, where the worker auto-selects as before.
+            'manual_windows' => ! empty($validated['manual_windows'])
+                ? array_values(array_map(fn ($w) => [
+                    'start' => (float) $w['start'],
+                    'end' => (float) $w['end'],
+                ], $validated['manual_windows']))
+                : null,
+            'series_parts' => isset($validated['series_parts']) ? (int) $validated['series_parts'] : null,
+            'series_title' => isset($validated['series_title']) && trim($validated['series_title']) !== ''
+                ? trim($validated['series_title'])
+                : null,
             'layout' => $validated['layout'] ?? 'center_crop',
             'content_type' => $validated['content_type'] ?? 'general',
             'quality' => $validated['quality'] ?? 'standard',

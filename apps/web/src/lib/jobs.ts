@@ -335,6 +335,13 @@ export interface JobSettings {
   stabilization?: boolean
   denoise_cleanup?: boolean
   speed_ramps?: boolean
+  /** Batch 18 (2026-11-28): manual windows + series — null on
+   * jobs made before this batch, where the worker auto-selects.
+   * Manual windows render exactly as picked, in the order given;
+   * a series renders one clip per part, in order. */
+  manual_windows?: { start: number; end: number }[] | null
+  series_parts?: number | null
+  series_title?: string | null
   /** Batch 2 headline look + caption position (2026-11-25); absent on
    * older jobs, where the worker uses bold_bar / bottom. */
   headline_style?: string
@@ -616,6 +623,14 @@ export interface CreateJobInput {
    * (Step 2 toggle, default OFF). */
   patternInterrupts?: boolean
   loopPerfect: boolean
+  /** Batch 18 (2026-11-28): manual windows — the exact moments to
+   * clip, in the order given (start/end in seconds). Empty =
+   * auto-select. Series — split the source into N sequential
+   * parts, one clip per part (null = not a series), with an
+   * optional series title (max 100 chars). */
+  manualWindows?: { start: number; end: number }[]
+  seriesParts?: number | null
+  seriesTitle?: string
   /** Batch 2 headline look (see HEADLINE_STYLE_LABELS); default 'bold_bar'. */
   headlineStyle: HeadlineStyle
   /** Batch 2 caption position; default 'bottom'. */
@@ -801,6 +816,21 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   form.append('filler_removal', String(input.fillerRemoval))
   form.append('pattern_interrupts', String(input.patternInterrupts ?? true))
   form.append('loop_perfect', String(input.loopPerfect))
+  // Batch 18: manual windows ride as nested form fields
+  // (manual_windows[0][start]=…) so Laravel reads them as the
+  // same array the JSON path sends; a series rides as two fields.
+  if (input.manualWindows && input.manualWindows.length > 0) {
+    input.manualWindows.forEach((w, i) => {
+      form.append(`manual_windows[${i}][start]`, String(w.start))
+      form.append(`manual_windows[${i}][end]`, String(w.end))
+    })
+  }
+  if (input.seriesParts != null) {
+    form.append('series_parts', String(input.seriesParts))
+    if (input.seriesTitle && input.seriesTitle.trim()) {
+      form.append('series_title', input.seriesTitle.trim().slice(0, 100))
+    }
+  }
   form.append('headline_style', input.headlineStyle)
   form.append('caption_position', input.captionPosition)
   form.append('ost_position', input.ostPosition)
@@ -921,6 +951,19 @@ export async function createJob(
           layout: input.layout,
           content_type: input.contentType,
           quality: input.quality,
+          // Batch 18: the link (JSON) path must carry manual
+          // windows / series too — otherwise a link job would
+          // silently auto-select instead of using the picked
+          // moments (the file path sends them as form fields).
+          manual_windows:
+            input.manualWindows && input.manualWindows.length > 0
+              ? input.manualWindows
+              : null,
+          series_parts: input.seriesParts ?? null,
+          series_title:
+            input.seriesTitle && input.seriesTitle.trim()
+              ? input.seriesTitle.trim().slice(0, 100)
+              : null,
         }),
         signal,
       })

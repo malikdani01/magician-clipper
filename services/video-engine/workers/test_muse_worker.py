@@ -6067,5 +6067,329 @@ class Batch17QualityTests(unittest.TestCase):
                              stats["filter_complex"])
 
 
+class Batch18WorkflowTests(unittest.TestCase):
+    """Batch 18 (2026-11-28): Workflow — Manual window picker,
+    Series / Parts, Posting calendar / queue (the queue is a
+    Laravel feature; its tests live in Batch18Test.php). The
+    worker side pins the exact-window promise: a picked window
+    renders exactly as given — no cleaning, no beat snap, no
+    loop matching, validated against its own length."""
+
+    def _seg(self, start, end, text):
+        words = text.split()
+        span = (end - start) / max(1, len(words))
+        ws = [{"start": start + i * span, "end": start + (i + 1) * span,
+               "word": w} for i, w in enumerate(words)]
+        return {"start": start, "end": end, "text": text, "words": ws}
+
+    def _make_gap_clip(self, path, duration=12):
+        """A real MP4: green frames + tone 0–5s, digital silence
+        5–7s, tone 7–12s. The 2s silence is a cleaning cut for a
+        normal clip — the exact-window test's distinguishing mark."""
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c=green:s=640x360:d={duration}:r=30",
+               "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+               "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=2",
+               "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+               "-filter_complex", "[1:a][2:a][3:a]concat=n=3:v=0:a=1[a]",
+               "-map", "0:v", "-map", "[a]",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+               str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(Path(path).exists())
+
+    # -- parsing ---------------------------------------------------
+
+    def test_manual_windows_parsed_in_order(self):
+        settings = {"manual_windows": [
+            {"start": 30, "end": 45}, {"start": 2, "end": 12}]}
+        self.assertEqual(muse_worker.manual_windows(settings),
+                         [(30.0, 45.0), (2.0, 12.0)])
+        self.assertEqual(muse_worker.manual_windows({}), [])
+        self.assertEqual(muse_worker.manual_windows({"manual_windows": None}), [])
+
+    def test_manual_windows_skips_malformed_entries(self):
+        settings = {"manual_windows": [
+            {"start": 5, "end": 10}, "nope", {"start": 20}, {"end": 30}]}
+        self.assertEqual(muse_worker.manual_windows(settings), [(5.0, 10.0)])
+
+    def test_series_plan_parsing(self):
+        self.assertEqual(
+            muse_worker.series_plan({"series_parts": 3, "series_title": "My Series"}),
+            (3, "My Series"))
+        self.assertEqual(muse_worker.series_plan({"series_parts": 3}), (3, None))
+        self.assertIsNone(muse_worker.series_plan({}))
+        self.assertIsNone(muse_worker.series_plan({"series_parts": 1}))
+        self.assertIsNone(muse_worker.series_plan({"series_parts": 11}))
+
+    def test_fmt_mmss(self):
+        self.assertEqual(muse_worker._fmt_mmss(5), "0:05")
+        self.assertEqual(muse_worker._fmt_mmss(70), "1:10")
+        self.assertEqual(muse_worker._fmt_mmss(125.6), "2:06")
+
+    def test_series_clip_title(self):
+        self.assertEqual(
+            muse_worker._series_clip_title((3, "My Series"), 1, "9:16", 1),
+            "My Series — Part 1 of 3")
+        self.assertEqual(
+            muse_worker._series_clip_title((3, None), 2, "9:16", 1),
+            "Part 2 of 3")
+        self.assertEqual(
+            muse_worker._series_clip_title((3, None), 2, "16:9", 2),
+            "Part 2 of 3 (16:9)")
+
+    # -- clip building ----------------------------------------------
+
+    def test_manual_clips_exact_bounds_and_no_score(self):
+        segments = [self._seg(0.0, 12.0, "Hello world this is a test clip here")]
+        clips = muse_worker.build_manual_clips(
+            [(30.0, 45.0), (2.0, 12.0)], segments, 120.0)
+        self.assertEqual(len(clips), 2)
+        # Order given, not sorted — the worker renders as picked.
+        self.assertEqual((clips[0]["start"], clips[0]["end"]), (30.0, 45.0))
+        self.assertEqual((clips[1]["start"], clips[1]["end"]), (2.0, 12.0))
+        self.assertEqual(clips[1]["duration"], 10.0)
+        for c in clips:
+            self.assertIsNone(c["score"])
+            self.assertIn("manual_window", c["signals"])
+            self.assertTrue(c["_exact_window"])
+        # The second window's text comes from its own transcript.
+        self.assertIn("Hello world", clips[1]["text"])
+
+    def test_manual_clips_out_of_range_raise(self):
+        segments = [self._seg(0.0, 12.0, "Hello world")]
+        with self.assertRaises(RuntimeError):
+            muse_worker.build_manual_clips([(100.0, 120.0)], segments, 60.0)
+        with self.assertRaises(RuntimeError):
+            muse_worker.build_manual_clips([(10.0, 5.0)], segments, 60.0)
+
+    def test_series_split_boundaries(self):
+        segments = [self._seg(0.0, 90.0, "One long story told in three parts here")]
+        clips = muse_worker.build_series_clips(90.0, 3, segments)
+        self.assertEqual(len(clips), 3)
+        self.assertEqual([(c["start"], c["end"]) for c in clips],
+                         [(0.0, 30.0), (30.0, 60.0), (60.0, 90.0)])
+        self.assertEqual([c["reason"] for c in clips],
+                         ["Part 1 of 3 — sequential series split.",
+                          "Part 2 of 3 — sequential series split.",
+                          "Part 3 of 3 — sequential series split."])
+        for c in clips:
+            self.assertIsNone(c["score"])
+            self.assertIn("series_part", c["signals"])
+            self.assertTrue(c["_exact_window"])
+        # No overlap, no gap, in order.
+        for a, b in zip(clips, clips[1:]):
+            self.assertEqual(a["end"], b["start"])
+
+    def test_series_last_part_ends_exactly_at_source(self):
+        # 100s / 3 parts: rounding must not drift the last end.
+        clips = muse_worker.build_series_clips(100.0, 3, [])
+        self.assertEqual(clips[-1]["end"], 100.0)
+        self.assertAlmostEqual(clips[0]["duration"], 100.0 / 3, places=2)
+
+    def test_series_too_short_raises(self):
+        with self.assertRaises(RuntimeError):
+            muse_worker.build_series_clips(2.0, 3, [])
+
+    # -- render integration ------------------------------------------
+
+    def test_exact_window_render_keeps_silence(self):
+        """The 2s silence inside the window is a cleaning cut for a
+        normal clip — an exact window must keep it (12s out)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_gap_clip(src)
+            info = muse_worker.probe_summary(src)
+            segments = [self._seg(0.0, 12.0,
+                                  "Tone then silence then tone again here")]
+            clip = {"start": 0.0, "end": 12.0, "_exact_window": True}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_mode="minimum", duration_seconds=10,
+                                 clip_count=1, layout="center_crop",
+                                 captions_enabled=False, auto_zoom=False,
+                                 silence_removal=True, filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, segments,
+                                    out, info, tmp)
+            self.assertTrue(out.exists())
+            stats = clip["_batch1_stats"]
+            self.assertEqual(stats.get("silence_trimmed", 0.0), 0.0)
+            validated = muse_worker.validate_clip(
+                out, {"settings": dict(settings, duration_mode="exact",
+                                       duration_seconds=12.0)}, info)
+            self.assertAlmostEqual(validated["duration"], 12.0, delta=0.5)
+
+    def test_same_window_without_flag_is_cleaned(self):
+        """Control for the test above: the same window, same
+        settings, WITHOUT the flag is cleaned to ~10s — the flag
+        is what preserves the picked bounds, not the settings."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_gap_clip(src)
+            info = muse_worker.probe_summary(src)
+            segments = [self._seg(0.0, 12.0,
+                                  "Tone then silence then tone again here")]
+            clip = {"start": 0.0, "end": 12.0}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_mode="minimum", duration_seconds=10,
+                                 clip_count=1, layout="center_crop",
+                                 captions_enabled=False, auto_zoom=False,
+                                 silence_removal=True, filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, segments,
+                                    out, info, tmp)
+            stats = clip["_batch1_stats"]
+            self.assertGreater(stats.get("silence_trimmed", 0.0), 1.0)
+            validated = muse_worker.validate_clip(out, {"settings": settings}, info)
+            self.assertAlmostEqual(validated["duration"], 10.0, delta=0.5)
+
+    def test_validate_clip_exact_window_expectation(self):
+        """A 12s picked window fails the job's exact-20s validation
+        but passes the per-clip expectation process_job uses."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_gap_clip(src)
+            info = muse_worker.probe_summary(src)
+            segments = [self._seg(0.0, 12.0, "Tone then silence then tone")]
+            clip = {"start": 0.0, "end": 12.0, "_exact_window": True}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_mode="exact", duration_seconds=20,
+                                 clip_count=1, layout="center_crop",
+                                 captions_enabled=False, auto_zoom=False,
+                                 silence_removal=False, filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, segments,
+                                    out, info, tmp)
+            with self.assertRaises(RuntimeError):
+                muse_worker.validate_clip(out, {"settings": settings}, info)
+            validated = muse_worker.validate_clip(
+                out, {"settings": dict(settings, duration_seconds=12.0)}, info)
+            self.assertAlmostEqual(validated["duration"], 12.0, delta=0.5)
+
+    def _run_process_job_note(self, job, api):
+        """process_job with every heavy step stubbed (same shape as
+        BrandAssetsTests._run_process_job): the fake render copies a
+        real clip so the upload really runs and the Ready note is
+        recorded on the FakeApi. Used only to pin the note text."""
+        segments = [self._seg(10.0, 30.0, "One good story here now.")]
+        energy = [0.05] * 200
+        real_probe = muse_worker.probe_summary
+
+        def fake_probe(path):
+            if str(path) == "/tmp/fake-source.mp4":
+                return {"duration": 200.0, "width": 576, "height": 1280,
+                        "video_codec": "h264", "fps": 30.0,
+                        "has_audio": True}
+            return real_probe(path)
+
+        def fake_extract_audio(source, wav_path):
+            Path(wav_path).write_bytes(b"\x00" * (44 + 200 * 32000))
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            fixture = tmp / "fixture.mp4"
+            self._make_gap_clip(fixture)
+
+            def fake_render_clip(source, clip, settings, segs, out_path,
+                                 source_info, job_dir, music_bed_path=None):
+                Path(out_path).write_bytes(fixture.read_bytes())
+
+            with mock.patch.object(muse_worker, "acquire_source",
+                                   return_value=(Path("/tmp/fake-source.mp4"),
+                                                 "stubbed")), \
+                mock.patch.object(muse_worker, "probe_summary",
+                                  side_effect=fake_probe), \
+                mock.patch.object(muse_worker, "extract_audio",
+                                  side_effect=fake_extract_audio), \
+                mock.patch.object(muse_worker, "transcribe",
+                                  return_value=segments), \
+                mock.patch.object(muse_worker, "wav_rms_profile",
+                                  return_value=energy), \
+                mock.patch.object(muse_worker, "face_profile",
+                                  return_value=[]), \
+                mock.patch.object(muse_worker, "render_clip",
+                                  side_effect=fake_render_clip), \
+                mock.patch.object(muse_worker, "validate_clip",
+                                  return_value={"duration": 20.0, "width": 1080,
+                                                "height": 1920,
+                                                "size_bytes": 1234}), \
+                mock.patch.object(muse_worker, "extract_thumbnail",
+                                  return_value=None):
+                muse_worker.process_job(api, job)
+
+    def _ready_note(self, api):
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        return ready[0].get("note") or ""
+
+    def test_process_job_series_note_leads_with_series_line(self):
+        """The note is truncated at 1000 chars by set_status, and
+        the enhancement lines alone can fill it — the mode line
+        (what was clipped) must LEAD the note, or it is cut off
+        (proof job 113's first Ready note lost its Series line
+        exactly that way)."""
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(clip_count=3, duration_seconds=20,
+                                     series_parts=3,
+                                     series_title="Test Series")}
+        api = FakeApi(job)
+        self._run_process_job_note(job, api)
+        note = self._ready_note(api)
+        self.assertTrue(
+            note.startswith("Series: 3 parts — “Test Series”"),
+            note[:120])
+
+    def test_process_job_manual_note_leads_with_manual_line(self):
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=2, duration_seconds=20,
+                   manual_windows=[{"start": 2, "end": 12},
+                                   {"start": 30, "end": 45}])}
+        api = FakeApi(job)
+        self._run_process_job_note(job, api)
+        note = self._ready_note(api)
+        self.assertTrue(
+            note.startswith(
+                "Manual windows: 2 picked by you (0:02–0:12, 0:30–0:45)."),
+            note[:120])
+
+    def test_upload_clip_omits_score_when_none(self):
+        """Regression (2026-11-28): proof job 113 FAILED its first
+        upload with HTTP 422 — a series clip's score is None on
+        purpose (never scored), and str(None) sent the literal
+        string "None", which the backend rejects (numeric, max 1).
+        The field must be omitted, so the backend stores NULL and
+        the UI shows "Not scored yet"."""
+        captured = {}
+
+        class FakeResp:
+            status_code = 201
+            text = "{}"
+
+            def json(self):
+                return {"clip": {"id": 7}}
+
+        class FakeRequests:
+            def request(self, method, url, headers=None, **kwargs):
+                captured["data"] = kwargs.get("data")
+                return FakeResp()
+
+        api = muse_worker.JobApi("test-key")
+        api._requests = FakeRequests()
+        with tempfile.TemporaryDirectory() as tmp:
+            clip_path = Path(tmp) / "clip_01.mp4"
+            clip_path.write_bytes(b"fake mp4")
+            api.upload_clip(1, clip_path,
+                            {"title": "Part 1 of 3", "score": None})
+            self.assertNotIn("score", captured["data"])
+            self.assertEqual(captured["data"]["title"], "Part 1 of 3")
+            # A real numeric score still travels as a plain string.
+            api.upload_clip(1, clip_path, {"title": "Clip 1", "score": 0.82})
+            self.assertEqual(captured["data"]["score"], "0.82")
+
+
 if __name__ == "__main__":
     unittest.main()

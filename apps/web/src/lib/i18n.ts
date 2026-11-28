@@ -27,6 +27,7 @@ export type TranslationKey =
   | 'navCaptionsStudio'
   | 'navBrandKit'
   | 'navExportHistory'
+  | 'navPostingSchedule'
   | 'navUsageCredits'
   | 'navSettings'
   | 'navHelpSupport'
@@ -176,6 +177,7 @@ const EN: Record<TranslationKey, string> = {
   navCaptionsStudio: 'Captions Studio',
   navBrandKit: 'Brand Kit',
   navExportHistory: 'Export History',
+  navPostingSchedule: 'Posting Schedule',
   navUsageCredits: 'Usage & Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Help & Support',
@@ -328,6 +330,7 @@ const UR: Partial<Record<TranslationKey, string>> = {
   navCaptionsStudio: 'Captions Studio',
   navBrandKit: 'Brand Kit',
   navExportHistory: 'Export History',
+  navPostingSchedule: 'Posting Schedule',
   navUsageCredits: 'Usage aur Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Madad aur Support',

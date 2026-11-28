@@ -21,6 +21,10 @@ import { formatBytes } from '../lib/format'
 import { formatDuration } from '../lib/format'
 import { API_URL, engineHealth, getToken, laravelHealth, type EngineHealth, type LaravelHealth } from '../lib/api'
 import { listJobs, type Job, type JobClip } from '../lib/jobs'
+import {
+  listScheduledPosts,
+  type ScheduledPost,
+} from '../lib/schedule'
 import { fetchPerformanceInsights, fetchSettingsInsights, type PerformanceInsights, type SettingsInsights } from '../lib/insights'
 import { getCaptionStyle } from '../lib/captionStyles'
 import { LAYOUT_LABELS } from '../lib/jobs'
@@ -89,6 +93,11 @@ export function DashboardPage() {
   const [stats, setStats] = useState<UserStats | null>(null)
   // Top clips + recent activity — frontend-only, from real job data.
   const [recentJobs, setRecentJobs] = useState<Job[]>([])
+  // Batch 18 (2026-11-28): the single next scheduled post
+  // (?upcoming=1). Null = none scheduled (honest zero state);
+  // `loaded` distinguishes "none" from "still loading".
+  const [nextPost, setNextPost] = useState<ScheduledPost | null>(null)
+  const [nextPostLoaded, setNextPostLoaded] = useState(false)
   // Batch 10 (2026-11-25): admin announcement banner — dismissible
   // for this session only (useState, no persistence). Null/empty =
   // no banner.
@@ -116,6 +125,12 @@ export function DashboardPage() {
     })
     listJobs({ status: 'all', perPage: 20 }).then(({ jobs }) => {
       if (!cancelled) setRecentJobs(jobs)
+    })
+    listScheduledPosts({ upcoming: true }).then((rows) => {
+      if (!cancelled) {
+        setNextPost(rows[0] ?? null)
+        setNextPostLoaded(true)
+      }
     })
     fetchSettingsInsights().then((rows) => {
       if (!cancelled) setInsights(rows)
@@ -548,6 +563,49 @@ export function DashboardPage() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Batch 18 (2026-11-28): next scheduled post — the single
+          next row from the queue (?upcoming=1). An honest zero
+          state when none, never fabricated data. */}
+      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold text-white">Next scheduled post</h2>
+          <Link to="/schedule" className="text-sm font-medium text-brand-light hover:underline">
+            View schedule →
+          </Link>
+        </div>
+        {!nextPostLoaded ? (
+          <p className="mt-2 text-sm text-[var(--color-text-muted)]">Loading…</p>
+        ) : nextPost === null ? (
+          <p className="mt-2 text-sm text-[var(--color-text-muted)]">
+            No posts scheduled yet — schedule one from a Ready clip on its job
+            page.
+          </p>
+        ) : (
+          <p className="mt-2 text-sm text-white">
+            {nextPost.clip_title ?? `Clip #${nextPost.clip_id}`} ·{' '}
+            {nextPost.platform === 'tiktok' ? 'TikTok' : 'Instagram'} ·{' '}
+            {new Date(nextPost.scheduled_at).toLocaleString(undefined, {
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
+            {nextPost.job_id != null ? (
+              <>
+                {' · '}
+                <Link
+                  to={`/jobs/${nextPost.job_id}`}
+                  className="text-brand-light hover:underline"
+                >
+                  Job #{nextPost.job_id}
+                </Link>
+              </>
+            ) : null}
+          </p>
+        )}
       </div>
 
       {/* Batch 4: "What works best" — the top caption style, layout and

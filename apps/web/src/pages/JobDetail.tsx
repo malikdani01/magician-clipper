@@ -27,6 +27,13 @@ import { ViralChecklist } from '../components/ViralChecklist'
 import { CaptionStylePicker } from '../components/StylePicker'
 import { CAPTION_STYLES, getCaptionStyle } from '../lib/captionStyles'
 import { formatBytes, formatDuration } from '../lib/format'
+import {
+  createScheduledPost,
+  listScheduledPosts,
+  updateScheduledPost,
+  type ScheduledPost,
+  type ScheduledPostPlatform,
+} from '../lib/schedule'
 import { VIRAL_TONE_CLASS, viralScore } from '../lib/viralScore'
 import {
   cancelJob,
@@ -137,6 +144,28 @@ function settingRows(job: Job): Array<[string, string]> {
     ['Stabilization', s.stabilization ? 'On' : 'Off'],
     ['Denoise + voice cleanup', s.denoise_cleanup ? 'On' : 'Off'],
     ['Speed ramps', s.speed_ramps ? 'On' : 'Off'],
+    // Batch 18 (2026-11-28) — manual windows + series. Absent on
+    // older jobs means the job auto-selected (the Batch 16 honest
+    // pattern: absent shows Off, never a mode that did not run).
+    // Windows list in the order picked, as minutes:seconds.
+    [
+      'Manual windows',
+      Array.isArray(s.manual_windows) && s.manual_windows.length > 0
+        ? s.manual_windows
+            .map((w) => `${formatDuration(w.start)}–${formatDuration(w.end)}`)
+            .join(', ')
+        : 'Off',
+    ],
+    [
+      'Series',
+      typeof s.series_parts === 'number' && s.series_parts >= 2
+        ? `${s.series_parts} parts${
+            typeof s.series_title === 'string' && s.series_title.trim()
+              ? ` — “${s.series_title.trim()}”`
+              : ''
+          }`
+        : 'Off',
+    ],
     // Batch 2 (2026-11-25) — absent on older jobs means the defaults
     // (bold bar, bottom), which is what the worker renders for them.
     [
@@ -1019,6 +1048,168 @@ function PostedResultsForm({ clip, onSaved }: { clip: JobClip; onSaved: () => vo
 }
 
 /**
+ * Batch 18 (2026-11-28): schedule a Ready clip for posting —
+ * scheduling side ONLY. Nothing posts automatically: the user
+ * picks a platform + future date/time, the row lands in the
+ * Posting Schedule queue, they post it themselves from their
+ * phone, then mark it Posted there (or Cancel it here). One
+ * active schedule per clip per platform — the server enforces
+ * it with a 422, and the form pre-checks it too. The picked
+ * local time is sent as an ISO UTC string so the stored time
+ * is the time the user meant, whatever the server's timezone.
+ */
+function ClipScheduleForm({
+  clip,
+  jobPlatform,
+  schedules,
+  onChanged,
+}: {
+  clip: JobClip
+  jobPlatform: string
+  schedules: ScheduledPost[]
+  onChanged: () => void
+}) {
+  const active = schedules.filter(
+    (p) => p.clip_id === clip.id && p.status === 'scheduled',
+  )
+  const [platform, setPlatform] = useState<ScheduledPostPlatform>(
+    jobPlatform === 'instagram' ? 'instagram' : 'tiktok',
+  )
+  const [when, setWhen] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const alreadyScheduled = active.some((p) => p.platform === platform)
+  // datetime-local needs a LOCAL "now" for its min (an ISO string
+  // would be UTC and let past local times through).
+  const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16)
+
+  const schedule = async () => {
+    if (!when) {
+      setError('Pick a date and time first.')
+      return
+    }
+    if (new Date(when).getTime() <= Date.now()) {
+      setError('Pick a future date and time.')
+      return
+    }
+    setSaving(true)
+    setError(null)
+    const result = await createScheduledPost(
+      clip.id,
+      platform,
+      new Date(when).toISOString(),
+    )
+    setSaving(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setWhen('')
+    onChanged()
+  }
+
+  const cancel = async (id: number) => {
+    setSaving(true)
+    setError(null)
+    const result = await updateScheduledPost(id, { status: 'cancelled' })
+    setSaving(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    onChanged()
+  }
+
+  const formatWhen = (iso: string) =>
+    new Date(iso).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+
+  return (
+    <div className="w-full rounded-xl border border-ink-border bg-ink-panel p-4">
+      <h3 className="text-sm font-semibold text-white">Schedule post</h3>
+      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+        Posting is manual — schedule here, post from your phone, then mark
+        Posted on the Posting Schedule page. Nothing is posted automatically.
+      </p>
+      {active.length > 0 ? (
+        <ul className="mt-3 space-y-1">
+          {active.map((p) => (
+            <li key={p.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-300">
+                Scheduled · {formatWhen(p.scheduled_at)}
+              </span>
+              <span className="text-xs text-[var(--color-text-muted)]">
+                {p.platform === 'tiktok' ? 'TikTok' : 'Instagram'}
+              </span>
+              <Link to="/schedule" className="text-xs text-white underline">
+                View schedule
+              </Link>
+              <button
+                type="button"
+                onClick={() => void cancel(p.id)}
+                disabled={saving}
+                className="text-xs text-[var(--color-text-muted)] underline disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-xs text-[var(--color-text-muted)]">
+          Platform
+          <select
+            value={platform}
+            onChange={(e) =>
+              setPlatform(e.target.value as ScheduledPostPlatform)
+            }
+            aria-label="Platform to schedule on"
+            className="rounded-xl border border-ink-border bg-ink-panel px-3 py-2 text-sm text-white"
+          >
+            <option value="tiktok">TikTok</option>
+            <option value="instagram">Instagram</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-[var(--color-text-muted)]">
+          Date and time
+          <input
+            type="datetime-local"
+            value={when}
+            min={nowLocal}
+            onChange={(e) => setWhen(e.target.value)}
+            aria-label="Date and time to post"
+            className="rounded-xl border border-ink-border bg-ink-panel px-3 py-2 text-sm text-white"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => void schedule()}
+          disabled={saving || alreadyScheduled}
+          className="rounded-xl border border-ink-border px-4 py-2 text-sm font-semibold text-white hover:bg-ink-panel2 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {saving ? 'Scheduling…' : 'Schedule post'}
+        </button>
+      </div>
+      {alreadyScheduled ? (
+        <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+          Already scheduled on {platform === 'tiktok' ? 'TikTok' : 'Instagram'} —
+          cancel it above to pick a different time, or choose the other platform.
+        </p>
+      ) : null}
+      {error ? <p className="mt-2 text-xs text-red-400">{error}</p> : null}
+    </div>
+  )
+}
+
+/**
  * Batch 14: what the system read from the pasted brief — the
  * deterministic parse (CampaignBriefParser), shown with priority
  * (Required vs Optional). Only renders when the job has a parse
@@ -1403,6 +1594,14 @@ export function JobDetailPage() {
   const [previewingClip, setPreviewingClip] = useState<JobClip | null>(null)
   // Batch 9: bulk re-render selection (checkboxes on the clip cards).
   const [selectedClips, setSelectedClips] = useState<ReadonlySet<number>>(new Set())
+  // Batch 18 (2026-11-28): this job's scheduled posts, for the
+  // per-clip "Schedule post" forms below (one fetch per job, not
+  // per clip — each form filters by its own clip id).
+  const [jobSchedules, setJobSchedules] = useState<ScheduledPost[]>([])
+  const fetchJobSchedules = useCallback(async () => {
+    if (!Number.isInteger(jobId) || jobId <= 0) return
+    setJobSchedules(await listScheduledPosts({ jobId }))
+  }, [jobId])
   const toggleClipSelected = (id: number) =>
     setSelectedClips((current) => {
       const next = new Set(current)
@@ -1436,7 +1635,8 @@ export function JobDetailPage() {
     setError(null)
     setLoading(true)
     void fetchJob()
-  }, [fetchJob])
+    void fetchJobSchedules()
+  }, [fetchJob, fetchJobSchedules])
 
   // Poll every 5s while the job is still running; stop on terminal states.
   useEffect(() => {
@@ -1576,9 +1776,18 @@ export function JobDetailPage() {
   // variant whose parent is missing still shows, at the end, instead
   // of vanishing.
   const orderedClips = (() => {
+    // Batch 18: a series lists in PART order (source time), not
+    // viral-score order — "Part 2 of 3" must sit after Part 1.
+    const isSeries =
+      typeof job.settings?.series_parts === 'number' &&
+      job.settings.series_parts >= 2
     const originals = [...job.clips]
       .filter((c) => c.variant_of_clip_id == null)
-      .sort((a, b) => (b.score ?? -1) - (a.score ?? -1))
+      .sort((a, b) =>
+        isSeries
+          ? (a.start_seconds ?? 0) - (b.start_seconds ?? 0)
+          : (b.score ?? -1) - (a.score ?? -1),
+      )
     const ordered = originals.flatMap((o) => [
       o,
       ...job.clips
@@ -1795,6 +2004,19 @@ export function JobDetailPage() {
                 Shorter clips or a longer, talk-heavy source fits more.
               </p>
             ) : null}
+            {/* Batch 18: a series groups its clips with part
+                numbers — the list below is in part order. */}
+            {typeof job.settings?.series_parts === 'number' &&
+            job.settings.series_parts >= 2 ? (
+              <p className="mt-2 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/10 px-3 py-2 text-xs text-fuchsia-200">
+                Series — {job.settings.series_parts} parts
+                {typeof job.settings.series_title === 'string' &&
+                job.settings.series_title.trim()
+                  ? ` — “${job.settings.series_title.trim()}”`
+                  : ''}
+                . One clip per part, in order.
+              </p>
+            ) : null}
             {selectedClips.size > 0 && !rerenderOff ? (
               <BulkRerenderBar
                 clipIds={[...selectedClips]}
@@ -1980,6 +2202,17 @@ export function JobDetailPage() {
                     <PostCaptionCard clip={clip} />
                     {/* Batch 15: user-entered posted results. */}
                     <PostedResultsForm clip={clip} onSaved={() => void fetchJob()} />
+                    {/* Batch 18: schedule this Ready clip for
+                        posting (scheduling only — nothing posts
+                        automatically). */}
+                    {clip.status === 'ready' ? (
+                      <ClipScheduleForm
+                        clip={clip}
+                        jobPlatform={job.settings?.platform ?? 'tiktok'}
+                        schedules={jobSchedules}
+                        onChanged={() => void fetchJobSchedules()}
+                      />
+                    ) : null}
                   </li>
                     )
                   })}

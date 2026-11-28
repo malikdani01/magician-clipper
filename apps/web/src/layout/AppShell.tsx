@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
+  CalendarDays,
   CreditCard,
   Crown,
   HelpCircle,
@@ -33,6 +34,9 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // here; their routes redirect to /clipper, /jobs or /settings.
   { to: '/clipper', labelKey: 'navAiClipper', icon: Wand2 },
   { to: '/jobs', labelKey: 'navMyProjects', icon: ListVideo },
+  // Batch 18 (2026-11-28): posting schedule — the queue for
+  // scheduled posts (scheduling only, no auto-posting).
+  { to: '/schedule', labelKey: 'navPostingSchedule', icon: CalendarDays },
   { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   { to: '/brand-kit', labelKey: 'navBrandKit', icon: Palette },

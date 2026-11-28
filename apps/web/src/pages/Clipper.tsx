@@ -31,7 +31,7 @@ import {
 import { CaptionStylePreview } from '../components/CaptionStylePreview'
 import { Dropdown } from '../components/Dropdown'
 import { API_URL, ENGINE_URL, extractAudio, fetchMyPlan, probeVideo, type ProbeResult } from '../lib/api'
-import { formatBytes, formatDuration } from '../lib/format'
+import { formatBytes, formatDuration, parseMmss } from '../lib/format'
 import {
   CAPTION_LANGUAGES,
   CAPTION_POSITION_LABELS,
@@ -384,6 +384,18 @@ export function ClipperPage() {
   const [durationMinText, setDurationMinText] = useState(() => String(spec.durationMinSeconds))
   const [durationMaxText, setDurationMaxText] = useState(() => String(spec.durationMaxSeconds))
   const [durationRangeError, setDurationRangeError] = useState<string | null>(null)
+  // Batch 18 (2026-11-28): manual windows + series — two
+  // collapsible sections (collapsed by default, Batch 13
+  // declutter direction). The text rows live here; the spec only
+  // ever holds VALID windows (parsed seconds), so a half-typed
+  // row can never be submitted — the error below blocks Continue
+  // until every row is a real start < end pair. A stored project
+  // from before this batch has no manualWindows/series fields,
+  // so every read below uses ?? fallbacks.
+  const [manualOpen, setManualOpen] = useState(false)
+  const [seriesOpen, setSeriesOpen] = useState(false)
+  const [windowTexts, setWindowTexts] = useState<{ start: string; end: string }[]>([])
+  const [manualError, setManualError] = useState<string | null>(null)
   // The caption style lives on ClipSpec now (a REAL style id) — the
   // old wizard-local legacy preset state is gone (Batch 9 unification).
   // Batch 11: the user's export cap (720 Free / 1080 paid), from
@@ -534,10 +546,25 @@ export function ClipperPage() {
    * derived flag blocks Continue until they are filled in. */
   const campaignInvalid =
     spec.jobType === 'campaign' && spec.campaignRequirements.trim() === ''
+  // Batch 18: derived checks — a clip-count edit made AFTER
+  // picking windows/parts must not silently break the mode (the
+  // text-level errors live in manualError, set while typing).
+  const manualWindows = spec.manualWindows ?? []
+  const seriesParts = spec.seriesParts ?? null
+  const manualCountError =
+    manualWindows.length > 0 && manualWindows.length > spec.clipCount
+  const manualDurationError =
+    probe?.duration_seconds != null &&
+    manualWindows.some((w) => w.end > (probe.duration_seconds as number))
+  const seriesCountError = seriesParts != null && spec.clipCount !== seriesParts
   const specValid =
     clipCountError === null &&
     durationError === null &&
     durationRangeError === null &&
+    manualError === null &&
+    !manualCountError &&
+    !manualDurationError &&
+    !seriesCountError &&
     !campaignInvalid
   // Batch 10 (2026-11-25): platform gating. A feature is off ONLY
   // when the payload says so (`=== false`) — while the payload is
@@ -693,6 +720,59 @@ export function ClipperPage() {
     // Batch 15: loop-perfect (pattern interrupts have no wizard
     // toggle — always ON, so there is nothing to restore).
     if (typeof s.loop_perfect === 'boolean') patch.loopPerfect = s.loop_perfect
+    // Batch 18: manual windows + series — only a CLONED job can
+    // carry them (a preset never stores them: they name moments
+    // in one specific source). A valid set also sets the clip
+    // count (one clip per window / part) and clears the other
+    // mode; a job without them resets the wizard to auto-select.
+    // (The server validated these at creation, so no overlap
+    // re-check here — the duration bound is re-checked live by
+    // specValid against this wizard's probe.)
+    const storedWindows = Array.isArray(s.manual_windows)
+      ? s.manual_windows.filter(
+          (w): w is { start: number; end: number } =>
+            w != null &&
+            typeof w.start === 'number' &&
+            typeof w.end === 'number' &&
+            w.start < w.end,
+        )
+      : []
+    if (storedWindows.length > 0 && storedWindows.length <= 20) {
+      patch.manualWindows = storedWindows
+      patch.seriesParts = null
+      patch.seriesTitle = ''
+      patch.clipCount = storedWindows.length
+      setClipCountText(String(storedWindows.length))
+      setClipCountError(null)
+      setWindowTexts(
+        storedWindows.map((w) => ({
+          start: formatDuration(w.start),
+          end: formatDuration(w.end),
+        })),
+      )
+      setManualError(null)
+    } else if (
+      typeof s.series_parts === 'number' &&
+      Number.isInteger(s.series_parts) &&
+      s.series_parts >= 2 &&
+      s.series_parts <= 10
+    ) {
+      patch.seriesParts = s.series_parts
+      patch.seriesTitle =
+        typeof s.series_title === 'string' ? s.series_title.slice(0, 100) : ''
+      patch.manualWindows = []
+      patch.clipCount = s.series_parts
+      setClipCountText(String(s.series_parts))
+      setClipCountError(null)
+      setWindowTexts([])
+      setManualError(null)
+    } else {
+      patch.manualWindows = []
+      patch.seriesParts = null
+      patch.seriesTitle = ''
+      setWindowTexts([])
+      setManualError(null)
+    }
     // Batch 2 (2026-11-25): headline look + caption position.
     if (s.headline_style === 'bold_bar' || s.headline_style === 'lower_third' || s.headline_style === 'big_centre') {
       patch.headlineStyle = s.headline_style
@@ -892,6 +972,10 @@ export function ClipperPage() {
     // loop-perfect comes from the Step 2 toggle (default OFF).
     pattern_interrupts: true,
     loop_perfect: spec.loopPerfect ?? false,
+    // Batch 18: manual windows + series are deliberately NOT in
+    // the preset snapshot — they name moments in ONE specific
+    // source, and a preset is meant to be reused across sources.
+    // (A cloned job still carries them — see applySettings.)
     headline_style: spec.headlineStyle ?? 'bold_bar',
     caption_position: spec.captionPosition ?? 'bottom',
     ost_position: spec.ostPosition ?? defaultOstPosition(spec.headlineStyle ?? 'bold_bar'),
@@ -1004,6 +1088,12 @@ export function ClipperPage() {
       fillerRemoval: spec.fillerRemoval ?? true,
       patternInterrupts: true,
       loopPerfect: spec.loopPerfect ?? false,
+      // Batch 18: manual windows (one clip per picked window, in
+      // the order given) or a series (one clip per part). Empty /
+      // null = auto-select, unchanged behaviour.
+      manualWindows: manualWindows.length > 0 ? manualWindows : undefined,
+      seriesParts: seriesParts ?? null,
+      seriesTitle: (spec.seriesTitle ?? '').trim(),
       headlineStyle: spec.headlineStyle ?? 'bold_bar',
       captionPosition: spec.captionPosition ?? 'bottom',
       ostPosition: spec.ostPosition ?? defaultOstPosition(spec.headlineStyle ?? 'bold_bar'),
@@ -1043,6 +1133,94 @@ export function ClipperPage() {
       return
     }
     navigate(`/jobs/${result.job.id}`)
+  }
+
+  /**
+   * Batch 18 (2026-11-28): manual windows. Validates the typed
+   * rows (mm:ss, start < end, inside the probed duration when
+   * known, no overlap, count ≤ clip count) and only then writes
+   * them to the spec — the spec never holds an invalid window.
+   * A valid set clears the series (the two modes exclude each
+   * other) and the clip count follows the window count, one clip
+   * per window. An empty list means auto-select (unchanged).
+   * Link sources have no probe, so the duration bound is skipped
+   * client-side and the worker validates instead (and fails the
+   * job honestly if a window is outside the source).
+   */
+  const applyManualTexts = (texts: { start: string; end: string }[]) => {
+    setWindowTexts(texts)
+    if (texts.length === 0) {
+      setManualError(null)
+      updateSpec({ manualWindows: [] })
+      return
+    }
+    const parsed: { start: number; end: number }[] = []
+    for (let i = 0; i < texts.length; i++) {
+      const s = parseMmss(texts[i].start)
+      const e = parseMmss(texts[i].end)
+      if (s === null || e === null) {
+        setManualError(
+          `Window ${i + 1}: type start and end as minutes:seconds, e.g. 0:05–0:25.`,
+        )
+        updateSpec({ manualWindows: [] })
+        return
+      }
+      if (s >= e) {
+        setManualError(`Window ${i + 1}: start must be before end.`)
+        updateSpec({ manualWindows: [] })
+        return
+      }
+      const dur = probe?.duration_seconds ?? null
+      if (dur != null && e > dur) {
+        setManualError(
+          `Window ${i + 1}: ends after the video (${formatDuration(dur)}).`,
+        )
+        updateSpec({ manualWindows: [] })
+        return
+      }
+      parsed.push({ start: s, end: e })
+    }
+    const sorted = [...parsed].sort((a, b) => a.start - b.start)
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].start < sorted[i - 1].end) {
+        setManualError('Windows overlap — pick moments that do not share time.')
+        updateSpec({ manualWindows: [] })
+        return
+      }
+    }
+    if (parsed.length > specRef.current.clipCount) {
+      setManualError(
+        `You picked ${parsed.length} windows but clip count is ${specRef.current.clipCount} — raise the clip count to ${parsed.length}.`,
+      )
+      updateSpec({ manualWindows: [] })
+      return
+    }
+    setManualError(null)
+    setClipCountText(String(parsed.length))
+    setClipCountError(null)
+    updateSpec({
+      manualWindows: parsed,
+      seriesParts: null,
+      seriesTitle: '',
+      clipCount: parsed.length,
+    })
+  }
+
+  /**
+   * Batch 18 (2026-11-28): series. Picking parts clears any
+   * manual windows (mutual exclusion) and the clip count follows
+   * the part count, one clip per part. null = not a series.
+   */
+  const applySeriesParts = (parts: number | null) => {
+    if (parts === null) {
+      updateSpec({ seriesParts: null, seriesTitle: '' })
+      return
+    }
+    setWindowTexts([])
+    setManualError(null)
+    setClipCountText(String(parts))
+    setClipCountError(null)
+    updateSpec({ seriesParts: parts, manualWindows: [], clipCount: parts })
   }
 
   const applyClipCount = (n: number) => {
@@ -1334,7 +1512,7 @@ export function ClipperPage() {
     spec.durationMode === 'exact'
       ? `exact ${spec.durationSeconds}s`
       : `${spec.durationMinSeconds}–${spec.durationMaxSeconds}s (${spec.durationMode})`
-  const summary = `${gatedClipCount} clip${gatedClipCount === 1 ? '' : 's'} · ${durationModeLabel} · ${spec.aspect} · ${spec.platform === 'tiktok' ? 'TikTok' : 'Instagram'} · captions ${gatedCaptions ? 'on' : 'off'} · ${SELECTION_MODE_LABELS[spec.selectionMode ?? 'interesting_only']}`
+  const summary = `${gatedClipCount} clip${gatedClipCount === 1 ? '' : 's'} · ${durationModeLabel} · ${spec.aspect} · ${spec.platform === 'tiktok' ? 'TikTok' : 'Instagram'} · captions ${gatedCaptions ? 'on' : 'off'} · ${SELECTION_MODE_LABELS[spec.selectionMode ?? 'interesting_only']}${manualWindows.length > 0 ? ` · Manual windows: ${manualWindows.length}` : ''}${seriesParts != null ? ` · Series: ${seriesParts} parts` : ''}`
   const captionLabel = getCaptionStyle(spec.captionStyle).name
   const contentLabel =
     CONTENT_TYPES.find((c) => c.id === spec.contentType)?.label ?? spec.contentType
@@ -2576,6 +2754,180 @@ export function ClipperPage() {
                     </span>
                   </div>
                 </div>
+              </div>
+
+              {/* Batch 18 (2026-11-28): manual windows + series —
+                  two collapsible sections (collapsed by default,
+                  Batch 13 declutter direction). The two modes
+                  exclude each other: picking windows clears the
+                  series and vice versa. Empty = auto-select, so a
+                  user who never opens these gets exactly the old
+                  behaviour. */}
+              <div className="mt-3">
+                <PickerDropdown
+                  label="Pick moments manually"
+                  open={manualOpen}
+                  onToggle={() => setManualOpen((o) => !o)}
+                  header={
+                    <span className="text-sm font-medium text-white">
+                      Pick moments manually
+                      <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                        {manualWindows.length > 0
+                          ? `${manualWindows.length} window${manualWindows.length === 1 ? '' : 's'}`
+                          : 'auto-select'}
+                      </span>
+                    </span>
+                  }
+                >
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Type the exact moments to clip (minutes:seconds). The
+                    worker renders exactly these, in this order — no
+                    auto-selection. Leave it empty for auto-select.
+                  </p>
+                  <div className="mt-2 space-y-2">
+                    {windowTexts.map((row, i) => (
+                      <div key={i} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="0:05"
+                          aria-label={`Window ${i + 1} start (minutes:seconds)`}
+                          value={row.start}
+                          onChange={(e) => {
+                            const next = windowTexts.map((r, j) =>
+                              j === i ? { ...r, start: e.target.value } : r,
+                            )
+                            applyManualTexts(next)
+                          }}
+                          className="w-20 rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                        />
+                        <span className="text-xs text-[var(--color-text-muted)]">to</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="0:25"
+                          aria-label={`Window ${i + 1} end (minutes:seconds)`}
+                          value={row.end}
+                          onChange={(e) => {
+                            const next = windowTexts.map((r, j) =>
+                              j === i ? { ...r, end: e.target.value } : r,
+                            )
+                            applyManualTexts(next)
+                          }}
+                          className="w-20 rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove window ${i + 1}`}
+                          onClick={() =>
+                            applyManualTexts(windowTexts.filter((_, j) => j !== i))
+                          }
+                          className="text-xs text-[var(--color-text-muted)] underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyManualTexts([...windowTexts, { start: '', end: '' }])
+                    }
+                    className="mt-2 text-sm text-white underline"
+                  >
+                    + Add a moment
+                  </button>
+                  {manualError ? (
+                    <p className="mt-2 text-xs text-red-400">{manualError}</p>
+                  ) : null}
+                  {manualCountError ? (
+                    <p className="mt-2 text-xs text-red-400">
+                      You picked {manualWindows.length} windows but clip count
+                      is {spec.clipCount} — raise the clip count to{' '}
+                      {manualWindows.length}.
+                    </p>
+                  ) : null}
+                  {manualDurationError ? (
+                    <p className="mt-2 text-xs text-red-400">
+                      A window ends after the video
+                      {probe?.duration_seconds != null
+                        ? ` (${formatDuration(probe.duration_seconds)})`
+                        : ''}
+                      .
+                    </p>
+                  ) : null}
+                  {manualWindows.length > 0 && !manualError ? (
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                      Clip count set to {manualWindows.length} — one clip per
+                      window.
+                    </p>
+                  ) : null}
+                </PickerDropdown>
+              </div>
+
+              <div className="mt-3">
+                <PickerDropdown
+                  label="Make it a series"
+                  open={seriesOpen}
+                  onToggle={() => setSeriesOpen((o) => !o)}
+                  header={
+                    <span className="text-sm font-medium text-white">
+                      Make it a series
+                      <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                        {seriesParts != null ? `${seriesParts} parts` : 'off'}
+                      </span>
+                    </span>
+                  }
+                >
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Split the whole video into numbered parts — one clip per
+                    part, in order. Leave it off for auto-selected clips.
+                  </p>
+                  <div className="mt-2">
+                    <Dropdown
+                      value={seriesParts != null ? String(seriesParts) : ''}
+                      ariaLabel="Series parts"
+                      options={[
+                        { value: '', label: 'Not a series' },
+                        ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({
+                          value: String(n),
+                          label: `${n} parts`,
+                        })),
+                      ]}
+                      onChange={(v) =>
+                        applySeriesParts(v === '' ? null : Number(v))
+                      }
+                    />
+                  </div>
+                  {seriesParts != null ? (
+                    <input
+                      type="text"
+                      maxLength={100}
+                      placeholder="Series title (optional)"
+                      aria-label="Series title (optional)"
+                      value={spec.seriesTitle ?? ''}
+                      onChange={(e) => updateSpec({ seriesTitle: e.target.value })}
+                      className="mt-2 w-full rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                    />
+                  ) : null}
+                  {seriesCountError ? (
+                    <p className="mt-2 text-xs text-red-400">
+                      A series of {seriesParts} parts needs clip count{' '}
+                      {seriesParts} — raise it.
+                    </p>
+                  ) : null}
+                  {seriesParts != null && !seriesCountError ? (
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                      Clip count set to {seriesParts} — one clip per part.
+                      Clips are titled “Part 1 of {seriesParts}”
+                      {spec.seriesTitle && spec.seriesTitle.trim()
+                        ? ` — ${spec.seriesTitle.trim()}`
+                        : ''}
+                      .
+                    </p>
+                  ) : null}
+                </PickerDropdown>
               </div>
 
               <div className="mt-3 block">

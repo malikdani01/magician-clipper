@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PlanController;
 use App\Http\Controllers\Api\V1\PlatformSettingsController;
 use App\Http\Controllers\Api\V1\ProjectController;
+use App\Http\Controllers\Api\V1\ScheduledPostController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use Illuminate\Support\Facades\Route;
 
@@ -132,6 +133,13 @@ Route::prefix('v1')->group(function () {
         Route::get('/clips/{clip}/candidates/{index}', [ClipController::class, 'candidate']);
         // Batch 15: user-entered posted results for one clip.
         Route::post('/clips/{clip}/performance', [ClipController::class, 'storePerformance']);
+
+        // Batch 18: posting calendar / queue — scheduling side ONLY,
+        // no auto-posting. The user schedules a Ready clip, posts it
+        // themselves, then marks it Posted (or Cancels it).
+        Route::get('/scheduled-posts', [ScheduledPostController::class, 'index']);
+        Route::post('/scheduled-posts', [ScheduledPostController::class, 'store']);
+        Route::patch('/scheduled-posts/{scheduledPost}', [ScheduledPostController::class, 'update']);
 
         // Batch 4: "What works best" — real aggregation of the user's
         // own Ready jobs (never fabricated; <3 jobs → omitted).

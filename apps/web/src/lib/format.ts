@@ -21,3 +21,24 @@ export function formatDuration(seconds: number): string {
   const ss = String(s).padStart(2, '0')
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
 }
+
+/**
+ * Parse a time the user typed as mm:ss (or plain seconds, e.g.
+ * "90") into seconds. Returns null for anything unparseable —
+ * the caller shows the error, never guesses. Batch 18 (2026-11-28):
+ * the manual window picker.
+ */
+export function parseMmss(value: string): number | null {
+  const text = value.trim()
+  if (!text) return null
+  if (!text.includes(':')) {
+    const n = Number(text)
+    return Number.isFinite(n) && n >= 0 ? n : null
+  }
+  const parts = text.split(':')
+  if (parts.length !== 2) return null
+  const m = Number(parts[0])
+  const s = Number(parts[1])
+  if (!Number.isFinite(m) || !Number.isFinite(s) || m < 0 || s < 0 || s >= 60) return null
+  return m * 60 + s
+}

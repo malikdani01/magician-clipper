@@ -212,6 +212,22 @@ class JobSettingsRules
             'stabilization' => ['sometimes', 'boolean'],
             'denoise_cleanup' => ['sometimes', 'boolean'],
             'speed_ramps' => ['sometimes', 'boolean'],
+            // Batch 18 — Workflow (2026-11-28): manual window
+            // picker + series / parts. manual_windows is a list of
+            // {start, end} seconds the user typed in the wizard
+            // (mm:ss); the cross-field checks (start < end, no
+            // overlap, count <= clip_count, never both modes at
+            // once) live in JobController::checkSharedRules because
+            // they span fields. series_parts (2–10) splits the
+            // source into that many sequential parts, one clip per
+            // part; series_title (max 100) is an optional series
+            // name. The worker renders exactly the picked windows
+            // / parts, in the order given.
+            'manual_windows' => ['sometimes', 'nullable', 'array', 'max:50'],
+            'manual_windows.*.start' => ['required', 'numeric', 'min:0'],
+            'manual_windows.*.end' => ['required', 'numeric', 'min:0'],
+            'series_parts' => ['sometimes', 'nullable', 'integer', 'min:2', 'max:10'],
+            'series_title' => ['sometimes', 'nullable', 'string', 'max:100'],
             'layout' => ['sometimes', 'string', Rule::in(['center_crop', 'split', 'pip_facecam', 'blur_fill', 'streamer_full', 'gradient_fill', 'stacked', 'letterbox', 'face_closeup', 'framed'])],
             'content_type' => ['sometimes', 'string', Rule::in(Project::CONTENT_TYPES)],
             'quality' => ['sometimes', 'string', Rule::in(['draft', 'standard', 'high'])],

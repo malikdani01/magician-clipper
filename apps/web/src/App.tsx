@@ -17,6 +17,7 @@ import { LibraryPage } from './pages/Library'
 import { LoginPage } from './pages/Login'
 import { NotFoundPage } from './pages/NotFound'
 import { PlansPage } from './pages/Plans'
+import { PostingSchedulePage } from './pages/PostingSchedule'
 import { RegisterPage } from './pages/Register'
 import { SettingsPage } from './pages/Settings'
 import { UsagePage } from './pages/Usage'
@@ -61,6 +62,9 @@ export function App() {
                 <Route path="jobs" element={<JobsPage />} />
                 <Route path="jobs/new" element={<RedirectToClipper />} />
                 <Route path="jobs/:id" element={<JobDetailPage />} />
+                {/* Batch 18: posting schedule — the queue for
+                    scheduled posts (scheduling only, no auto-posting). */}
+                <Route path="schedule" element={<PostingSchedulePage />} />
                 <Route path="editor" element={<EditorPage />} />
                 <Route path="captions" element={<Navigate to="/settings" replace />} />
                 <Route path="brand-kit" element={<BrandKitPage />} />

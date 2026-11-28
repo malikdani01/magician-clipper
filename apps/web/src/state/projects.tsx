@@ -47,6 +47,15 @@ export interface ClipSpec {
   /** Batch 15 loop-perfect clips (2026-11-28); default OFF — the
    * end is matched to the start frame so the clip loops smoothly. */
   loopPerfect: boolean
+  /** Batch 18 workflow (2026-11-28): manual windows — the exact
+   * moments to clip, in the order given (start/end in seconds);
+   * empty = auto-select. Series — split the source into N
+   * sequential parts, one clip per part (null = not a series),
+   * with an optional series title. The two modes exclude each
+   * other: turning one on clears the other. */
+  manualWindows: { start: number; end: number }[]
+  seriesParts: number | null
+  seriesTitle: string
   /** Batch 2 headline look + caption position (2026-11-25); defaults
    * bold_bar / bottom (the pre-Batch-2 behaviour). */
   headlineStyle: 'bold_bar' | 'lower_third' | 'big_centre'
@@ -143,6 +152,9 @@ export function defaultClipSpec(): ClipSpec {
     silenceRemoval: true,
     fillerRemoval: true,
     loopPerfect: false,
+    manualWindows: [],
+    seriesParts: null,
+    seriesTitle: '',
     headlineStyle: 'bold_bar',
     captionPosition: 'bottom',
     ostPosition: 'top',

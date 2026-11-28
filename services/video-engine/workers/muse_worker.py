@@ -1489,12 +1489,19 @@ class JobApi:
             # integer values 0-100) — str() on a dict would send a
             # Python repr, which the backend cannot parse. A window
             # with no breakdown at all sends no field (never "{}").
+            # Batch 18: same for `score` — a manual/series clip has
+            # no selection score (None on purpose; the UI shows
+            # "Not scored yet"). str(None) would send "None" and the
+            # backend would 422 it (numeric, max 1). Omit the field;
+            # the rule is `sometimes|nullable`, so absent stores NULL.
             data: dict = {}
             for k, v in fields.items():
                 if k == "score_breakdown":
                     if not v:
                         continue
                     data[k] = v if isinstance(v, str) else json.dumps(v)
+                elif k == "score" and v is None:
+                    continue
                 else:
                     data[k] = str(v)
             resp = self._request(
@@ -2655,6 +2662,146 @@ def _retention_curve(segments: list[dict], energy_profile: list[float],
         curve.append(int(round(100 * (0.40 * speech_n + 0.30 * energy_n
                                      + 0.30 * visual_n))))
     return curve
+
+
+# ---------------------------------------------------------------------------
+# Batch 18 — Workflow: manual windows + series / parts
+# ---------------------------------------------------------------------------
+
+def _fmt_mmss(seconds: float) -> str:
+    """Seconds as m:ss (0:05, 1:10) — the manual-windows note + the
+    wizard both speak this format."""
+    total = max(0, int(round(seconds)))
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def manual_windows(settings: dict) -> list[tuple[float, float]]:
+    """The user's picked windows from settings.manual_windows, in the
+    order given — [] when the job auto-selects (absent / empty).
+    A malformed entry is skipped, never trusted: the backend
+    validates the list at creation, this is the defensive read."""
+    raw = settings.get("manual_windows") or []
+    windows: list[tuple[float, float]] = []
+    for w in raw:
+        if not isinstance(w, dict):
+            continue
+        try:
+            start, end = float(w["start"]), float(w["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        windows.append((start, end))
+    return windows
+
+
+def series_plan(settings: dict) -> tuple[int, str | None] | None:
+    """(parts, title) for a series job, or None. Parts come from
+    settings.series_parts (2–10, enforced server-side at creation);
+    an out-of-range value here means "not a series" rather than a
+    crash — the backend is the gate, the worker is the backstop."""
+    parts = settings.get("series_parts")
+    if parts in (None, ""):
+        return None
+    try:
+        n = int(parts)
+    except (TypeError, ValueError):
+        return None
+    if n < 2 or n > 10:
+        return None
+    title = str(settings.get("series_title") or "").strip() or None
+    return n, title
+
+
+def _window_text(segments: list[dict], start: float, end: float) -> str:
+    """The transcript inside [start, end] — the clip's excerpt.
+    Segment texts that merely touch the window count; the result is
+    capped so a long part does not stuff the clip row."""
+    parts = []
+    for seg in segments:
+        s, e = float(seg.get("start", 0)), float(seg.get("end", 0))
+        if e <= start or s >= end:
+            continue
+        text = (seg.get("text") or "").strip()
+        if text:
+            parts.append(text)
+    return " ".join(parts)[:300]
+
+
+def _exact_window_clip(start: float, end: float, reason: str,
+                       signal: str, segments: list[dict]) -> dict:
+    """One clip dict for a user-chosen window (manual or series
+    part). score is None on purpose — no auto score was computed
+    for a window the user picked, and the UI shows "Not scored
+    yet" instead of a fabricated number. _exact_window tells
+    process_job + render_clip to leave the bounds alone: no
+    cleaning extension, no beat snap, no loop matching, no
+    cleaning cuts — the render is exactly the picked window."""
+    units = _sentences(segments)
+    return {
+        "start": round(start, 3), "end": round(end, 3),
+        "duration": round(end - start, 3),
+        "score": None, "reason": reason,
+        "text": _window_text(segments, start, end),
+        "signals": [signal],
+        "coverage": speech_coverage(units, start, end),
+        "score_breakdown": None,
+        "_exact_window": True,
+    }
+
+
+def build_manual_clips(windows: list[tuple[float, float]],
+                       segments: list[dict],
+                       source_duration: float) -> list[dict]:
+    """Clip dicts for the user's picked windows, in the order given.
+    A window outside the source fails the job with a clear message
+    (the backend cannot know the duration for a link source, so the
+    worker is the check that catches it)."""
+    clips: list[dict] = []
+    for i, (start, end) in enumerate(windows, 1):
+        if start < 0 or end > source_duration + 0.1 or start >= end:
+            raise RuntimeError(
+                f"Manual window {i} ({_fmt_mmss(start)}–{_fmt_mmss(end)}) "
+                f"is outside the video ({_fmt_mmss(source_duration)}) — "
+                f"pick windows inside the video.")
+        clips.append(_exact_window_clip(
+            start, end,
+            "Picked by you — manual window (no auto score).",
+            "manual_window", segments))
+    return clips
+
+
+def build_series_clips(source_duration: float, parts: int,
+                       segments: list[dict]) -> list[dict]:
+    """Clip dicts for a series: the source split into ``parts``
+    sequential, non-overlapping parts, in order. The last part ends
+    exactly at the source duration (no rounding drift)."""
+    if source_duration / parts < 1.0:
+        raise RuntimeError(
+            f"Series of {parts} parts needs at least {parts}s of video, "
+            f"but the source is only {source_duration:.1f}s long.")
+    span = source_duration / parts
+    clips: list[dict] = []
+    for i in range(parts):
+        start = round(i * span, 3)
+        end = round(source_duration, 3) if i == parts - 1 else round((i + 1) * span, 3)
+        clips.append(_exact_window_clip(
+            start, end,
+            f"Part {i + 1} of {parts} — sequential series split.",
+            "series_part", segments))
+    return clips
+
+
+def _series_clip_title(series: tuple[int, str | None], index: int,
+                       ratio: str, ratio_count: int) -> str:
+    """The title for one series clip: "Part 1 of 3", the series
+    title first when the user gave one ("My Series — Part 1 of 3"),
+    the ratio suffix when the job renders several ratios."""
+    parts, title = series
+    label = f"Part {index} of {parts}"
+    if title:
+        label = f"{title} — {label}"
+    if ratio_count > 1:
+        label += f" ({ratio})"
+    return label
 
 
 def select_highlights(segments: list[dict], source_duration: float,
@@ -7196,9 +7343,13 @@ def render_clip(source: Path, clip: dict, settings: dict,
     render_segments = segments
     render_duration = duration
     cuts: list[tuple[float, float]] = []
+    # Batch 18: a user-picked window renders exactly as picked —
+    # cleaning would cut silence/fillers out of it and change its
+    # length, so exact windows skip the cleaning pre-pass entirely.
     do_clean = source_info["has_audio"] and (
         _feature_on(settings, "silence_removal")
-        or _feature_on(settings, "filler_removal"))
+        or _feature_on(settings, "filler_removal")) \
+        and not clip.get("_exact_window")
     if do_clean:
         cuts, cstats = compute_clip_cuts(source, segments, start, end, settings)
         if cuts:
@@ -8871,6 +9022,12 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
             "duration": float(rerender["duration_seconds"]),
             "words": 0, "text": "",
         }
+        # Batch 18: a re-render of a manual / series clip keeps the
+        # exact window (no cleaning cuts) and is validated against
+        # its own length, not the job's duration target — the target
+        # never applied to a picked window.
+        if manual_windows(settings) or series_plan(settings) is not None:
+            clip["_exact_window"] = True
         segments: list[dict] = []
         if source_info["has_audio"]:
             wav_path = job_dir / "audio_16k.wav"
@@ -8928,7 +9085,15 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
         out_path = job_dir / "clip.mp4"
         render_clip(source, clip, settings, segments, out_path,
                     source_info, job_dir, music_bed_path=music_bed_path)
-        info = validate_clip(out_path, {"settings": settings}, source_info)
+        # Batch 18: see the _exact_window flag above — a picked
+        # window validates against its own length.
+        if clip.get("_exact_window"):
+            rerender_expected = {"settings": dict(
+                settings, duration_mode="exact",
+                duration_seconds=clip["duration"])}
+        else:
+            rerender_expected = {"settings": settings}
+        info = validate_clip(out_path, rerender_expected, source_info)
         rerender_intro_ok = False
         rerender_outro_ok = False
         if brand:
@@ -9223,13 +9388,39 @@ def process_job(api: JobApi, job: dict) -> None:
         windows_requested = windows_per_ratio(requested, ratios)
         capped_for_ratios = windows_requested < requested
         face_prof = face_profile(source, source_info["duration"])
-        clips = select_highlights(segments, source_info["duration"],
-                                  dict(settings, clip_count=windows_requested),
-                                  energy, face_prof)
-        if len(clips) < windows_requested:
-            log.warning("Job %s: only %d of %d requested clips could be "
-                        "selected from the source; proceeding with %d.",
-                        job_id, len(clips), windows_requested, len(clips))
+        # Batch 18: manual windows / series — the user picked the
+        # moments (or the parts), so there is nothing to select.
+        # The windows render exactly as given: the cleaning
+        # extension, beat snap and loop matching below are skipped
+        # for them (each would move the bounds the user chose).
+        manual = manual_windows(settings)
+        series = series_plan(settings)
+        exact_window_mode = False
+        if manual:
+            clips = build_manual_clips(
+                manual, segments, source_info["duration"])
+            windows_requested = len(clips)
+            capped_for_ratios = False
+            exact_window_mode = True
+            log.info("Job %s: manual windows — %d picked window(s), "
+                     "no auto-selection.", job_id, len(clips))
+        elif series is not None:
+            parts, _series_title = series
+            clips = build_series_clips(
+                source_info["duration"], parts, segments)
+            windows_requested = len(clips)
+            capped_for_ratios = False
+            exact_window_mode = True
+            log.info("Job %s: series — %d parts, no auto-selection.",
+                     job_id, parts)
+        else:
+            clips = select_highlights(segments, source_info["duration"],
+                                      dict(settings, clip_count=windows_requested),
+                                      energy, face_prof)
+            if len(clips) < windows_requested:
+                log.warning("Job %s: only %d of %d requested clips could be "
+                            "selected from the source; proceeding with %d.",
+                            job_id, len(clips), windows_requested, len(clips))
         log.info("Selected %d clip window(s) for job %s.", len(clips), job_id)
         for clip in clips:
             if "low_audio_coverage" in (clip.get("signals") or []):
@@ -9244,8 +9435,10 @@ def process_job(api: JobApi, job: dict) -> None:
         # each window first (into neighbouring source) until the cleaned
         # clip still meets its duration promise. A window that cannot be
         # extended far enough keeps its original bounds and renders
-        # uncleaned instead of failing.
-        if source_info["has_audio"] and (
+        # uncleaned instead of failing. Batch 18: skipped for
+        # user-picked windows — the bounds are the user's, not a
+        # promise to keep.
+        if not exact_window_mode and source_info["has_audio"] and (
                 _feature_on(settings, "silence_removal")
                 or _feature_on(settings, "filler_removal")):
             for clip in clips:
@@ -9266,10 +9459,12 @@ def process_job(api: JobApi, job: dict) -> None:
         # cleaning extension above, so the snapped bounds are the final
         # ones. A window that cannot shift without leaving the source
         # or overlapping a neighbour keeps its original bounds.
+        # Batch 18: skipped for user-picked windows — the starts are
+        # the user's, not a suggestion to nudge.
         beat_on = _feature_on(settings, "beat_sync")
         beats: list[float] = []
         windows_snapped = 0
-        if beat_on and energy:
+        if beat_on and energy and not exact_window_mode:
             beats = detect_beats(energy)
             if beats:
                 windows_snapped = snap_windows_to_beats(
@@ -9287,9 +9482,11 @@ def process_job(api: JobApi, job: dict) -> None:
         # loops smoothly. Runs AFTER beat snap so the matched end is
         # the final one; a window that cannot be matched keeps its
         # bounds and renders with fades only. Default OFF.
+        # Batch 18: skipped for user-picked windows — the ends are
+        # the user's, not a suggestion to move.
         loop_on = bool(settings.get("loop_perfect", False))
         loop_matched = 0
-        if loop_on:
+        if loop_on and not exact_window_mode:
             for clip in clips:
                 new_end, matched = match_loop_end(
                     source, clip["start"], clip["end"], settings,
@@ -9403,7 +9600,16 @@ def process_job(api: JobApi, job: dict) -> None:
                     render_clip(source, clip_r, ratio_settings, segments, out_path,
                                 source_info, job_dir,
                                 music_bed_path=music_bed_path)
-                    info = validate_clip(out_path, {"settings": ratio_settings}, source_info)
+                    # Batch 18: a user-picked window is validated
+                    # against its own length (the duration-mode
+                    # target does not apply to a picked window).
+                    if exact_window_mode:
+                        expected = {"settings": dict(
+                            ratio_settings, duration_mode="exact",
+                            duration_seconds=clip["duration"])}
+                    else:
+                        expected = {"settings": ratio_settings}
+                    info = validate_clip(out_path, expected, source_info)
                     clip_intro_ok = False
                     clip_outro_ok = False
                     if brand:
@@ -9504,7 +9710,11 @@ def process_job(api: JobApi, job: dict) -> None:
                 # In a multi-ratio job the title carries the ratio so the
                 # variants are distinguishable in the Library; a
                 # single-ratio job keeps the plain "Clip N" title.
-                "title": f"Clip {i}" + (f" ({ratio})" if len(ratios) > 1 else ""),
+                # Batch 18: a series clip is titled by its part
+                # ("Part 1 of 3", series title first when given).
+                "title": _series_clip_title(series, i, ratio, len(ratios))
+                if series is not None else
+                f"Clip {i}" + (f" ({ratio})" if len(ratios) > 1 else ""),
                 "aspect_ratio": ratio,
                 "start_seconds": clip["start"],
                 "end_seconds": clip["end"],
@@ -9587,8 +9797,10 @@ def process_job(api: JobApi, job: dict) -> None:
         # Batch 3 job-note lines: beat sync, translation, multi-ratio.
         # Built here from what actually happened — never claimed in
         # advance, and absent entirely when the feature was off.
+        # Batch 18: beat sync is skipped for user-picked windows, so
+        # the "no clear beat" line must not fire for them either.
         extra_notes: list[str] = []
-        if beat_on:
+        if beat_on and not exact_window_mode:
             if beats:
                 beat_bits = []
                 if zoom_total:
@@ -9624,6 +9836,26 @@ def process_job(api: JobApi, job: dict) -> None:
                 extra_notes.append(
                     f"Clip count capped at {windows_requested} windows per "
                     f"ratio (50-clip total limit).")
+        # Batch 18: manual windows / series — the mode line is built
+        # here but NOT added to extra_notes: it must LEAD the final
+        # note (see the set_status call below). extra_notes are
+        # appended at the end of the note by _ready_note, and the
+        # note is truncated at 1000 chars — on a feature-rich job
+        # the enhancement lines alone fill it, and the mode line
+        # was cut off entirely (job 113's first Ready note lost
+        # its Series line exactly that way). The mode defines what
+        # was clipped, so it goes first.
+        mode_note = None
+        if manual:
+            _mw = ", ".join(
+                f"{_fmt_mmss(s)}–{_fmt_mmss(e)}" for s, e in manual)
+            mode_note = f"Manual windows: {len(manual)} picked by you ({_mw})."
+        elif series is not None:
+            _parts, _title = series
+            mode_note = (
+                f"Series: {_parts} parts"
+                + (f" — “{_title}”" if _title else "")
+                + " — each part renders in full as one clip.")
         # Batch 4: the logo line is claimed only when the overlay
         # actually landed on at least one clip.
         if logo_applied:
@@ -9647,7 +9879,7 @@ def process_job(api: JobApi, job: dict) -> None:
             _pi_total = sum((c.get("_batch1_stats") or {}).get("pattern_interrupts", 0)
                             for c in primary_rendered)
             extra_notes.append(f"Pattern interrupts: {_pi_total} applied.")
-        if loop_on:
+        if loop_on and not exact_window_mode:
             _loop_n = sum(1 for c in primary_rendered if c.get("_loop_matched"))
             if _loop_n:
                 extra_notes.append(
@@ -9754,10 +9986,17 @@ def process_job(api: JobApi, job: dict) -> None:
         if _capped_sizes:
             extra_notes.append(
                 f"Exported at {', '.join(_capped_sizes)} (720p plan cap).")
+        # Batch 18: the mode line leads the note (see above — it
+        # must survive the 1000-char truncation in set_status).
+        _base_note = _ready_note(clips, windows_requested, failed,
+                                 rendered=primary_rendered,
+                                 extra=extra_notes or None)
+        if mode_note:
+            note = f"{mode_note} {_base_note}" if _base_note else mode_note
+        else:
+            note = _base_note
         api.set_status(job_id, "Ready", stage="ready", progress=100,
-                       note=_ready_note(clips, windows_requested, failed,
-                                        rendered=primary_rendered,
-                                        extra=extra_notes or None),
+                       note=note,
                        title_suggestion=title_suggestion,
                        hashtags=hashtag_list or None,
                        **ready_kwargs)
