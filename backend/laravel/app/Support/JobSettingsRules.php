@@ -228,6 +228,15 @@ class JobSettingsRules
             'manual_windows.*.end' => ['required', 'numeric', 'min:0'],
             'series_parts' => ['sometimes', 'nullable', 'integer', 'min:2', 'max:10'],
             'series_title' => ['sometimes', 'nullable', 'string', 'max:100'],
+            // AI hook rewrite (List #2 item 8, own batch after
+            // Batch 18, 2026-11-29): Gemini rewrites the opening
+            // hook + title + description per clip. Default ON —
+            // this one changes user-facing text via AI, so it has
+            // a wizard toggle (Step 2, next to loop-perfect) and
+            // the worker falls back honestly when it is off or
+            // the API fails. The worker treats a missing key as
+            // ON too.
+            'ai_hook_rewrite' => ['sometimes', 'boolean'],
             'layout' => ['sometimes', 'string', Rule::in(['center_crop', 'split', 'pip_facecam', 'blur_fill', 'streamer_full', 'gradient_fill', 'stacked', 'letterbox', 'face_closeup', 'framed'])],
             'content_type' => ['sometimes', 'string', Rule::in(Project::CONTENT_TYPES)],
             'quality' => ['sometimes', 'string', Rule::in(['draft', 'standard', 'high'])],

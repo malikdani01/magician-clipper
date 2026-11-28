@@ -720,6 +720,8 @@ export function ClipperPage() {
     // Batch 15: loop-perfect (pattern interrupts have no wizard
     // toggle — always ON, so there is nothing to restore).
     if (typeof s.loop_perfect === 'boolean') patch.loopPerfect = s.loop_perfect
+    // AI hook rewrite (List #2 item 8): Step 2 toggle, default ON.
+    if (typeof s.ai_hook_rewrite === 'boolean') patch.aiHookRewrite = s.ai_hook_rewrite
     // Batch 18: manual windows + series — only a CLONED job can
     // carry them (a preset never stores them: they name moments
     // in one specific source). A valid set also sets the clip
@@ -972,6 +974,8 @@ export function ClipperPage() {
     // loop-perfect comes from the Step 2 toggle (default OFF).
     pattern_interrupts: true,
     loop_perfect: spec.loopPerfect ?? false,
+    // AI hook rewrite (List #2 item 8): Step 2 toggle, default ON.
+    ai_hook_rewrite: spec.aiHookRewrite ?? true,
     // Batch 18: manual windows + series are deliberately NOT in
     // the preset snapshot — they name moments in ONE specific
     // source, and a preset is meant to be reused across sources.
@@ -1088,6 +1092,7 @@ export function ClipperPage() {
       fillerRemoval: spec.fillerRemoval ?? true,
       patternInterrupts: true,
       loopPerfect: spec.loopPerfect ?? false,
+      aiHookRewrite: spec.aiHookRewrite ?? true,
       // Batch 18: manual windows (one clip per picked window, in
       // the order given) or a series (one clip per part). Empty /
       // null = auto-select, unchanged behaviour.
@@ -2751,6 +2756,21 @@ export function ClipperPage() {
                     />
                     <span className="text-sm text-[var(--color-text-muted)]">
                       Loop-perfect clip — end matches the start so it loops smoothly on TikTok
+                    </span>
+                  </div>
+                  {/* AI hook rewrite (List #2 item 8, own batch after
+                      Batch 18): Gemini rewrites the opening hook,
+                      title + description per clip. Default ON; when
+                      the API is unavailable the clip falls back to
+                      standard text and the job note says so. */}
+                  <div className="flex items-center gap-3">
+                    <Toggle
+                      checked={spec.aiHookRewrite ?? true}
+                      onChange={(v) => updateSpec({ aiHookRewrite: v })}
+                      label="AI hook rewrite on or off"
+                    />
+                    <span className="text-sm text-[var(--color-text-muted)]">
+                      AI hook rewrite — Gemini rewrites the opening hook, title + description for each clip
                     </span>
                   </div>
                 </div>

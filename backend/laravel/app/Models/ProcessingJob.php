@@ -312,6 +312,16 @@ class ProcessingJob extends Model
                 'hook_reason' => $clip->hook_reason,
                 'retention_curve' => $clip->retention_curve,
                 'loop_ready' => (bool) $clip->loop_ready,
+                // AI hook rewrite: the Gemini-written hook, title
+                // description and model, the original opening line
+                // it replaced, and the fallback reason when the
+                // rewrite did not run. Null on clips rendered
+                // before this batch.
+                'ai_hook' => $clip->ai_hook,
+                'ai_description' => $clip->ai_description,
+                'ai_model' => $clip->ai_model,
+                'ai_original_opening' => $clip->ai_original_opening,
+                'ai_fallback_reason' => $clip->ai_fallback_reason,
                 'performance' => $performance ? [
                     'id' => $performance->id,
                     'platform' => $performance->platform,

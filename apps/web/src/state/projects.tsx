@@ -47,6 +47,11 @@ export interface ClipSpec {
   /** Batch 15 loop-perfect clips (2026-11-28); default OFF — the
    * end is matched to the start frame so the clip loops smoothly. */
   loopPerfect: boolean
+  /** AI hook rewrite (List #2 item 8, own batch after Batch 18,
+   * 2026-11-29); default ON — Gemini rewrites the opening hook +
+   * title + description per clip, falling back to standard text
+   * when the API is unavailable. */
+  aiHookRewrite: boolean
   /** Batch 18 workflow (2026-11-28): manual windows — the exact
    * moments to clip, in the order given (start/end in seconds);
    * empty = auto-select. Series — split the source into N
@@ -152,6 +157,7 @@ export function defaultClipSpec(): ClipSpec {
     silenceRemoval: true,
     fillerRemoval: true,
     loopPerfect: false,
+    aiHookRewrite: true,
     manualWindows: [],
     seriesParts: null,
     seriesTitle: '',

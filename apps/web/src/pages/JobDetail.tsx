@@ -166,6 +166,12 @@ function settingRows(job: Job): Array<[string, string]> {
           }`
         : 'Off',
     ],
+    // AI hook rewrite (List #2 item 8, own batch after Batch 18,
+    // 2026-11-29) — Step 2 toggle, default ON for new jobs (the
+    // backend stores it explicitly). Absent on older jobs means
+    // the feature did NOT run on those renders (they predate the
+    // batch), so absent shows Off — the Batch 16 honest pattern.
+    ['AI hook rewrite', s.ai_hook_rewrite ? 'On' : 'Off'],
     // Batch 2 (2026-11-25) — absent on older jobs means the defaults
     // (bold bar, bottom), which is what the worker renders for them.
     [
@@ -756,6 +762,61 @@ function PostCaptionCard({ clip }: { clip: JobClip }) {
       <div className="mt-3 flex justify-end">
         <CopyButton text={allText} label="Copy all" />
       </div>
+    </div>
+  )
+}
+
+/**
+ * AI hook rewrite (List #2 item 8, own batch after Batch 18):
+ * one clip's Gemini-written hook + description, shown next to
+ * the clip's OWN original opening line so the user can compare
+ * the rewrite with what was actually said. When the rewrite fell
+ * back, the honest reason is shown instead. Renders nothing for
+ * clips rendered before this batch, or with the toggle off.
+ */
+function AiHookCard({ clip }: { clip: JobClip }) {
+  const hasRewrite = clip.ai_hook != null || clip.ai_description != null
+  const fallback = clip.ai_fallback_reason ?? null
+  if (!hasRewrite && !fallback) return null
+  return (
+    <div className="w-full rounded-xl border border-ink-border bg-ink-panel p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-white">AI hook rewrite</h3>
+        {clip.ai_model ? (
+          <span className="rounded-full border border-violet-500/40 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-violet-300">
+            {clip.ai_model}
+          </span>
+        ) : null}
+      </div>
+      {hasRewrite ? (
+        <>
+          {clip.ai_hook ? (
+            <div className="mt-3 flex items-start justify-between gap-3">
+              <p className="min-w-0 flex-1 break-words text-sm font-medium text-white">
+                “{clip.ai_hook}”
+              </p>
+              <CopyButton text={clip.ai_hook} label="Copy AI hook" />
+            </div>
+          ) : null}
+          {clip.ai_description ? (
+            <div className="mt-2 flex items-start justify-between gap-3">
+              <p className="min-w-0 flex-1 break-words text-sm text-white/90">{clip.ai_description}</p>
+              <CopyButton text={clip.ai_description} label="Copy AI description" />
+            </div>
+          ) : null}
+          {clip.ai_original_opening ? (
+            <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+              Original opening line:{' '}
+              <span className="font-medium text-white">{clip.ai_original_opening}</span>
+            </p>
+          ) : null}
+        </>
+      ) : null}
+      {fallback ? (
+        <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+          AI hook rewrite skipped: <span className="font-medium text-white">{fallback}</span> — used standard text.
+        </p>
+      ) : null}
     </div>
   )
 }
@@ -2200,6 +2261,10 @@ export function JobDetailPage() {
                     )}
                     {/* Batch 12: per-clip attached post caption. */}
                     <PostCaptionCard clip={clip} />
+                    {/* AI hook rewrite (List #2 item 8): the
+                        Gemini-written hook + description, next to
+                        the clip's own original opening line. */}
+                    <AiHookCard clip={clip} />
                     {/* Batch 15: user-entered posted results. */}
                     <PostedResultsForm clip={clip} onSaved={() => void fetchJob()} />
                     {/* Batch 18: schedule this Ready clip for

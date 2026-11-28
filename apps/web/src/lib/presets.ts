@@ -47,6 +47,10 @@ export interface PresetSettings {
   stabilization?: boolean
   denoise_cleanup?: boolean
   speed_ramps?: boolean
+  /** AI hook rewrite (List #2 item 8, own batch after Batch 18,
+   * 2026-11-29): Step 2 toggle, default ON. Absent on old
+   * presets, where the wizard keeps ON. */
+  ai_hook_rewrite?: boolean
   /** Batch 18 (2026-11-28): manual windows + series — optional
    * here so a cloned job can carry them into the wizard, but a
    * preset NEVER stores them (they name moments in one specific

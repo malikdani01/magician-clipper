@@ -342,6 +342,11 @@ export interface JobSettings {
   manual_windows?: { start: number; end: number }[] | null
   series_parts?: number | null
   series_title?: string | null
+  /** AI hook rewrite (List #2 item 8, own batch after Batch 18,
+   * 2026-11-29): Gemini rewrites the opening hook + title +
+   * description per clip. Default ON (Step 2 toggle); absent on
+   * older jobs, where the worker treats it as ON. */
+  ai_hook_rewrite?: boolean
   /** Batch 2 headline look + caption position (2026-11-25); absent on
    * older jobs, where the worker uses bold_bar / bottom. */
   headline_style?: string
@@ -474,6 +479,16 @@ export interface JobClip {
   hook_reason?: string | null
   retention_curve?: number[] | null
   loop_ready?: boolean
+  /** AI hook rewrite (List #2 item 8, own batch after Batch 18,
+   * 2026-11-29): the Gemini-written hook + description + model +
+   * the clip's own original opening line, and the skip reason when
+   * the rewrite fell back to standard text. The AI title rides in
+   * title_suggestion. Null on clips rendered before this batch. */
+  ai_hook?: string | null
+  ai_description?: string | null
+  ai_model?: string | null
+  ai_original_opening?: string | null
+  ai_fallback_reason?: string | null
   /** Batch 15: the latest user-entered posted results for this
    * clip (null = none yet — never fabricated). */
   performance?: ClipPerformance | null
@@ -623,6 +638,10 @@ export interface CreateJobInput {
    * (Step 2 toggle, default OFF). */
   patternInterrupts?: boolean
   loopPerfect: boolean
+  /** AI hook rewrite (List #2 item 8, own batch after Batch 18,
+   * 2026-11-29): Gemini rewrites the opening hook + title +
+   * description per clip (Step 2 toggle, default ON). */
+  aiHookRewrite: boolean
   /** Batch 18 (2026-11-28): manual windows — the exact moments to
    * clip, in the order given (start/end in seconds). Empty =
    * auto-select. Series — split the source into N sequential
@@ -816,6 +835,7 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   form.append('filler_removal', String(input.fillerRemoval))
   form.append('pattern_interrupts', String(input.patternInterrupts ?? true))
   form.append('loop_perfect', String(input.loopPerfect))
+  form.append('ai_hook_rewrite', String(input.aiHookRewrite ?? true))
   // Batch 18: manual windows ride as nested form fields
   // (manual_windows[0][start]=…) so Laravel reads them as the
   // same array the JSON path sends; a series rides as two fields.

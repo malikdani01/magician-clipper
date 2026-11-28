@@ -12,6 +12,7 @@ Covers the Stronger Clipper round (2026-11-23):
     fails the whole job; the job ends Ready with a note).
 """
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -6389,6 +6390,329 @@ class Batch18WorkflowTests(unittest.TestCase):
             # A real numeric score still travels as a plain string.
             api.upload_clip(1, clip_path, {"title": "Clip 1", "score": 0.82})
             self.assertEqual(captured["data"]["score"], "0.82")
+
+
+class AiHookRewriteTests(unittest.TestCase):
+    """AI hook rewrite (List #2 item 8, own batch after Batch 18,
+    2026-11-29): Gemini rewrites the opening hook + title +
+    description per clip. The tests pin the call path (prompt,
+    parsing, one retry, honest fallback), the headline override in
+    a real render, and the job-note lines — never a claim that the
+    live Google call works (the real key is not available to this
+    suite; the live call is proven by the mock-endpoint proof job).
+    """
+
+    def _seg(self, start, end, text):
+        words = text.split()
+        span = (end - start) / max(1, len(words))
+        ws = [{"start": start + i * span, "end": start + (i + 1) * span,
+               "word": w} for i, w in enumerate(words)]
+        return {"start": start, "end": end, "text": text, "words": ws}
+
+    def _make_clip(self, path, duration=10):
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c=green:s=640x360:d={duration}:r=30",
+               "-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(Path(path).exists())
+
+    def _gemini_payload(self, hook="Stop scrolling now",
+                        title="The Big Reveal",
+                        description="A short description of the clip.",
+                        hashtags=None):
+        data = {"hook": hook, "title": title, "description": description,
+                "hashtags": hashtags if hashtags is not None else ["#viral", "#tips"]}
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps(data)}]}}]}
+
+    def _segments(self):
+        return [self._seg(0.0, 5.0, "Today I will show you the trick nobody tells you about."),
+                self._seg(5.0, 10.0, "It takes ten seconds and it works every single time.")]
+
+    # -- opening text ---------------------------------------------
+
+    def test_opening_text_uses_first_six_seconds(self):
+        opening, original = muse_worker._clip_opening_text(self._segments(), 0.0, 10.0)
+        self.assertIn("Today I will show you", opening)
+        self.assertNotIn("ten seconds", opening)
+        self.assertEqual(original, "Today I will show you the trick nobody tells you about.")
+
+    def test_opening_text_empty_when_silent(self):
+        self.assertEqual(muse_worker._clip_opening_text([], 0.0, 10.0), ("", ""))
+        self.assertEqual(
+            muse_worker._clip_opening_text([self._seg(20.0, 25.0, "Later words.")], 0.0, 10.0),
+            ("", ""))
+
+    # -- response parsing ------------------------------------------
+
+    def test_gemini_response_parsed(self):
+        calls = []
+
+        def fake_post(url, body, timeout):
+            calls.append((url, body))
+            return 200, self._gemini_payload(), None
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            result, error = muse_worker.gemini_rewrite_hook(
+                "Today I will show you the trick.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(error)
+        self.assertEqual(result["hook"], "Stop scrolling now")
+        self.assertEqual(result["title"], "The Big Reveal")
+        self.assertEqual(result["description"], "A short description of the clip.")
+        self.assertEqual(result["hashtags"], ["#viral", "#tips"])
+        self.assertEqual(result["model"], "gemini-2.5-flash")
+        # The prompt carries the opening lines and asks for JSON only.
+        self.assertIn("Today I will show you the trick", calls[0][1]["contents"][0]["parts"][0]["text"])
+        self.assertEqual(calls[0][1]["generationConfig"]["responseMimeType"], "application/json")
+        # The key travels as a query param, never in the body.
+        self.assertIn("key=test-key", calls[0][0])
+        self.assertNotIn("test-key", json.dumps(calls[0][1]))
+
+    def test_gemini_response_unusable_json(self):
+        def fake_post(url, body, timeout):
+            return 200, {"candidates": [{"content": {"parts": [{"text": "not json"}]}}]}, None
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(result)
+        self.assertEqual(error, "AI response unusable")
+
+    def test_gemini_response_missing_fields(self):
+        def fake_post(url, body, timeout):
+            return 200, {"candidates": [{"content": {"parts": [{"text": json.dumps({"hook": "Only a hook"})}]}}]}, None
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(result)
+        self.assertEqual(error, "AI response unusable")
+
+    def test_gemini_hashtags_cleaned(self):
+        def fake_post(url, body, timeout):
+            return 200, self._gemini_payload(hashtags=["viral", "#Tips", "viral", "x" * 40]), None
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(error)
+        self.assertEqual(result["hashtags"], ["#viral", "#Tips"])
+
+    # -- retry / fallback ------------------------------------------
+
+    def test_gemini_retries_once_on_503_then_succeeds(self):
+        calls = {"n": 0}
+
+        def fake_post(url, body, timeout):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return 503, None, "HTTP 503"
+            return 200, self._gemini_payload(), None
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            with mock.patch.object(muse_worker.time, "sleep", return_value=None):
+                result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(error)
+        self.assertEqual(result["hook"], "Stop scrolling now")
+        self.assertEqual(calls["n"], 2)
+
+    def test_gemini_gives_up_after_two_503s(self):
+        calls = {"n": 0}
+
+        def fake_post(url, body, timeout):
+            calls["n"] += 1
+            return 503, None, "HTTP 503"
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            with mock.patch.object(muse_worker.time, "sleep", return_value=None):
+                result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(result)
+        self.assertIn("503", error)
+        self.assertIn("retried once", error)
+        self.assertEqual(calls["n"], 2)
+
+    def test_gemini_no_retry_on_400(self):
+        calls = {"n": 0}
+
+        def fake_post(url, body, timeout):
+            calls["n"] += 1
+            return 400, None, "HTTP 400"
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(result)
+        self.assertEqual(error, "API error 400")
+        self.assertEqual(calls["n"], 1)
+
+    def test_gemini_unreachable_retries_once_then_fails(self):
+        calls = {"n": 0}
+
+        def fake_post(url, body, timeout):
+            calls["n"] += 1
+            return None, None, "unreachable (URLError)"
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value="test-key"):
+            with mock.patch.object(muse_worker.time, "sleep", return_value=None):
+                result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(result)
+        self.assertIn("unreachable", error)
+        self.assertIn("retried once", error)
+        self.assertEqual(calls["n"], 2)
+
+    def test_gemini_no_key_skips_without_a_call(self):
+        calls = {"n": 0}
+
+        def fake_post(url, body, timeout):
+            calls["n"] += 1
+            return 200, self._gemini_payload(), None
+
+        with mock.patch.object(muse_worker, "load_gemini_key", return_value=""):
+            result, error = muse_worker.gemini_rewrite_hook("Some words.", "tiktok", 20.0, _post=fake_post)
+        self.assertIsNone(result)
+        self.assertEqual(error, "no API key configured")
+        self.assertEqual(calls["n"], 0)
+
+    # -- per-clip driver --------------------------------------------
+
+    def test_rewrite_clip_hook_off_stores_no_reason(self):
+        clip = {"start": 0.0, "end": 10.0}
+        reason = muse_worker.rewrite_clip_hook(
+            self._segments(), clip, _settings(ai_hook_rewrite=False))
+        self.assertEqual(reason, "AI hook rewrite off")
+        self.assertNotIn("_ai_rewrite", clip)
+        self.assertNotIn("_ai_fallback_reason", clip)
+
+    def test_rewrite_clip_hook_campaign_ost_kept_verbatim(self):
+        clip = {"start": 0.0, "end": 10.0}
+        settings = _settings(campaign_ost="Buy the course now",
+                             campaign_ost_required=True)
+        reason = muse_worker.rewrite_clip_hook(self._segments(), clip, settings)
+        self.assertIn("campaign OST", reason)
+        self.assertNotIn("_ai_rewrite", clip)
+        self.assertEqual(clip["_ai_fallback_reason"], reason)
+
+    def test_rewrite_clip_hook_no_speech(self):
+        clip = {"start": 0.0, "end": 10.0}
+        reason = muse_worker.rewrite_clip_hook([], clip, _settings())
+        self.assertEqual(reason, "no opening speech in this clip")
+        self.assertEqual(clip["_ai_fallback_reason"], reason)
+
+    def test_rewrite_clip_hook_success_stores_result(self):
+        clip = {"start": 0.0, "end": 10.0}
+        canned = {"hook": "Stop scrolling now", "title": "The Big Reveal",
+                  "description": "A short description.", "hashtags": ["#viral"],
+                  "model": "gemini-2.5-flash"}
+        with mock.patch.object(muse_worker, "gemini_rewrite_hook",
+                               return_value=(canned, None)):
+            reason = muse_worker.rewrite_clip_hook(self._segments(), clip, _settings())
+        self.assertEqual(reason, "ok")
+        self.assertEqual(clip["_ai_rewrite"]["hook"], "Stop scrolling now")
+        self.assertEqual(clip["_ai_rewrite"]["original_opening"],
+                         "Today I will show you the trick nobody tells you about.")
+        self.assertNotIn("_ai_fallback_reason", clip)
+
+    def test_rewrite_clip_hook_api_failure_stores_reason(self):
+        clip = {"start": 0.0, "end": 10.0}
+        with mock.patch.object(muse_worker, "gemini_rewrite_hook",
+                               return_value=(None, "API error 503 (retried once)")):
+            reason = muse_worker.rewrite_clip_hook(self._segments(), clip, _settings())
+        self.assertEqual(reason, "API error 503 (retried once)")
+        self.assertNotIn("_ai_rewrite", clip)
+        self.assertEqual(clip["_ai_fallback_reason"], "API error 503 (retried once)")
+
+    # -- render: the hook is burned ---------------------------------
+
+    def _render(self, tmp, ai_rewrite):
+        src = tmp / "src.mp4"
+        self._make_clip(src, duration=10)
+        info = muse_worker.probe_summary(src)
+        segments = self._segments()
+        clip = {"start": 0.0, "end": 10.0}
+        if ai_rewrite is not None:
+            clip["_ai_rewrite"] = ai_rewrite
+        out = tmp / "clip.mp4"
+        settings = _settings(duration_seconds=10, clip_count=1,
+                             layout="center_crop", captions_enabled=True,
+                             on_screen_text=True, auto_zoom=False,
+                             silence_removal=False, filler_removal=False)
+        muse_worker.render_clip(src, clip, settings, segments, out, info, tmp)
+        self.assertTrue(out.exists())
+        ass_files = list(tmp.glob("*_headline.ass"))
+        self.assertEqual(len(ass_files), 1, [p.name for p in tmp.iterdir()])
+        return clip, ass_files[0].read_text(errors="ignore")
+
+    def test_render_clip_burns_ai_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ai = {"hook": "Zebra Quantum Hook", "title": "The Big Reveal",
+                  "description": "A short description.", "hashtags": ["#viral"],
+                  "model": "gemini-2.5-flash",
+                  "original_opening": "Today I will show you the trick."}
+            clip, ass_text = self._render(tmp, ai)
+            stats = clip["_batch1_stats"]
+            self.assertTrue(stats["ai_hook_applied"])
+            self.assertEqual(stats["ai_hook_text"], "Zebra Quantum Hook")
+            self.assertEqual(stats["ost_burned_text"], "Zebra Quantum Hook")
+            self.assertIn("Zebra Quantum Hook", ass_text)
+
+    def test_render_clip_without_rewrite_burns_derived_headline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            clip, ass_text = self._render(tmp, None)
+            stats = clip["_batch1_stats"]
+            self.assertFalse(stats["ai_hook_applied"])
+            self.assertIsNotNone(stats["ost_burned_text"])
+            self.assertNotEqual(stats["ost_burned_text"], "Zebra Quantum Hook")
+            self.assertNotIn("Zebra Quantum Hook", ass_text)
+
+    def test_render_clip_campaign_ost_never_rewritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_clip(src, duration=10)
+            info = muse_worker.probe_summary(src)
+            segments = self._segments()
+            clip = {"start": 0.0, "end": 10.0,
+                    "_ai_rewrite": {"hook": "Zebra Quantum Hook", "title": "T",
+                                    "description": "D", "hashtags": [],
+                                    "model": "gemini-2.5-flash"}}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_seconds=10, clip_count=1,
+                                 layout="center_crop", captions_enabled=True,
+                                 on_screen_text=True, auto_zoom=False,
+                                 silence_removal=False, filler_removal=False,
+                                 campaign_ost="Buy the course now",
+                                 campaign_ost_required=True)
+            muse_worker.render_clip(src, clip, settings, segments, out, info, tmp)
+            self.assertTrue(out.exists())
+            stats = clip["_batch1_stats"]
+            self.assertFalse(stats["ai_hook_applied"])
+            self.assertEqual(stats["ost_burned_text"], "Buy the course now")
+
+    # -- job note ----------------------------------------------------
+
+    def test_ready_note_ai_rewrite_line(self):
+        clip = {"start": 0.0, "end": 10.0,
+                "_ai_rewrite": {"hook": "H", "title": "T", "description": "D",
+                                "model": "gemini-2.5-flash"},
+                "_batch1_stats": {}}
+        note = muse_worker._ready_note([clip], 1, [], rendered=[clip])
+        self.assertIn("AI hook rewrite: 1 clip(s) — hook, title + description "
+                      "written by Gemini (gemini-2.5-flash).", note or "")
+
+    def test_ready_note_ai_fallback_line(self):
+        clip = {"start": 0.0, "end": 10.0,
+                "_ai_fallback_reason": "no API key configured",
+                "_batch1_stats": {}}
+        note = muse_worker._ready_note([clip], 1, [], rendered=[clip])
+        self.assertIn("AI hook rewrite skipped: no API key configured — used "
+                      "standard text.", note or "")
+
+    def test_ready_note_silent_when_off(self):
+        clip = {"start": 0.0, "end": 10.0, "_batch1_stats": {}}
+        note = muse_worker._ready_note([clip], 1, [], rendered=[clip])
+        self.assertNotIn("AI hook rewrite", note or "")
 
 
 if __name__ == "__main__":

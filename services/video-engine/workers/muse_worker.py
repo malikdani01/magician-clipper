@@ -54,6 +54,8 @@ import subprocess
 import sys
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import wave
@@ -4199,6 +4201,247 @@ def derive_clip_title_hashtags(segments: list[dict], start: float,
     return title, _top_hashtags(_clip_words(segments, start, end))
 
 
+# ---------------------------------------------------------------------------
+# AI hook rewrite (Gemini) — List #2 item 8, own batch after Batch 18
+# ---------------------------------------------------------------------------
+# For each clip, Gemini (gemini-2.5-flash, small prompt) rewrites the
+# opening hook from the clip's own opening transcript lines, plus a
+# title, a short description and hashtags. The spoken audio is NEVER
+# changed — only the on-screen text (the hook replaces the derived
+# headline for the clip's first seconds) and the stored title /
+# description / hashtags. The key comes from GEMINI_API_KEY in the
+# environment or backend/laravel/.env (same loader pattern as the
+# Muse Job API key); it is NEVER logged, and the request URL (which
+# carries the key) is never logged either. One retry on 503/429/5xx
+# or a network error, then an honest fallback to the deterministic
+# text — the job note says why. GEMINI_API_URL overrides the API
+# base (default the real Google endpoint); the override exists so
+# the call path can be proven against a local mock without a key.
+GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_API_BASE = os.environ.get(
+    "GEMINI_API_URL",
+    "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+GEMINI_TIMEOUT_S = 20
+GEMINI_MAX_ATTEMPTS = 2
+
+
+def load_gemini_key() -> str:
+    """Read the Gemini API key from the environment or backend .env.
+
+    Returns "" when no key is configured — the caller treats that as
+    \"skip with an honest reason\", never as an error. The key value
+    is never logged.
+    """
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    if LARAVEL_ENV.exists():
+        for line in LARAVEL_ENV.read_text(errors="ignore").splitlines():
+            line = line.strip()
+            if line.startswith("GEMINI_API_KEY="):
+                value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if value:
+                    return value
+    return ""
+
+
+def _gemini_post(url: str, body: dict, timeout: int) -> tuple[int | None, dict | None, str | None]:
+    """One POST to the Gemini generateContent endpoint.
+
+    Returns (status, parsed_json_or_None, error_or_None). The URL
+    (which carries the API key) is never logged. stdlib only, so no
+    new dependency.
+    """
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data,
+        headers={"Content-Type": "application/json",
+                 "Accept": "application/json"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8")), None
+    except urllib.error.HTTPError as exc:
+        return exc.code, None, f"HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, None, f"unreachable ({exc.__class__.__name__})"
+    except (ValueError, UnicodeDecodeError) as exc:
+        return None, None, f"bad response ({exc.__class__.__name__})"
+
+
+def _clean_ai_text(value, max_chars: int) -> str | None:
+    """One AI text field, cleaned: a non-empty string, quotes stripped,
+    truncated to max_chars. None when unusable."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip().strip('"').strip("'").strip()
+    if not text:
+        return None
+    return text[:max_chars]
+
+
+def _clean_ai_hashtags(value) -> list[str]:
+    """AI hashtags: a list of strings, #prefixed, de-duplicated, at
+    most 5. [] when unusable."""
+    if not isinstance(value, list):
+        return []
+    tags: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if not isinstance(raw, str):
+            continue
+        tag = raw.strip()
+        if not tag:
+            continue
+        if not tag.startswith("#"):
+            tag = "#" + tag
+        if tag.lower() in seen or len(tag) > 30:
+            continue
+        seen.add(tag.lower())
+        tags.append(tag)
+        if len(tags) >= 5:
+            break
+    return tags
+
+
+def gemini_rewrite_hook(opening_text: str, platform: str,
+                        duration: float,
+                        _post=None) -> tuple[dict | None, str | None]:
+    """Ask Gemini to rewrite one clip's opening hook.
+
+    ``opening_text`` is the clip's own opening transcript lines.
+    Returns (result, None) on success — result is
+    {hook, title, description, hashtags, model} — or (None, reason)
+    on any failure. ``_post`` is an injectable transport
+    (url, body, timeout) -> (status, json, error) for tests; the
+    default is the real HTTP call. Retries ONCE on 503/429/5xx or a
+    network error, then gives up honestly.
+    """
+    post = _post or _gemini_post
+    key = load_gemini_key()
+    if not key:
+        return None, "no API key configured"
+    prompt = (
+        "You rewrite the opening hook of a short-form video clip. "
+        "Reply with JSON only, no other text.\n"
+        f"Opening lines (transcript): \"{opening_text}\"\n"
+        f"Platform: {platform}. Clip length: {int(duration)}s.\n"
+        "Return exactly this shape:\n"
+        "{\"hook\": \"one punchy opening line, max 12 words, same "
+        "language as the transcript\", "
+        "\"title\": \"a short title, max 10 words\", "
+        "\"description\": \"1-2 sentences, max 200 characters\", "
+        "\"hashtags\": [\"up to 5 relevant hashtags, #prefixed\"]}\n"
+        "Do not invent facts not in the transcript. No emojis.")
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"responseMimeType": "application/json",
+                             "temperature": 0.7,
+                             "maxOutputTokens": 300},
+    }
+    # The key travels as a query param (the documented v1beta
+    # contract); it is part of the URL, which is never logged.
+    url = (f"{GEMINI_API_BASE}/models/{GEMINI_MODEL}:generateContent"
+           f"?key={urllib.parse.quote(key)}")
+    last_error: str | None = None
+    for attempt in range(GEMINI_MAX_ATTEMPTS):
+        status, payload, error = post(url, body, GEMINI_TIMEOUT_S)
+        if status == 200 and payload:
+            try:
+                text = payload["candidates"][0]["content"]["parts"][0]["text"]
+                data = json.loads(text)
+            except (KeyError, IndexError, TypeError, ValueError):
+                return None, "AI response unusable"
+            hook = _clean_ai_text(data.get("hook"), 120)
+            title = _clean_ai_text(data.get("title"), 120)
+            description = _clean_ai_text(data.get("description"), 500)
+            if not hook or not title or not description:
+                return None, "AI response unusable"
+            return {"hook": hook, "title": title,
+                    "description": description,
+                    "hashtags": _clean_ai_hashtags(data.get("hashtags")),
+                    "model": GEMINI_MODEL}, None
+        if status in (429, 500, 502, 503, 504) or status is None:
+            last_error = (f"API error {status}" if status is not None
+                          else f"API {error or 'unreachable'}")
+            if attempt + 1 < GEMINI_MAX_ATTEMPTS:
+                time.sleep(1)
+                continue
+            return None, f"{last_error} (retried once)"
+        # 400 / other 4xx: our request or the key is wrong — retrying
+        # the same call cannot help.
+        return None, f"API error {status}"
+    return None, last_error or "API error"
+
+
+def _clip_opening_text(segments: list[dict], start: float,
+                       end: float) -> tuple[str, str]:
+    """A clip's opening lines: the words spoken in the first 6s of
+    the window (extended to 10s when the clip opens silent), joined
+    as text, plus the first segment's own text as the original
+    opening line for comparison. Returns ("", "") when the window
+    has no speech at all.
+    """
+    words = _clip_words(segments, start, min(end, start + 6.0))
+    if not words:
+        words = _clip_words(segments, start, min(end, start + 10.0))
+    if not words:
+        return "", ""
+    opening = " ".join(w["word"] for w in words)[:500]
+    first_seg = next(
+        (s for s in segments if s.get("end", 0) > start
+         and s.get("start", 0) < end), None)
+    original = (str(first_seg.get("text") or "").strip()[:120]
+                if first_seg else opening[:120])
+    return opening, original
+
+
+def rewrite_clip_hook(segments: list[dict], clip: dict,
+                      settings: dict) -> str:
+    """Run the AI hook rewrite for ONE clip (process_job only).
+
+    Stores the result on the clip dict — ``clip["_ai_rewrite"]`` on
+    success, ``clip["_ai_fallback_reason"]`` on any skip — and
+    returns "ok" or the skip reason. Never raises: a failure here
+    must never fail the clip or the job. A required campaign OST
+    always wins (the user's verbatim text is never rewritten).
+    """
+    if not _feature_on(settings, "ai_hook_rewrite"):
+        # Deliberately off — nothing to explain, so no fallback
+        # reason is stored (the note stays silent about it).
+        return "AI hook rewrite off"
+    if _required_campaign_ost(settings) is not None:
+        reason = "campaign OST required — kept verbatim"
+        clip["_ai_fallback_reason"] = reason
+        return reason
+    opening, original = _clip_opening_text(
+        segments, clip["start"], clip["end"])
+    if not opening:
+        reason = "no opening speech in this clip"
+        clip["_ai_fallback_reason"] = reason
+        return reason
+    try:
+        result, error = gemini_rewrite_hook(
+            opening, settings.get("platform", "tiktok"),
+            clip["end"] - clip["start"])
+    except Exception as exc:  # noqa: BLE001 - the rewrite never fails the job
+        reason = f"AI rewrite failed ({exc.__class__.__name__})"
+        clip["_ai_fallback_reason"] = reason
+        log.warning("Job clip %.1f-%.1fs: %s.", clip["start"], clip["end"], reason)
+        return reason
+    if result is None:
+        reason = error or "AI rewrite failed"
+        clip["_ai_fallback_reason"] = reason
+        log.info("Job clip %.1f-%.1fs: AI hook rewrite skipped — %s.",
+                 clip["start"], clip["end"], reason)
+        return reason
+    result["original_opening"] = original
+    clip["_ai_rewrite"] = result
+    log.info("Job clip %.1f-%.1fs: AI hook rewritten (%s): %r.",
+             clip["start"], clip["end"], result["model"], result["hook"])
+    return "ok"
+
+
 def _campaign_parsed(settings: dict) -> dict:
     """The backend's deterministic parse of the campaign brief
     (settings.campaign_parsed, Batch 14), or {} when the job has
@@ -7332,7 +7575,12 @@ def render_clip(source: Path, clip: dict, settings: dict,
              "voice_cleanup": None,
              "speed_ramps": 0,
              "speed_ramp_centres": [],
-             "speed_ramp_comp": None}
+             "speed_ramp_comp": None,
+             # AI hook rewrite — whether the rewritten hook was
+             # actually burned as the headline (the job note reads
+             # the clip dict's _ai_rewrite, not this flag).
+             "ai_hook_applied": False,
+             "ai_hook_text": None}
     clip["_batch1_stats"] = stats
 
     # --- Cleaning pre-pass (silence + filler removal) ---
@@ -7498,6 +7746,14 @@ def render_clip(source: Path, clip: dict, settings: dict,
     # of the headline toggle: a job can have an end card, pop-ups or
     # a tag with on_screen_text off (the headline itself still needs
     # it on).
+    # AI hook rewrite — the rewritten hook for this clip (None when
+    # the rewrite was off / skipped / failed). Applied below to the
+    # derived headline and the first dynamic span; never when a
+    # required campaign OST is set (rewrite_clip_hook already skips
+    # those jobs — this is the render-side guard).
+    ai_hook = (clip.get("_ai_rewrite") or {}).get("hook")
+    if ai_hook and _required_campaign_ost(settings) is not None:
+        ai_hook = None
     headline_path: Path | None = None
     headline = None
     if bool(settings.get("on_screen_text", False)):
@@ -7525,6 +7781,17 @@ def render_clip(source: Path, clip: dict, settings: dict,
             log.info("Clip %.1f-%.1fs: on-screen text on, but no headline "
                      "could be derived (no campaign text, no transcript) — "
                      "no headline burned.", start, end)
+        # AI hook rewrite — the rewritten hook replaces the derived
+        # headline for the clip's first seconds (the spoken audio is
+        # unchanged). Only when on-screen text is on: with it off
+        # there is no headline to replace, and the hook must not
+        # conjure one.
+        if ai_hook:
+            headline = ai_hook
+            stats["ai_hook_applied"] = True
+            stats["ai_hook_text"] = ai_hook
+            log.info("Clip %.1f-%.1fs: AI hook burned as the headline: %r.",
+                     start, end, ai_hook)
     popups: list[dict] = []
     if keyword_popups_on:
         popups = derive_keyword_popups(render_segments, render_start, render_end)
@@ -7553,6 +7820,11 @@ def render_clip(source: Path, clip: dict, settings: dict,
                                "end": sp["end"] - render_start,
                                "text": sp["text"]}
                               for sp in headline_spans]
+            # AI hook rewrite — the first span is the clip's first
+            # seconds, so the rewritten hook is its line; later
+            # spans keep their derived headlines.
+            if ai_hook:
+                headline_spans[0]["text"] = ai_hook
     if _feature_on(settings, "scroll_stopper") and headline:
         scroll_stopper = (headline_spans[0]["text"]
                           if headline_spans else headline)
@@ -8876,6 +9148,22 @@ def _ready_note(clips: list[dict], requested: int, failed: list[str],
             notes.append(
                 "Scroll-stopper first frame: the strongest line shown "
                 "large for the first second of each clip.")
+        # AI hook rewrite — claimed only from what the clips
+        # actually carry (the clip dict's _ai_rewrite /
+        # _ai_fallback_reason), never the settings. A deliberate
+        # off stores no reason, so the note stays silent about it.
+        ai_n = sum(1 for c in rendered if c.get("_ai_rewrite"))
+        if ai_n:
+            notes.append(
+                f"AI hook rewrite: {ai_n} clip(s) — hook, title + "
+                f"description written by Gemini ({GEMINI_MODEL}).")
+        else:
+            ai_reasons = sorted({c.get("_ai_fallback_reason")
+                                 for c in rendered} - {None})
+            if ai_reasons:
+                notes.append(
+                    f"AI hook rewrite skipped: {ai_reasons[0]} — used "
+                    f"standard text.")
         # Batch 17: quality — claimed only from what the renders
         # actually did (the stats), never the settings.
         _stab = [_stats(c).get("stabilization") for c in rendered]
@@ -9022,6 +9310,21 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
             "duration": float(rerender["duration_seconds"]),
             "words": 0, "text": "",
         }
+        # AI hook rewrite — a re-render reuses the ORIGINAL clip's
+        # stored hook (no new Gemini call): the window is the same,
+        # so the hook is the same. The job payload carries it (see
+        # MuseJobController::toWorkerArray); a clip rendered before
+        # the batch simply has none, and renders as before.
+        for _orig in job.get("clips") or []:
+            if _orig.get("id") == clip_id and _orig.get("ai_hook"):
+                clip["_ai_rewrite"] = {
+                    "hook": _orig["ai_hook"],
+                    "title": _orig.get("title_suggestion"),
+                    "description": _orig.get("ai_description"),
+                    "model": _orig.get("ai_model"),
+                    "original_opening": _orig.get("ai_original_opening"),
+                }
+                break
         # Batch 18: a re-render of a manual / series clip keeps the
         # exact window (no cleaning cuts) and is validated against
         # its own length, not the job's duration target — the target
@@ -9574,6 +9877,16 @@ def process_job(api: JobApi, job: dict) -> None:
                     energy, clip["start"], clip["end"],
                     zoom_moments(energy, clip["start"], clip["end"]))
 
+        # AI hook rewrite (Gemini) — one call per clip, BEFORE the
+        # ratio loop, so every ratio render reuses the same rewritten
+        # hook/title/description and the API is never called twice
+        # for one clip. Never fails the job: a skip just records its
+        # honest reason on the clip dict (the note + clip row read
+        # it from there).
+        if segments:
+            for clip in clips:
+                rewrite_clip_hook(segments, clip, settings)
+
         api.set_status(job_id, "Processing", stage="rendering", progress=60)
         # Batch 3 multi-ratio: the SAME windows render once per ratio.
         # Each ratio gets its OWN clip row (own aspect_ratio, thumbnail
@@ -9742,10 +10055,20 @@ def process_job(api: JobApi, job: dict) -> None:
             # field means "none", never the string "None".
             clip_title, auto_tags = derive_clip_title_hashtags(
                 segments, clip["start"], clip["end"])
+            # AI hook rewrite — the AI title replaces the derived
+            # title (it feeds the campaign caption logic below, so a
+            # required verbatim caption still wins for post_caption),
+            # and the AI hashtags fill in ONLY when the clip has no
+            # hashtags of its own (derived or campaign-required).
+            ai = clip.get("_ai_rewrite") or {}
+            if ai.get("title"):
+                clip_title = ai["title"]
             # Batch 14: the clip's 0-based index drives the example
             # caption rotation (the render loop is 1-based).
             campaign = apply_campaign_caption(
                 settings, clip_title, auto_tags, clip_index=i - 1)
+            if not campaign["hashtags"] and ai.get("hashtags"):
+                campaign = dict(campaign, hashtags=list(ai["hashtags"]))
             clip_stats = clip.get("_batch1_stats") or {}
             burned = clip_stats.get("ost_burned_text")
             applied = list(campaign["required_items_applied"])
@@ -9754,6 +10077,20 @@ def process_job(api: JobApi, job: dict) -> None:
                 applied.append("ost")
             if clip_title:
                 clip_fields["title_suggestion"] = clip_title
+            # AI hook rewrite — the rewritten hook + description +
+            # model + original opening line, and the skip reason when
+            # it fell back. Sent only when present (absent = the
+            # feature was off, or the clip predates it).
+            if ai.get("hook"):
+                clip_fields["ai_hook"] = ai["hook"]
+            if ai.get("description"):
+                clip_fields["ai_description"] = ai["description"]
+            if ai.get("model"):
+                clip_fields["ai_model"] = ai["model"]
+            if ai.get("original_opening"):
+                clip_fields["ai_original_opening"] = ai["original_opening"]
+            if clip.get("_ai_fallback_reason"):
+                clip_fields["ai_fallback_reason"] = clip["_ai_fallback_reason"]
             if campaign["hashtags"]:
                 clip_fields["hashtags"] = json.dumps(campaign["hashtags"])
             if campaign["post_caption"]:

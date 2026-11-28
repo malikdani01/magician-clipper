@@ -76,6 +76,15 @@ class Clip extends Model
         'hook_reason',
         'retention_curve',
         'loop_ready',
+        // AI hook rewrite (List #2 item 8, own batch after
+        // Batch 18): the Gemini-written hook + description +
+        // model + original opening line, and the skip reason
+        // when the rewrite fell back to standard text.
+        'ai_hook',
+        'ai_description',
+        'ai_model',
+        'ai_original_opening',
+        'ai_fallback_reason',
     ];
 
     protected function casts(): array

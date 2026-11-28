@@ -199,6 +199,14 @@ class MuseJobController extends Controller
                 // Variant B link (null = original clip).
                 'face_tracked' => (bool) $clip->face_tracked,
                 'variant_of_clip_id' => $clip->variant_of_clip_id,
+                // AI hook rewrite: the stored hook + title +
+                // description, so a re-render reuses them instead
+                // of calling Gemini again (same window, same hook).
+                'title_suggestion' => $clip->title_suggestion,
+                'ai_hook' => $clip->ai_hook,
+                'ai_description' => $clip->ai_description,
+                'ai_model' => $clip->ai_model,
+                'ai_original_opening' => $clip->ai_original_opening,
             ])->all(),
             'error_code' => $job->error_code,
             'error_message' => $job->error_message,
@@ -613,6 +621,16 @@ class MuseJobController extends Controller
             'hook_reason' => ['sometimes', 'nullable', 'string', 'max:255'],
             'retention_curve' => ['sometimes', 'nullable', 'string'],
             'loop_ready' => ['sometimes', 'boolean'],
+            // AI hook rewrite (List #2 item 8): the Gemini-written
+            // hook + description + model + original opening line,
+            // and the skip reason when the rewrite fell back. The
+            // AI title rides in title_suggestion and the AI
+            // hashtags in hashtags (only when the clip had none).
+            'ai_hook' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'ai_description' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'ai_model' => ['sometimes', 'nullable', 'string', 'max:50'],
+            'ai_original_opening' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'ai_fallback_reason' => ['sometimes', 'nullable', 'string', 'max:255'],
         ]);
 
         $variantOf = null;
@@ -827,6 +845,13 @@ class MuseJobController extends Controller
             'hook_reason' => $validated['hook_reason'] ?? null,
             'retention_curve' => $retentionCurve,
             'loop_ready' => $validated['loop_ready'] ?? false,
+            // AI hook rewrite as reported by the worker (null =
+            // off, skipped, or pre-batch clip).
+            'ai_hook' => $validated['ai_hook'] ?? null,
+            'ai_description' => $validated['ai_description'] ?? null,
+            'ai_model' => $validated['ai_model'] ?? null,
+            'ai_original_opening' => $validated['ai_original_opening'] ?? null,
+            'ai_fallback_reason' => $validated['ai_fallback_reason'] ?? null,
         ]);
 
         // Batch 11: one rendered clip against the job owner's
@@ -1243,6 +1268,14 @@ class MuseJobController extends Controller
             'hook_reason' => $clip->hook_reason,
             'retention_curve' => $clip->retention_curve,
             'loop_ready' => (bool) $clip->loop_ready,
+            // AI hook rewrite: same window, so the rewritten hook +
+            // description carry over exactly (the re-render reuses
+            // the stored hook, it does not call Gemini again).
+            'ai_hook' => $clip->ai_hook,
+            'ai_description' => $clip->ai_description,
+            'ai_model' => $clip->ai_model,
+            'ai_original_opening' => $clip->ai_original_opening,
+            'ai_fallback_reason' => $clip->ai_fallback_reason,
             'caption_style' => $rerender->caption_style,
             'face_tracked' => (bool) ($validated['face_tracked'] ?? false),
             'variant_of_clip_id' => $clip->id,

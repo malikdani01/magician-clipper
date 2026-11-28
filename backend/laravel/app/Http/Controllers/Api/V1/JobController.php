@@ -106,6 +106,7 @@ class JobController extends Controller
                   'face_aware_captions', 'speaker_colours',
                   'emotion_emphasis', 'dynamic_headline', 'scroll_stopper',
                   'stabilization', 'denoise_cleanup', 'speed_ramps',
+                  'ai_hook_rewrite',
                   'campaign_caption_required',
                   'campaign_hashtags_required',
                   'campaign_ost_required'] as $boolField) {
@@ -738,6 +739,10 @@ class JobController extends Controller
             'series_title' => isset($validated['series_title']) && trim($validated['series_title']) !== ''
                 ? trim($validated['series_title'])
                 : null,
+            // AI hook rewrite (List #2 item 8): ON unless
+            // explicitly off (the worker treats a missing key as
+            // ON too — Step 2 toggle, default ON).
+            'ai_hook_rewrite' => $validated['ai_hook_rewrite'] ?? true,
             'layout' => $validated['layout'] ?? 'center_crop',
             'content_type' => $validated['content_type'] ?? 'general',
             'quality' => $validated['quality'] ?? 'standard',
