@@ -10,14 +10,29 @@ import { Download, Share, X } from 'lucide-react'
  *   `navigator.standalone`, or the `appinstalled` event), and
  * - anyone who dismissed it in the last 7 days.
  *
+ * RACE (fixed 2026-11-29): Chrome fires beforeinstallprompt ONCE, and it
+ * can fire BEFORE the app bundle loads — a returning visitor whose
+ * service worker is already active gets the event during page load,
+ * before React exists. index.html therefore carries a tiny inline
+ * script (runs during HTML parsing) that stashes the event on
+ * window.__deferredInstallPrompt (plus a 'magician-install-ready'
+ * event); this component reads the stash on mount AND listens for
+ * both the native and the custom event.
+ *
  * On iOS Safari there is no install event, so an installed check + a
  * short "Share → Add to Home Screen" hint is shown instead. Dismissal
  * and install state live in localStorage only — no server call, and
  * the prompt never blocks the page (it is a small floating card).
  */
-interface BeforeInstallPromptEvent extends Event {
+export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
+
+declare global {
+  interface Window {
+    __deferredInstallPrompt?: BeforeInstallPromptEvent
+  }
 }
 
 const INSTALLED_KEY = 'magician-clipper.installed'
@@ -82,6 +97,14 @@ export function InstallPrompt() {
       setDeferred(event as BeforeInstallPromptEvent)
       setVisible(true)
     }
+    const onReady = () => {
+      // main.tsx stashed an event that fired before this component mounted.
+      const stashed = window.__deferredInstallPrompt
+      if (stashed) {
+        setDeferred(stashed)
+        setVisible(true)
+      }
+    }
     const onInstalled = () => {
       try {
         window.localStorage.setItem(INSTALLED_KEY, '1')
@@ -92,7 +115,11 @@ export function InstallPrompt() {
       setVisible(false)
     }
     window.addEventListener('beforeinstallprompt', onBeforeInstall)
+    window.addEventListener('magician-install-ready', onReady)
     window.addEventListener('appinstalled', onInstalled)
+    window.addEventListener('magician-installed', onInstalled)
+    // The event may already have been stashed before this component mounted.
+    onReady()
     // iOS has no install event — show the manual hint on open.
     if (isIos()) {
       setShowIosHint(true)
@@ -100,7 +127,9 @@ export function InstallPrompt() {
     }
     return () => {
       window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      window.removeEventListener('magician-install-ready', onReady)
       window.removeEventListener('appinstalled', onInstalled)
+      window.removeEventListener('magician-installed', onInstalled)
     }
   }, [])
 

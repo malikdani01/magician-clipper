@@ -13,6 +13,23 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Magician Clipper" />
+    <!-- PWA install prompt — earliest possible catch (2026-11-29): Chrome
+         can fire beforeinstallprompt before the app bundle loads (returning
+         visitors whose service worker is already active). This inline script
+         runs during HTML parsing, stashes the event on window, and the
+         InstallPrompt component reads it on mount. -->
+    <script>
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__deferredInstallPrompt = e;
+        window.dispatchEvent(new CustomEvent('magician-install-ready'));
+      });
+      window.addEventListener('appinstalled', function () {
+        try { localStorage.setItem('magician-clipper.installed', '1'); } catch (err) {}
+        window.__deferredInstallPrompt = undefined;
+        window.dispatchEvent(new CustomEvent('magician-installed'));
+      });
+    </script>
     <title>Magician Clipper — AI Long Video to Short Clips</title>
   </head>
   <body>
