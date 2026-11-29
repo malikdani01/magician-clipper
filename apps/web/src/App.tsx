@@ -25,6 +25,10 @@ import { StockLibraryPage } from './pages/StockLibrary'
 import { TemplatesPage } from './pages/Templates'
 import { UsagePage } from './pages/Usage'
 import { AdminDashboardPage, AdminGenericPage, AdminSettingsPage } from './pages/admin/AdminPages'
+import { ApiKeysPage } from './pages/ApiKeys'
+import { CloudStoragePage } from './pages/CloudStorage'
+import { VoicesPage } from './pages/Voices'
+import { WebhooksPage } from './pages/Webhooks'
 import { AdminPlansPage, AdminPlanRequestsPage } from './pages/admin/AdminPlans'
 import { AdminClipsPage, AdminFailedJobsPage, AdminJobsPage, AdminProjectsPage, AdminUserDetailPage, AdminUsersPage } from './pages/admin/AdminUsers'
 import { AdminPlatformPage } from './pages/admin/AdminPlatform'
@@ -64,6 +68,8 @@ export function App() {
                 {/* Batch 21: templates library + stock library. */}
                 <Route path="templates" element={<TemplatesPage />} />
                 <Route path="stock-library" element={<StockLibraryPage />} />
+                {/* Batch 22: voices — cloned voices library + TTS picker. */}
+                <Route path="voices" element={<VoicesPage />} />
                 <Route path="clipper" element={<ClipperPage />} />
                 <Route path="jobs" element={<JobsPage />} />
                 <Route path="jobs/new" element={<RedirectToClipper />} />
@@ -78,6 +84,11 @@ export function App() {
                 <Route path="usage" element={<UsagePage />} />
                 {/* Batch 11: plans (current plan, limits, upgrade requests). */}
                 <Route path="plans" element={<PlansPage />} />
+                {/* Batch 22: API keys, webhooks and cloud storage moved
+                    out of Settings into their own pages. */}
+                <Route path="api" element={<ApiKeysPage />} />
+                <Route path="webhooks" element={<WebhooksPage />} />
+                <Route path="cloud-storage" element={<CloudStoragePage />} />
                 <Route path="settings" element={<SettingsPage />} />
                 <Route path="help" element={<HelpPage />} />
               </Route>

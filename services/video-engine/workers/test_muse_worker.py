@@ -334,6 +334,10 @@ class FakeApi:
         # No Pexels key configured in the fake — the honest default.
         return False, None
 
+    def get_voice_clone_key(self, job_id):
+        # No voice-clone key configured in the fake — the honest default.
+        return False, None
+
     def upload_clip(self, job_id, clip_path, fields, thumbnail=None,
                     candidates=None):
         self.uploads.append(fields)
@@ -7456,6 +7460,810 @@ class Batch21Tests(unittest.TestCase):
         self.assertIn(
             "B-roll: stock footage over 1 of 1 clip(s) (Pexels).",
             note[:400], note[:400])
+
+
+class Batch22Tests(unittest.TestCase):
+    """Batch 22 (2026-11-29): AI voiceover / TTS, voice clone +
+    overdub, dubbing, background removal. TTS + the provider call
+    are proven against injectable transports / a local mock server
+    (no key, no network); the audio mixes and the cutout render
+    run on real ffmpeg clips; the campaign guard pins the skip
+    table; the Ready note pins both the applied and the honest
+    skipped lines."""
+
+    # -- helpers -----------------------------------------------------
+
+    def _make_video(self, path, duration=6, colour="green", freq=440,
+                    size="320x240"):
+        """A tiny synthetic clip (same helper shape as Batch19's)."""
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c={colour}:s={size}:d={duration}:r=30",
+               "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={duration}",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(Path(path).exists())
+
+    def _make_wav(self, path, freq=880, duration=3.0, rate=24000):
+        """A real sine WAV via the stdlib wave module."""
+        import math as _math
+        import struct as _struct
+        import wave as _wave
+        n = int(rate * duration)
+        with _wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(rate)
+            frames = b"".join(
+                _struct.pack("<h", int(12000 * _math.sin(
+                    2 * _math.pi * freq * i / rate)))
+                for i in range(n))
+            wav.writeframes(frames)
+
+    def _decode_audio_mono(self, video):
+        """Decode a clip's audio to 16 kHz mono s16le samples (numpy
+        array) — for proving a mixed track really contains the new
+        voice. Skips the caller when numpy is unavailable."""
+        if _np_for_tests is None:
+            self.skipTest("numpy not available (venv-only)")
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error", "-i", str(video),
+               "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return _np_for_tests.frombuffer(proc.stdout, dtype=_np_for_tests.int16)
+
+    def _freq_magnitudes(self, samples, freqs):
+        """Magnitude of each frequency in a mono sample array (rFFT)."""
+        import numpy as _np
+        spec = _np.abs(_np.fft.rfft(samples.astype(float)))
+        rate = 16000
+        out = {}
+        for freq in freqs:
+            idx = int(round(freq * len(samples) / rate))
+            out[freq] = float(spec[max(0, idx - 2):idx + 3].max())
+        return out
+
+    def _frame_mean_rgb(self, video, at_seconds):
+        """Mean (R, G, B) of one frame, via a PPM pipe (Batch19 shape)."""
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-ss", str(at_seconds), "-i", str(video),
+               "-vframes", "1", "-f", "image2pipe", "-pix_fmt", "rgb24",
+               "-vcodec", "ppm", "-"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = proc.stdout
+        tokens = []
+        pos = 0
+        while len(tokens) < 4:
+            end = data.index(b"\n", pos)
+            line = data[pos:end].strip()
+            pos = end + 1
+            if line.startswith(b"#") or not line:
+                continue
+            tokens.extend(line.split())
+        width, height = int(tokens[1]), int(tokens[2])
+        raw = data[pos:pos + width * height * 3]
+        self.assertEqual(len(raw), width * height * 3)
+        n = width * height
+        return (sum(raw[0::3]) / n, sum(raw[1::3]) / n, sum(raw[2::3]) / n)
+
+    def _seg(self, start, end, text):
+        words = text.split()
+        span = (end - start) / max(1, len(words))
+        ws = [{"start": start + i * span, "end": start + (i + 1) * span,
+               "word": w} for i, w in enumerate(words)]
+        return {"start": start, "end": end, "text": text, "words": ws}
+
+    def _gemini_tts_post(self, wav_bytes, mime="audio/wav"):
+        """A fake Gemini TTS transport: asserts the call shape
+        (AUDIO modality + voice name) and answers with real WAV
+        bytes as base64 inline data, Gemini-shaped."""
+        import base64 as _b64
+        seen = {}
+
+        def fake_post(url, body, timeout):
+            seen["url"] = url
+            seen["body"] = body
+            cfg = body["generationConfig"]
+            self.assertEqual(cfg["responseModalities"], ["AUDIO"])
+            voice = cfg["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"]
+            seen["voice"] = voice
+            payload = {"candidates": [{"content": {"parts": [
+                {"inlineData": {"mimeType": mime,
+                                "data": _b64.b64encode(wav_bytes).decode()}}]}}]}
+            return 200, payload, None
+
+        return fake_post, seen
+
+    # -- Gemini TTS --------------------------------------------------
+
+    def test_synthesize_tts_writes_real_wav_from_gemini_shape(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            wav_src = tmp / "src.wav"
+            self._make_wav(wav_src, freq=880, duration=2.0)
+            fake_post, seen = self._gemini_tts_post(wav_src.read_bytes())
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+                result = muse_worker.synthesize_tts(
+                    "Hello world", "Puck", None, tmp / "out.wav",
+                    _post=fake_post)
+            self.assertIsNone(result["reason"])
+            self.assertEqual(result["voice"], "Puck")
+            self.assertEqual(seen["voice"], "Puck")
+            self.assertTrue(result["path"].exists())
+            import wave as _wave
+            with _wave.open(str(result["path"]), "rb") as wav:
+                self.assertEqual(wav.getnchannels(), 1)
+                self.assertGreater(wav.getnframes(), 1000)
+
+    def test_synthesize_tts_pcm_payload_is_wrapped_as_wav(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            wav_src = tmp / "src.wav"
+            self._make_wav(wav_src, freq=880, duration=1.0)
+            # Raw PCM: strip the 44-byte WAV header, serve as L16.
+            pcm = wav_src.read_bytes()[44:]
+            fake_post, _seen = self._gemini_tts_post(
+                pcm, mime="audio/L16;rate=24000")
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+                result = muse_worker.synthesize_tts(
+                    "Hello world", None, None, tmp / "out.wav",
+                    _post=fake_post)
+            self.assertIsNone(result["reason"])
+            self.assertEqual(result["voice"], "Kore")  # None -> default
+            self.assertTrue(result["path"].exists())
+            import wave as _wave
+            with _wave.open(str(result["path"]), "rb") as wav:
+                self.assertEqual(wav.getframerate(), 24000)
+
+    def test_synthesize_tts_no_key_is_honest_skip(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(muse_worker, "load_gemini_key",
+                                   return_value=""):
+                result = muse_worker.synthesize_tts(
+                    "Hello world", "Kore", None, Path(d) / "out.wav")
+            self.assertIsNone(result["path"])
+            self.assertIn("no Gemini API key", result["reason"])
+            self.assertFalse((Path(d) / "out.wav").exists())
+
+    def test_synthesize_tts_api_failure_is_honest_skip(self):
+        def failing_post(url, body, timeout):
+            return 500, None, "HTTP 500"
+
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+                result = muse_worker.synthesize_tts(
+                    "Hello world", "Kore", None, Path(d) / "out.wav",
+                    _post=failing_post)
+            self.assertIsNone(result["path"])
+            self.assertIn("failed", result["reason"])
+
+    def test_synthesize_tts_rejected_voice_retries_as_kore(self):
+        def post(url, body, timeout):
+            voice = body["generationConfig"]["speechConfig"]["voiceConfig"][
+                "prebuiltVoiceConfig"]["voiceName"]
+            if voice != "Kore":
+                return 400, None, "HTTP 400"
+            import base64 as _b64
+            import io as _io
+            import wave as _wave
+            buf = _io.BytesIO()
+            with _wave.open(buf, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(24000)
+                wav.writeframes(b"\x00\x00" * 24000)
+            payload = {"candidates": [{"content": {"parts": [
+                {"inlineData": {"mimeType": "audio/wav",
+                                "data": _b64.b64encode(buf.getvalue()).decode()}}]}}]}
+            return 200, payload, None
+
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+                result = muse_worker.synthesize_tts(
+                    "Hello world", "NotARealVoice", None,
+                    Path(d) / "out.wav", _post=post)
+            self.assertIsNone(result["reason"])
+            self.assertEqual(result["voice"], "Kore")
+
+    # -- narration mixing --------------------------------------------
+
+    def test_mix_narration_adds_audible_narration_ducked_original(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip = tmp / "clip.mp4"
+            self._make_video(clip, duration=6, freq=440)
+            narr = tmp / "narr.wav"
+            self._make_wav(narr, freq=880, duration=3.0)
+            out = tmp / "mixed.mp4"
+            muse_worker._mix_narration(clip, narr, 0.35, out)
+            self.assertTrue(out.exists())
+            info = muse_worker._probe_video_info(out)
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertAlmostEqual(info["duration"], 6.0, delta=0.3)
+            self.assertTrue(info["has_audio"])
+            # The mixed track really contains the 880 Hz narration
+            # (absent from the original 440 Hz-only clip) and the
+            # original 440 Hz is quieter than in the source.
+            mixed = self._decode_audio_mono(out)
+            mags = self._freq_magnitudes(mixed, [440, 880])
+            orig = self._decode_audio_mono(clip)
+            orig_mags = self._freq_magnitudes(orig, [440, 880])
+            self.assertGreater(mags[880], orig_mags[880] * 10)
+            self.assertLess(mags[440], orig_mags[440])
+
+    def test_replace_line_audio_mutes_only_the_span(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip = tmp / "clip.mp4"
+            self._make_video(clip, duration=6, freq=440)
+            repl = tmp / "repl.wav"
+            self._make_wav(repl, freq=880, duration=2.0)
+            out = tmp / "replaced.mp4"
+            muse_worker._replace_line_audio(clip, repl, 2.0, 4.0, out)
+            info = muse_worker._probe_video_info(out)
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertAlmostEqual(info["duration"], 6.0, delta=0.3)
+            # The replacement (880 Hz) is present; the original
+            # (440 Hz) is muted inside 2–4s but still there outside.
+            samples = self._decode_audio_mono(out)
+            rate = 16000
+            inside = samples[int(2.5 * rate):int(3.5 * rate)]
+            outside = samples[int(0.5 * rate):int(1.5 * rate)]
+            in_mags = self._freq_magnitudes(inside, [440, 880])
+            out_mags = self._freq_magnitudes(outside, [440, 880])
+            self.assertGreater(in_mags[880], in_mags[440])
+            self.assertGreater(out_mags[440], out_mags[880])
+
+    # -- dubbing ------------------------------------------------------
+
+    def test_dub_text_uses_mymemory_then_gemini_fallback(self):
+        segments = [self._seg(0.0, 5.0, "Hello world this is a test")]
+        clip = {"start": 0.0, "end": 5.0, "text": "Hello world this is a test"}
+        with mock.patch.object(
+                muse_worker, "_mymemory_translate",
+                return_value="Hola mundo esto es una prueba") as mm:
+            text, reason = muse_worker._dub_text_for_clip(
+                segments, clip, "es", "english")
+        self.assertIsNone(reason)
+        self.assertEqual(text, "Hola mundo esto es una prueba")
+        mm.assert_called_once()
+        # MyMemory fails everywhere -> Gemini fallback.
+        with mock.patch.object(
+                muse_worker, "_mymemory_translate", return_value=None), \
+            mock.patch.object(
+                muse_worker, "_gemini_translate",
+                return_value=("Bonjour le monde", None)):
+            text, reason = muse_worker._dub_text_for_clip(
+                segments, clip, "fr", "english")
+        self.assertIsNone(reason)
+        self.assertEqual(text, "Bonjour le monde")
+        # Both fail -> honest None + reason, never a guessed translation.
+        with mock.patch.object(
+                muse_worker, "_mymemory_translate", return_value=None), \
+            mock.patch.object(
+                muse_worker, "_gemini_translate", return_value=(None, "down")):
+            text, reason = muse_worker._dub_text_for_clip(
+                segments, clip, "es", "english")
+        self.assertIsNone(text)
+        self.assertIn("failed", reason or "")
+        self.assertIn("original audio kept", reason or "")
+
+    def test_mymemory_url_override_honoured_by_translate(self):
+        # MYMEMORY_API_URL (same mock pattern as GEMINI_API_URL /
+        # VOICE_CLONE_API_URL): the translate call goes to the
+        # override base, so the dubbing transport is provable against
+        # a local server when the real MyMemory quota is exhausted.
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                import json as _json
+                body = _json.dumps({
+                    "responseData": {"translatedText":
+                                     "Welcome to the channel"},
+                    "responseStatus": 200}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):  # noqa: D102 - silence
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}/get"
+            with mock.patch.object(muse_worker, "MYMEMORY_URL", base):
+                got = muse_worker._mymemory_translate(
+                    "Bienvenidos a la canal", "es", "en")
+            self.assertEqual(got, "Welcome to the channel")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_apply_batch22_dubbing_flow_replaces_spoken_audio(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            self._make_video(clip_path, duration=6, freq=440)
+            clip = {"start": 0.0, "end": 6.0,
+                    "text": "Hello world this is a test"}
+            segments = [self._seg(0.0, 6.0, "Hello world this is a test")]
+            settings = {"dubbing": True, "dubbing_language": "es",
+                        "captions_language": "english",
+                        "voiceover": False, "voice_clone_id": None,
+                        "background_removal": False}
+            narr_wav = tmp / "dub.wav"
+            self._make_wav(narr_wav, freq=880, duration=4.0)
+
+            def fake_tts(text, voice, language, out_path, _post=None):
+                self.assertEqual(language, "es")
+                return {"path": narr_wav, "reason": None, "voice": "Kore"}
+
+            ctx = {"job_dir": tmp, "tts_cache": {}, "dub_cache": {},
+                   "clone_audio": None, "clone_ctx": None}
+            with mock.patch.object(
+                    muse_worker, "_mymemory_translate",
+                    return_value="Hola mundo esto es una prueba"), \
+                mock.patch.object(muse_worker, "synthesize_tts",
+                                  side_effect=fake_tts):
+                new_path, stats = muse_worker._apply_batch22_for_clip(
+                    ctx, tmp, clip_path, clip, settings, segments,
+                    muse_worker.probe_summary(clip_path))
+            self.assertTrue(stats["dubbing"]["applied"])
+            self.assertEqual(stats["dubbing"]["language"], "Spanish")
+            self.assertIsNotNone(new_path)
+            assert new_path is not None
+            info = muse_worker._probe_video_info(new_path)
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertAlmostEqual(info["duration"], 6.0, delta=0.3)
+            # The dubbed voice (880 Hz) dominates; the original
+            # (440 Hz) is ducked hard underneath.
+            mags = self._freq_magnitudes(
+                self._decode_audio_mono(new_path), [440, 880])
+            self.assertGreater(mags[880], mags[440] * 2)
+
+    def test_apply_batch22_voiceover_flow_uses_hook_when_no_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            self._make_video(clip_path, duration=6, freq=440)
+            clip = {"start": 0.0, "end": 6.0, "text": "Hello world",
+                    "_ai_rewrite": {"hook": "Watch this trick now"}}
+            segments = [self._seg(0.0, 6.0, "Hello world")]
+            settings = {"voiceover": True, "voiceover_text": None,
+                        "voiceover_voice": "Puck", "dubbing": False,
+                        "voice_clone_id": None, "background_removal": False}
+            narr_wav = tmp / "vo.wav"
+            self._make_wav(narr_wav, freq=880, duration=3.0)
+            seen = {}
+
+            def fake_tts(text, voice, language, out_path, _post=None):
+                seen["text"] = text
+                seen["voice"] = voice
+                return {"path": narr_wav, "reason": None, "voice": voice}
+
+            ctx = {"job_dir": tmp, "tts_cache": {}, "dub_cache": {},
+                   "clone_audio": None, "clone_ctx": None}
+            with mock.patch.object(muse_worker, "synthesize_tts",
+                                  side_effect=fake_tts):
+                new_path, stats = muse_worker._apply_batch22_for_clip(
+                    ctx, tmp, clip_path, clip, settings, segments,
+                    muse_worker.probe_summary(clip_path))
+            # No voiceover_text -> the clip's AI hook is narrated.
+            self.assertEqual(seen["text"], "Watch this trick now")
+            self.assertEqual(seen["voice"], "Puck")
+            self.assertTrue(stats["voiceover"]["applied"])
+            self.assertEqual(stats["voiceover"]["voice"], "Puck")
+            self.assertIsNotNone(new_path)
+
+    # -- voice clone / overdub ----------------------------------------
+
+    def test_voice_clone_context_env_first_then_endpoint(self):
+        api = FakeApi({"id": 7})
+
+        with mock.patch.dict(os.environ,
+                             {"VOICE_CLONE_API_KEY": "env-key-123"}):
+            ctx = muse_worker._voice_clone_context(api, {"id": 7})
+        self.assertEqual(ctx["key"], "env-key-123")
+        self.assertIsNone(ctx["reason"])
+
+        class KeyApi(FakeApi):
+            def get_voice_clone_key(self, job_id):
+                return True, "saved-key-456"
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VOICE_CLONE_API_KEY", None)
+            ctx = muse_worker._voice_clone_context(KeyApi({"id": 7}), {"id": 7})
+        self.assertEqual(ctx["key"], "saved-key-456")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VOICE_CLONE_API_KEY", None)
+            ctx = muse_worker._voice_clone_context(api, {"id": 7})
+        self.assertIsNone(ctx["key"])
+        self.assertIn("no voice-clone key", ctx["reason"] or "")
+
+    def test_synthesize_cloned_voice_via_mock_provider(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            mp3_path = tmp / "sample.mp3"
+            cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+                   "-f", "lavfi", "-i", "sine=frequency=660:duration=2",
+                   "-c:a", "libmp3lame", "-b:a", "128k", str(mp3_path)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            mp3_bytes = mp3_path.read_bytes()
+            seen = {}
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):  # noqa: N802 - stdlib name
+                    seen["path"] = self.path
+                    seen["key"] = self.headers.get("xi-api-key")
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(length)
+                    seen["body"] = json.loads(body.decode())
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/mpeg")
+                    self.send_header("Content-Length", str(len(mp3_bytes)))
+                    self.end_headers()
+                    self.wfile.write(mp3_bytes)
+
+                def log_message(self, *args):  # noqa: D102 - silence
+                    pass
+
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                ctx = {"key": "mock-provider-key", "reason": None,
+                       "base_url": base}
+                result = muse_worker.synthesize_cloned_voice(
+                    "Say it again clearly", "voice-xyz", ctx,
+                    tmp / "overdub.mp3")
+                self.assertIsNone(result["reason"])
+                self.assertTrue(result["path"].exists())
+                self.assertEqual(result["path"].read_bytes(), mp3_bytes)
+                self.assertTrue(seen["path"].endswith(
+                    "/v1/text-to-speech/voice-xyz"))
+                self.assertEqual(seen["key"], "mock-provider-key")
+                self.assertEqual(seen["body"]["text"], "Say it again clearly")
+                self.assertEqual(seen["body"]["model_id"],
+                                 "eleven_multilingual_v2")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_synthesize_cloned_voice_no_key_is_honest_skip(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx = {"key": None,
+                   "reason": "no voice-clone key configured — save one on the Voices page",
+                   "base_url": "http://127.0.0.1:9"}
+            result = muse_worker.synthesize_cloned_voice(
+                "Say it again", "voice-xyz", ctx, Path(d) / "o.mp3")
+            self.assertIsNone(result["path"])
+            self.assertIn("no voice-clone key", result["reason"])
+            self.assertFalse((Path(d) / "o.mp3").exists())
+
+    def test_apply_batch22_overdub_flow_replaces_opening_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            self._make_video(clip_path, duration=6, freq=440)
+            clip = {"start": 0.0, "end": 6.0, "text": "Hello world today"}
+            segments = [self._seg(0.0, 3.0, "Hello world today"),
+                        self._seg(3.0, 6.0, "And now the next part")]
+            settings = {"voice_clone_id": "voice-xyz",
+                        "overdub_text": "Hello world fixed",
+                        "voiceover": False, "dubbing": False,
+                        "background_removal": False}
+            clone_mp3 = tmp / "clone.mp3"
+            cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+                   "-f", "lavfi", "-i", "sine=frequency=880:duration=3",
+                   "-c:a", "libmp3lame", "-b:a", "128k", str(clone_mp3)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            ctx = {"job_dir": tmp, "tts_cache": {}, "dub_cache": {},
+                   "clone_audio": None,
+                   "clone_ctx": {"key": "k", "reason": None,
+                                 "base_url": "http://127.0.0.1:9"}}
+            with mock.patch.object(
+                    muse_worker, "synthesize_cloned_voice",
+                    return_value={"path": clone_mp3, "reason": None}):
+                new_path, stats = muse_worker._apply_batch22_for_clip(
+                    ctx, tmp, clip_path, clip, settings, segments,
+                    muse_worker.probe_summary(clip_path))
+            self.assertTrue(stats["overdub"]["applied"])
+            self.assertIsNotNone(new_path)
+            assert new_path is not None
+            info = muse_worker._probe_video_info(new_path)
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertAlmostEqual(info["duration"], 6.0, delta=0.3)
+
+    # -- background removal -------------------------------------------
+
+    def _fake_cutout(self, pil_image):
+        """A deterministic stand-in for rembg: a red disc in the
+        centre is the subject, everything else transparent."""
+        from PIL import Image, ImageDraw
+        width, height = pil_image.size
+        mask = Image.new("L", (width, height), 0)
+        draw = ImageDraw.Draw(mask)
+        draw.ellipse([width * 0.35, height * 0.2,
+                      width * 0.65, height * 0.8], fill=255)
+        out = Image.new("RGBA", (width, height), (255, 0, 0, 255))
+        out.putalpha(mask)
+        return out
+
+    def test_background_removal_solid_mode_replaces_background(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            self._make_video(clip_path, duration=4, colour="green",
+                             size="320x240")
+            info = muse_worker.probe_summary(clip_path)
+            settings = {"background_removal": True,
+                        "background_mode": "solid",
+                        "background_color": "#05050f"}
+            with mock.patch.object(muse_worker, "_rembg_remove_image",
+                                  side_effect=self._fake_cutout):
+                new_path, stats = muse_worker._apply_background_removal(
+                    clip_path, settings, tmp, info)
+            self.assertTrue(stats["applied"], stats)
+            self.assertEqual(stats["mode"], "solid")
+            self.assertGreater(stats["seconds_added"], 0)
+            self.assertIsNotNone(new_path)
+            assert new_path is not None
+            new_info = muse_worker._probe_video_info(new_path)
+            self.assertIsNotNone(new_info)
+            assert new_info is not None
+            self.assertAlmostEqual(new_info["duration"], 4.0, delta=0.3)
+            self.assertEqual((new_info["width"], new_info["height"]),
+                             (320, 240))
+            # The green background is gone: the frame is mostly the
+            # near-black solid colour + the red subject disc.
+            mean = self._frame_mean_rgb(new_path, 2.0)
+            self.assertLess(mean[1], 40)  # green channel collapsed
+            self.assertGreater(mean[0], 10)  # red subject present
+
+    def test_background_removal_blur_mode_keeps_subject_blurs_rest(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            self._make_video(clip_path, duration=4, colour="blue",
+                             size="320x240")
+            info = muse_worker.probe_summary(clip_path)
+            settings = {"background_removal": True,
+                        "background_mode": "blur"}
+            with mock.patch.object(muse_worker, "_rembg_remove_image",
+                                  side_effect=self._fake_cutout):
+                new_path, stats = muse_worker._apply_background_removal(
+                    clip_path, settings, tmp, info)
+            self.assertTrue(stats["applied"], stats)
+            self.assertEqual(stats["mode"], "blur")
+            self.assertIsNotNone(new_path)
+            assert new_path is not None
+            new_info = muse_worker._probe_video_info(new_path)
+            self.assertIsNotNone(new_info)
+            assert new_info is not None
+            self.assertAlmostEqual(new_info["duration"], 4.0, delta=0.3)
+            # Blurred blue background survives + red subject disc.
+            mean = self._frame_mean_rgb(new_path, 2.0)
+            self.assertGreater(mean[2], 100)  # blue background kept
+            self.assertGreater(mean[0], 10)  # red subject present
+
+    def test_background_removal_vfr_clip_keeps_duration(self):
+        """Regression (Batch 22 proof job 134): rendered clips are
+        VFR-ish — nominal 30 fps but an average of ~25.9 — so an
+        unpinned frame extraction yields 450 frames for a 15 s clip
+        and the re-encode at the average rate stretches it to
+        17.4 s, which the duration check then (correctly) rejects
+        as 'drifted'. Extraction and re-encode must agree."""
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            # A 30 fps source with every 7th frame dropped (original
+            # timestamps kept): nominal rate stays 30, the average
+            # drops to ~25.7 — the production clip's shape.
+            cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+                   "-f", "lavfi",
+                   "-i", "testsrc=duration=5:size=320x240:rate=30",
+                   "-vf", "select='not(eq(mod(n,7),0))'",
+                   "-vsync", "vfr", "-c:v", "libx264",
+                   "-pix_fmt", "yuv420p", str(clip_path)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            info = muse_worker.probe_summary(clip_path)
+            self.assertAlmostEqual(info["fps"], 25.7, delta=0.5)
+            settings = {"background_removal": True,
+                        "background_mode": "solid",
+                        "background_color": "#05050f"}
+            with mock.patch.object(muse_worker, "_rembg_remove_image",
+                                  side_effect=self._fake_cutout):
+                new_path, stats = muse_worker._apply_background_removal(
+                    clip_path, settings, tmp, info)
+            self.assertTrue(stats["applied"], stats)
+            self.assertIsNotNone(new_path)
+            assert new_path is not None
+            new_info = muse_worker._probe_video_info(new_path)
+            self.assertIsNotNone(new_info)
+            assert new_info is not None
+            self.assertAlmostEqual(new_info["duration"], 5.0, delta=0.3)
+
+    def test_background_removal_real_model_cutout(self):
+        """Real rembg (u2netp) on a synthetic person-like shape:
+        runs only when the model is already cached locally (the
+        proof job downloads it first) — a cold download would make
+        the suite slow and flaky."""
+        model_path = Path.home() / ".rembg" / "models" / "u2netp" / "u2netp.onnx"
+        if not model_path.exists():
+            self.skipTest("u2netp model not cached yet")
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            # A high-contrast "person": dark disc on a light field.
+            clip_path = tmp / "clip.mp4"
+            cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+                   "-f", "lavfi", "-i",
+                   "color=c=white:s=320x240:d=3:r=30",
+                   "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                   "-vf", "drawbox=x=110:y=40:w=100:h=160:color=black:t=fill",
+                   "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                   "-c:a", "aac", "-shortest", str(clip_path)]
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            info = muse_worker.probe_summary(clip_path)
+            settings = {"background_removal": True,
+                        "background_mode": "solid",
+                        "background_color": "#0000ff"}
+            new_path, stats = muse_worker._apply_background_removal(
+                clip_path, settings, tmp, info)
+            self.assertTrue(stats["applied"], stats)
+            self.assertIsNotNone(new_path)
+
+    # -- campaign-strict guard ----------------------------------------
+
+    def _campaign_settings(self, brief, **overrides):
+        base = {"job_type": "campaign", "campaign_brief": brief,
+                "voiceover": True, "voiceover_text": "Narrate this.",
+                "voice_clone_id": "voice-xyz", "overdub_text": "Fixed line.",
+                "dubbing": True, "dubbing_language": "es",
+                "background_removal": True, "background_mode": "blur",
+                "ai_hook_rewrite": False, "b_roll": False,
+                "pattern_interrupts": False, "loop_perfect": False,
+                "dynamic_headline": False, "emotion_emphasis": False,
+                "scroll_stopper": False, "sfx": "none"}
+        base.update(overrides)
+        return base
+
+    def test_campaign_guard_skips_all_four_batch22_features(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings("Make a clean 30s video. No extras."))
+        for key in ("voiceover", "dubbing", "background_removal"):
+            self.assertFalse(guarded[key], key)
+        self.assertIsNone(guarded["voice_clone_id"])
+        self.assertIsNone(guarded["overdub_text"])
+        for label in ("voiceover", "dubbing", "background removal",
+                      "voice clone / overdub"):
+            self.assertIn(label, skipped)
+        # A self job (no brief) is untouched.
+        guarded2, skipped2 = muse_worker.apply_campaign_guard(
+            {"job_type": "myself", "voiceover": True, "dubbing": True,
+             "background_removal": True, "voice_clone_id": "voice-xyz",
+             "overdub_text": "Fixed line."})
+        self.assertTrue(guarded2["voiceover"])
+        self.assertTrue(guarded2["dubbing"])
+        self.assertTrue(guarded2["background_removal"])
+        self.assertEqual(guarded2["voice_clone_id"], "voice-xyz")
+        self.assertEqual(skipped2, [])
+
+    def test_campaign_guard_keeps_features_the_brief_asks_for(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings(
+                "Please add a voiceover narration and dub the video "
+                "in Spanish. Remove the background too."))
+        self.assertTrue(guarded["voiceover"])
+        self.assertTrue(guarded["dubbing"])
+        self.assertTrue(guarded["background_removal"])
+        for label in ("voiceover", "dubbing", "background removal"):
+            self.assertNotIn(label, skipped)
+        # The overdub was NOT asked for, so it is still skipped.
+        self.assertIsNone(guarded["voice_clone_id"])
+        self.assertIn("voice clone / overdub", skipped)
+
+    def test_campaign_guard_negation_does_not_count_as_asking(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings(
+                "No voiceover please. Do not dub this. "
+                "Without background removal."))
+        self.assertFalse(guarded["voiceover"])
+        self.assertFalse(guarded["dubbing"])
+        self.assertFalse(guarded["background_removal"])
+        for label in ("voiceover", "dubbing", "background removal"):
+            self.assertIn(label, skipped)
+
+    def test_campaign_guard_overdub_kept_when_brief_asks(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings(
+                "Fix the opening line with an overdub in my own voice."))
+        self.assertEqual(guarded["voice_clone_id"], "voice-xyz")
+        self.assertEqual(guarded["overdub_text"], "Fixed line.")
+        self.assertNotIn("voice clone / overdub", skipped)
+
+    # -- Ready note ----------------------------------------------------
+
+    def test_process_job_note_voiceover_skip_is_honest(self):
+        """No Gemini key -> the voiceover line names the skip, in
+        the lead, instead of claiming narration."""
+        job = {"id": 97, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=1, duration_seconds=20,
+                   voiceover=True, voiceover_text="Welcome back.")}
+        api = FakeApi(job)
+        with mock.patch.object(muse_worker, "load_gemini_key",
+                               return_value=""):
+            Batch21Tests._run_process_job_note(self, job, api)
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        note = ready[0].get("note") or ""
+        self.assertIn("Voiceover:", note[:600])
+        self.assertIn("no Gemini API key", note[:600])
+
+    def test_process_job_note_batch22_applied_lines_lead(self):
+        """Applied Batch 22 outcomes are lead lines (they must
+        survive the 1000-char truncation)."""
+        job = {"id": 97, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=1, duration_seconds=20,
+                   voiceover=True, dubbing=True, dubbing_language="es",
+                   background_removal=True, background_mode="solid",
+                   background_color="#05050f")}
+        api = FakeApi(job)
+
+        def fake_apply_b22(ctx, job_dir, clip_path, clip, settings,
+                           segments, info):
+            clip["_batch22"] = {
+                "voiceover": {"applied": True, "reason": None,
+                              "voice": "Kore"},
+                "dubbing": {"applied": True, "reason": None,
+                            "language": "Spanish"},
+                "overdub": {"applied": False, "reason": None},
+                "background_removal": {"applied": False, "reason": None,
+                                       "mode": None, "seconds_added": 0.0},
+            }
+            return None, clip["_batch22"]
+
+        def fake_bg(clip_path, settings, job_dir, info):
+            return None, {"applied": True, "reason": None, "mode": "solid",
+                          "seconds_added": 12.0}
+
+        with mock.patch.object(muse_worker, "_apply_batch22_for_clip",
+                               side_effect=fake_apply_b22), \
+            mock.patch.object(muse_worker, "_apply_background_removal",
+                              side_effect=fake_bg):
+            Batch21Tests._run_process_job_note(self, job, api)
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        note = ready[0].get("note") or ""
+        self.assertIn(
+            "Voiceover: narration mixed over 1 of 1 clip(s) "
+            "(Gemini TTS, voice Kore, original ducked).", note[:600])
+        self.assertIn(
+            "Dubbing: Spanish audio replaced the original on 1 of 1 "
+            "clip(s) (original ducked to 8% underneath).", note[:600])
+        self.assertIn(
+            "Background removal: subject cut out over solid background "
+            "on 1 of 1 clip(s) (480p, ~12s extra per clip).", note[:600])
 
 
 if __name__ == "__main__":

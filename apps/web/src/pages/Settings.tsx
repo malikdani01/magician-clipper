@@ -1,22 +1,17 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Bell, Cloud, CreditCard, Film, HardDrive, KeyRound, LogOut, ShieldCheck, SlidersHorizontal, User, Webhook } from 'lucide-react'
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
+import { Bell, CreditCard, HardDrive, LogOut, ShieldCheck, SlidersHorizontal, User } from 'lucide-react'
 import { API_URL } from '../lib/api'
 import { CAPTION_STYLES, getCaptionStyle, isCaptionStyleId } from '../lib/captionStyles'
 import { formatBytes } from '../lib/format'
 import { useAuth } from '../state/auth'
 import { useProjects } from '../state/projects'
 import { NotImplemented } from '../components/NotImplemented'
-import { CloudStorageForm } from '../components/CloudStorageForm'
-import { StockFootageForm } from '../components/StockFootageForm'
-import { ApiKeysForm } from '../components/ApiKeysForm'
-import { WebhooksForm } from '../components/WebhooksForm'
-import { usePlatform } from '../lib/platform'
 import { LANGUAGES, THEMES, type TranslationKey } from '../lib/i18n'
 import { usePreferences } from '../state/preferences'
 import { PageHeader } from '../components/PageHeader'
 
-type SettingsTab = 'profile' | 'security' | 'notifications' | 'preferences' | 'storage' | 'cloud' | 'stock' | 'api' | 'webhooks' | 'billing'
+type SettingsTab = 'profile' | 'security' | 'notifications' | 'preferences' | 'storage' | 'billing'
 
 const TABS: { id: SettingsTab; labelKey: TranslationKey; icon: typeof User }[] = [
   { id: 'profile', labelKey: 'tabProfile', icon: User },
@@ -24,12 +19,6 @@ const TABS: { id: SettingsTab; labelKey: TranslationKey; icon: typeof User }[] =
   { id: 'notifications', labelKey: 'tabNotifications', icon: Bell },
   { id: 'preferences', labelKey: 'tabPreferences', icon: SlidersHorizontal },
   { id: 'storage', labelKey: 'tabStorage', icon: HardDrive },
-  { id: 'cloud', labelKey: 'tabCloudStorage', icon: Cloud },
-  // Batch 19: Pexels key for B-roll stock footage.
-  { id: 'stock', labelKey: 'tabStockFootage', icon: Film },
-  // Batch 20: public API keys + webhooks.
-  { id: 'api', labelKey: 'tabApiKeys', icon: KeyRound },
-  { id: 'webhooks', labelKey: 'tabWebhooks', icon: Webhook },
   { id: 'billing', labelKey: 'tabBilling', icon: CreditCard },
 ]
 
@@ -88,15 +77,10 @@ const inputClass =
 export function SettingsPage() {
   const { user, token, refreshUser, logout } = useAuth()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { theme, language, setTheme, setLanguage, t } = usePreferences()
   const { projects } = useProjects()
   const [tab, setTab] = useState<SettingsTab>('profile')
-  // Batch 10 (2026-11-25): platform gating — the Cloud Storage tab
-  // is hidden when cloud storage is off (loading/unavailable shows
-  // everything, as everywhere else).
-  const { platform } = usePlatform()
-  const cloudOff = platform?.features.cloud_storage === false
-  const visibleTabs = cloudOff ? TABS.filter((t) => t.id !== 'cloud') : TABS
   const [local, setLocal] = useState<LocalSettings>(loadLocal)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -247,6 +231,21 @@ export function SettingsPage() {
     serverStorageBytes ?? projects.reduce((sum, p) => sum + (p.fileSize ?? 0), 0)
   const quotaMb = user?.storage_quota_mb
 
+  // Batch 22 (2026-11-29): API Keys, Webhooks, Cloud Storage and
+  // Stock Footage moved out of Settings into their own pages — old
+  // deep-links redirect instead of 404ing. Placed after every hook
+  // above so the early return never skips one.
+  const legacyTab = searchParams.get('tab')
+  const legacyRedirect: Record<string, string> = {
+    api: '/api',
+    webhooks: '/webhooks',
+    cloud: '/cloud-storage',
+    stock: '/stock-library',
+  }
+  if (legacyTab && legacyRedirect[legacyTab]) {
+    return <Navigate to={legacyRedirect[legacyTab]} replace />
+  }
+
   return (
     <div>
       <PageHeader title={t('settingsTitle')} subtitle={t('settingsSubtitle')} />
@@ -258,7 +257,7 @@ export function SettingsPage() {
             role="tablist"
             aria-label="Settings sections"
           >
-            {visibleTabs.map((tabItem) => (
+            {TABS.map((tabItem) => (
               <button
                 key={tabItem.id}
                 type="button"
@@ -553,23 +552,6 @@ export function SettingsPage() {
             </p>
           </div>
         ) : null}
-
-        {tab === 'cloud' ? (
-          cloudOff ? (
-            <p className="text-sm text-[var(--color-text-muted)]">
-              Cloud storage is disabled by the admin.
-            </p>
-          ) : (
-            <CloudStorageForm />
-          )
-        ) : null}
-
-        {/* Batch 19: free Pexels key for B-roll stock footage. */}
-        {tab === 'stock' ? <StockFootageForm /> : null}
-
-        {/* Batch 20: public API keys + webhooks. */}
-        {tab === 'api' ? <ApiKeysForm /> : null}
-        {tab === 'webhooks' ? <WebhooksForm /> : null}
 
         {tab === 'billing' ? (
           <div className="max-w-lg">

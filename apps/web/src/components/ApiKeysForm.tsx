@@ -297,8 +297,8 @@ export function ApiKeysForm() {
           <pre className="overflow-x-auto rounded-lg bg-ink-panel p-3 text-xs text-white">{`curl ${API_URL}/public/jobs \\
   -H "Authorization: Bearer YOUR_API_KEY"`}</pre>
           <p>
-            Completion webhooks (job.ready / job.failed / clip.ready) live under Settings →
-            Webhooks — register a URL there and the Clipper POSTs a signed JSON payload when
+            Completion webhooks (job.ready / job.failed / clip.ready) live on the Webhooks
+            page — register a URL there and the Clipper POSTs a signed JSON payload when
             the event fires.
           </p>
         </div>

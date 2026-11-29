@@ -55,6 +55,27 @@ class JobSettingsRules
     }
 
     /**
+     * Batch 22 (2026-11-29): dubbing target languages — the 23
+     * ISO-code Whisper languages from transcriptionLanguages(),
+     * minus the four legacy/auto values (auto, english, roman_urdu,
+     * hindi), PLUS 'en': English is the most common dubbing target,
+     * and the Whisper list spells it only as the legacy word
+     * 'english', so without 'en' here dubbing TO English would be
+     * impossible. A dubbing target must be a real ISO language code,
+     * never 'auto' or a legacy word — the worker TTSes the
+     * translated text in that language, and an unknown code is a
+     * 422 here, never a silent fallback worker-side.
+     */
+    public static function dubbingLanguages(): array
+    {
+        return [
+            'en', 'es', 'fr', 'de', 'pt', 'ar', 'tr', 'id', 'bn', 'pa',
+            'ta', 'te', 'ru', 'ja', 'ko', 'zh', 'it', 'nl', 'pl', 'uk',
+            'vi', 'th', 'fa', 'ps',
+        ];
+    }
+
+    /**
      * Batch 10: $maxClips is the caller's effective cap — the
      * platform default for presets, the signed-in user's effective
      * cap (per-user override wins) for job creation.
@@ -276,6 +297,29 @@ class JobSettingsRules
             // verbatim and re-checked worker-side. Null = search
             // by transcript keywords, as before.
             'b_roll_video_url' => ['sometimes', 'nullable', 'string', 'max:500'],
+            // Batch 22 (2026-11-29): AI voiceover / voice clone +
+            // overdub / dubbing / background removal. All default
+            // OFF (voiceover/dubbing/background_removal false,
+            // background_mode 'blur'); the worker treats a missing
+            // key as the default, so old jobs render exactly as
+            // before. voiceover_text null = narrate the clip's
+            // hook/title; voiceover_voice null = Gemini default
+            // "Kore". overdub_text is required when voice_clone_id
+            // is set — enforced in JobController::checkSharedRules
+            // (cross-field, like manual windows). dubbing_language
+            // must be one of the 23 Whisper languages (unknown code
+            // = 422). background_color is a #rrggbb hex, used only
+            // when background_mode is 'solid'.
+            'voiceover' => ['sometimes', 'boolean'],
+            'voiceover_text' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'voiceover_voice' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'voice_clone_id' => ['sometimes', 'nullable', 'string', 'max:100'],
+            'overdub_text' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'dubbing' => ['sometimes', 'boolean'],
+            'dubbing_language' => ['sometimes', 'nullable', 'string', Rule::in(self::dubbingLanguages())],
+            'background_removal' => ['sometimes', 'boolean'],
+            'background_mode' => ['sometimes', 'nullable', 'string', Rule::in(['blur', 'solid'])],
+            'background_color' => ['sometimes', 'nullable', 'string', 'max:7', 'regex:/^(#[0-9a-fA-F]{6})?$/'],
             'layout' => ['sometimes', 'string', Rule::in(['center_crop', 'split', 'pip_facecam', 'blur_fill', 'streamer_full', 'gradient_fill', 'stacked', 'letterbox', 'face_closeup', 'framed'])],
             'content_type' => ['sometimes', 'string', Rule::in(Project::CONTENT_TYPES)],
             'quality' => ['sometimes', 'string', Rule::in(['draft', 'standard', 'high'])],

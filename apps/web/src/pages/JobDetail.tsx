@@ -45,6 +45,7 @@ import {
   defaultOstPosition,
   downloadClip,
   downloadClipAudio,
+  dubbingLanguageLabel,
   getClipRerenders,
   getJob,
   getJobTranscript,
@@ -75,6 +76,7 @@ import {
   type TranscriptSegment,
   updateCampaignChecks,
 } from '../lib/jobs'
+import { listTtsOptions, listVoices } from '../lib/voices'
 import { useAuth } from '../state/auth'
 import { usePlatform } from '../lib/platform'
 import { mapLaravelStatus, useProjects } from '../state/projects'
@@ -186,6 +188,55 @@ function settingRows(job: Job): Array<[string, string]> {
         : 'Off',
     ],
     ['B-roll', s.b_roll ? 'On' : 'Off'],
+    // Batch 22 (2026-11-29) — voice features, all default OFF.
+    // Absent on older jobs means the feature did NOT run on those
+    // renders (they predate the batch), so absent shows Off — the
+    // Batch 16 honest pattern, never a mode that did not run.
+    // Voiceover_voice null = Gemini default "Kore"; the clone id
+    // is the provider voice_id, shown as-is here (the Voice &
+    // background card below resolves it to a name when it can).
+    [
+      'Voiceover',
+      s.voiceover
+        ? `On${
+            typeof s.voiceover_voice === 'string' && s.voiceover_voice.trim()
+              ? ` — voice ${s.voiceover_voice.trim()}`
+              : ' — default voice'
+          }${
+            typeof s.voiceover_text === 'string' && s.voiceover_text.trim()
+              ? ` — “${s.voiceover_text.trim().slice(0, 80)}${s.voiceover_text.trim().length > 80 ? '…' : ''}”`
+              : ' — narrates the hook / title'
+          }`
+        : 'Off',
+    ],
+    [
+      'Dubbing',
+      s.dubbing
+        ? `On — ${
+            typeof s.dubbing_language === 'string' && s.dubbing_language
+              ? dubbingLanguageLabel(s.dubbing_language)
+              : 'language not set'
+          }`
+        : 'Off',
+    ],
+    [
+      'Voice clone',
+      typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim()
+        ? `On — clone ${s.voice_clone_id.trim()}${
+            typeof s.overdub_text === 'string' && s.overdub_text.trim()
+              ? ` — “${s.overdub_text.trim().slice(0, 80)}${s.overdub_text.trim().length > 80 ? '…' : ''}”`
+              : ''
+          }`
+        : 'Off',
+    ],
+    [
+      'Background removal',
+      s.background_removal
+        ? s.background_mode === 'solid'
+          ? `On — solid${typeof s.background_color === 'string' && s.background_color ? ` ${s.background_color}` : ''}`
+          : 'On — blur'
+        : 'Off',
+    ],
     // Batch 2 (2026-11-25) — absent on older jobs means the defaults
     // (bold bar, bottom), which is what the worker renders for them.
     [
@@ -771,6 +822,172 @@ function ChaptersCard({ job }: { job: Job }) {
           </li>
         ))}
       </ol>
+    </section>
+  )
+}
+
+/**
+ * Batch 22: the worker note sentence that mentions a voice feature
+ * (or null when the note never mentions it). The note is the
+ * worker's own record of what ran and what was skipped — this only
+ * quotes it, never invents a reason.
+ */
+function noteMentions(note: string | null, ...words: string[]): string | null {
+  if (!note) return null
+  const lower = note.toLowerCase()
+  for (const word of words) {
+    const idx = lower.indexOf(word.toLowerCase())
+    if (idx === -1) continue
+    const start = Math.max(
+      note.lastIndexOf('. ', idx) + 2,
+      note.lastIndexOf('\n', idx) + 1,
+      0,
+    )
+    const dot = note.indexOf('. ', idx)
+    const end = dot === -1 ? note.length : dot + 1
+    return note.slice(start, end).trim()
+  }
+  return null
+}
+
+/**
+ * Batch 22: voice features on a Ready job — which ran, which were
+ * skipped and why (from the job note + settings), in the same
+ * card shape as ChaptersCard. Renders nothing for jobs made
+ * before this batch (no voice keys at all — "Off" would be a lie
+ * about a render that predates the features) or for jobs that are
+ * not ready yet (the worker has not decided what ran). The clone
+ * name and the voiceover voice label are resolved from the Voices
+ * API when they are known; the stored id still shows when the
+ * voice is gone or the lookup fails.
+ */
+function VoiceCard({ job }: { job: Job }) {
+  const s = job.settings
+  const hasVoiceKeys =
+    s != null &&
+    (s.voiceover !== undefined ||
+      s.dubbing !== undefined ||
+      s.background_removal !== undefined ||
+      s.voice_clone_id !== undefined)
+  const [voiceLabel, setVoiceLabel] = useState<string | null>(null)
+  const [cloneName, setCloneName] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!hasVoiceKeys || job.status !== 'ready' || !s) return
+    let cancelled = false
+    if (s.voiceover && typeof s.voiceover_voice === 'string' && s.voiceover_voice.trim()) {
+      void listTtsOptions()
+        .then((rows) => {
+          if (cancelled) return
+          const found = rows.find((v) => v.id === s.voiceover_voice?.trim())
+          if (found) setVoiceLabel(found.label)
+        })
+        .catch(() => {
+          // The stored voice id below still shows — the label is a nicety.
+        })
+    }
+    if (typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim()) {
+      const cloneId = s.voice_clone_id.trim()
+      void listVoices()
+        .then((rows) => {
+          if (cancelled) return
+          const found = rows.find((v) => (v.voice_id ?? String(v.id)) === cloneId)
+          if (found) setCloneName(found.name)
+        })
+        .catch(() => {
+          // The stored clone id below still shows — the name is a nicety.
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [hasVoiceKeys, job.status, s?.voiceover, s?.voiceover_voice, s?.voice_clone_id])
+
+  if (!hasVoiceKeys || job.status !== 'ready' || !s) return null
+
+  const rows: {
+    label: string
+    on: boolean
+    detail: string
+    note: string | null
+  }[] = [
+    {
+      label: 'Voiceover',
+      on: s.voiceover === true,
+      detail: s.voiceover
+        ? typeof s.voiceover_voice === 'string' && s.voiceover_voice.trim()
+          ? `Voice: ${voiceLabel ?? s.voiceover_voice.trim()}`
+          : 'Default voice (Kore)'
+        : 'Not requested for this job.',
+      note: s.voiceover ? noteMentions(job.note, 'voiceover') : null,
+    },
+    {
+      label: 'Dubbing',
+      on: s.dubbing === true,
+      detail: s.dubbing
+        ? typeof s.dubbing_language === 'string' && s.dubbing_language
+          ? `Language: ${dubbingLanguageLabel(s.dubbing_language)}`
+          : 'Language not set.'
+        : 'Not requested for this job.',
+      note: s.dubbing ? noteMentions(job.note, 'dubbing', 'dubbed') : null,
+    },
+    {
+      label: 'Voice clone (overdub)',
+      on: typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim() !== '',
+      detail:
+        typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim() !== ''
+          ? `Clone: ${cloneName ?? s.voice_clone_id.trim()}${
+              typeof s.overdub_text === 'string' && s.overdub_text.trim()
+                ? ` — “${s.overdub_text.trim().slice(0, 120)}${s.overdub_text.trim().length > 120 ? '…' : ''}”`
+                : ''
+            }`
+          : 'Not requested for this job.',
+      note:
+        typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim() !== ''
+          ? noteMentions(job.note, 'overdub', 'voice clone')
+          : null,
+    },
+    {
+      label: 'Background removal',
+      on: s.background_removal === true,
+      detail: s.background_removal
+        ? s.background_mode === 'solid'
+          ? `Solid colour${typeof s.background_color === 'string' && s.background_color ? ` ${s.background_color}` : ''}`
+          : 'Blur background'
+        : 'Not requested for this job.',
+      note: s.background_removal
+        ? noteMentions(job.note, 'background removal', 'background')
+        : null,
+    },
+  ]
+  return (
+    <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <h2 className="text-lg font-semibold text-white">Voice &amp; background</h2>
+      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+        What this job asked for — and what the worker&apos;s note says actually ran.
+      </p>
+      <ul className="mt-4 space-y-3">
+        {rows.map((row) => (
+          <li key={row.label} className="rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-white">{row.label}</span>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                  row.on
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-ink-border bg-ink-panel text-[var(--color-text-muted)]'
+                }`}
+              >
+                {row.on ? 'On' : 'Off'}
+              </span>
+              <span className="text-xs text-[var(--color-text-muted)]">{row.detail}</span>
+            </div>
+            {row.note ? (
+              <p className="mt-1.5 text-xs text-amber-200/90">Job note: {row.note}</p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -2404,6 +2621,7 @@ export function JobDetailPage() {
               transcript (or the honest "no speech" line). */}
           <SuggestionsCard job={job} />
           <ChaptersCard job={job} />
+          <VoiceCard job={job} />
 
           {/* Clips — best viral score first so the strongest clip is on top */}
           <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">

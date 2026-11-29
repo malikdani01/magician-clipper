@@ -44,6 +44,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import math
@@ -1629,6 +1630,25 @@ class JobApi:
             return False, ""
         return True, (data.get("api_key") or "")
 
+    def get_voice_clone_key(self, job_id) -> tuple[bool, str]:
+        """Batch 22: the job owner's voice-clone API key (or
+        not-configured). Mirrors get_stock_key exactly: called
+        lazily, only when the job has a voice clone / overdub on. A
+        non-200 (e.g. an old backend without the route) is "not
+        configured", never an error — the job falls back to no
+        overdub honestly. The key value is never logged.
+        """
+        try:
+            resp = self._request("GET", f"/muse/jobs/{job_id}/voice-clone-key")
+        except Exception:  # noqa: BLE001 - unreachable backend = no key
+            return False, ""
+        if resp.status_code != 200:
+            return False, ""
+        data = resp.json()
+        if not data.get("configured"):
+            return False, ""
+        return True, (data.get("api_key") or "")
+
     def upload_transcript(self, job_id, segments: list[dict]) -> None:
         """Batch 19: store the Whisper transcript on the job, for the
         transcript editor. Best-effort from the caller's side — a
@@ -2012,7 +2032,11 @@ TRANSLATION_SOURCES = {
     "it": "it", "nl": "nl", "pl": "pl", "uk": "uk", "vi": "vi",
     "th": "th", "fa": "fa", "ps": "ps",
 }
-MYMEMORY_URL = "https://api.mymemory.translated.net/get"
+#: MyMemory base URL. MYMEMORY_API_URL overrides it (the local mock
+#: in tests / proof jobs); the default is the real MyMemory API.
+#: Same pattern as GEMINI_API_URL / VOICE_CLONE_API_URL.
+MYMEMORY_URL = os.environ.get(
+    "MYMEMORY_API_URL", "https://api.mymemory.translated.net/get")
 MYMEMORY_TIMEOUT = 5.0
 #: MyMemory's anonymous per-request limit is 500 chars; stay under it.
 MYMEMORY_MAX_CHARS = 450
@@ -4643,6 +4667,157 @@ def _gemini_post(url: str, body: dict, timeout: int) -> tuple[int | None, dict |
         return None, None, f"bad response ({exc.__class__.__name__})"
 
 
+# ---------------------------------------------------------------------------
+# Batch 22 — AI voiceover / TTS (Gemini) + translation fallback
+# ---------------------------------------------------------------------------
+#: Gemini text-to-speech model. GEMINI_TTS_MODEL overrides it (tests
+#: point it at a name the mock accepts); the base URL is the same
+#: GEMINI_API_URL the hook rewrite uses, so a local mock proves the
+#: whole call path without a key.
+GEMINI_TTS_MODEL = os.environ.get(
+    "GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
+GEMINI_TTS_TIMEOUT_S = 60
+#: The static Gemini TTS voices (mirrors the backend's
+#: ClonedVoiceController::GEMINI_TTS_VOICES + tts-options). A job
+#: that names a voice outside this list still sends the name
+#: through — Gemini may add voices — and only falls back to Kore
+#: when the API rejects it (see synthesize_tts).
+GEMINI_TTS_VOICES = (
+    "Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr",
+)
+#: Gemini TTS returns the audio as base64 inline data. When the
+#: mime type is audio/wav the bytes are a WAV already; otherwise it
+#: is raw 24 kHz mono 16-bit PCM, which _wrap_pcm_as_wav turns into
+#: a WAV with the stdlib wave module.
+GEMINI_TTS_PCM_RATE = 24000
+
+
+def _wrap_pcm_as_wav(pcm: bytes, rate: int = GEMINI_TTS_PCM_RATE) -> bytes:
+    """Raw s16le mono PCM -> a WAV byte string (stdlib wave)."""
+    import io
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(pcm)
+    return buf.getvalue()
+
+
+def _gemini_tts_audio(text: str, voice: str, _post=None
+                      ) -> tuple[bytes | None, str | None]:
+    """One Gemini TTS call. Returns (wav_bytes, None) or
+    (None, reason). ``_post`` is an injectable transport for tests.
+    The key value is never logged."""
+    post = _post or _gemini_post
+    key = load_gemini_key()
+    if not key:
+        return None, "no Gemini API key configured"
+    body = {
+        "contents": [{"parts": [{"text": text}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {
+                "voiceName": voice}}},
+        },
+    }
+    url = (f"{GEMINI_API_BASE}/models/{GEMINI_TTS_MODEL}:generateContent"
+           f"?key={urllib.parse.quote(key)}")
+    last_error: str | None = None
+    for attempt in range(GEMINI_MAX_ATTEMPTS):
+        status, payload, error = post(url, body, GEMINI_TTS_TIMEOUT_S)
+        if status == 200 and payload:
+            try:
+                parts = payload["candidates"][0]["content"]["parts"]
+                inline = next(p["inlineData"] for p in parts if "inlineData" in p)
+            except (KeyError, IndexError, TypeError, ValueError, StopIteration):
+                return None, "AI response unusable"
+            try:
+                raw = base64.b64decode(inline["data"])
+            except (ValueError, TypeError):
+                return None, "AI response unusable"
+            if not raw:
+                return None, "AI response unusable"
+            mime = str(inline.get("mimeType") or "")
+            if raw[:4] == b"RIFF" or "wav" in mime.lower():
+                return raw, None
+            return _wrap_pcm_as_wav(raw), None
+        if status in (429, 500, 502, 503, 504) or status is None:
+            last_error = (f"API error {status}" if status is not None
+                          else f"API {error or 'unreachable'}")
+            if attempt + 1 < GEMINI_MAX_ATTEMPTS:
+                time.sleep(1)
+                continue
+            return None, f"{last_error} (retried once)"
+        return None, f"API error {status}"
+    return None, last_error or "API error"
+
+
+def synthesize_tts(text: str, voice: str | None, language: str | None,
+                   out_path: Path, _post=None) -> dict:
+    """Synthesise narration with Gemini TTS and write it as a WAV.
+
+    Returns {"path": Path|None, "reason": str|None, "voice": str|None}.
+    ``voice`` None = default "Kore"; ``language`` is informational
+    only — Gemini TTS reads the language from the text itself, and
+    the note names the language the text was written in. A voice
+    name the API rejects (400) retries once as "Kore" before giving
+    up. A missing key or a failed call is an honest skip (path None
+    + reason) — never fake audio, never a job failure.
+    """
+    text = (text or "").strip()
+    if not text:
+        return {"path": None, "reason": "no narration text", "voice": None}
+    voice = (voice or "").strip() or "Kore"
+    audio, reason = _gemini_tts_audio(text, voice, _post=_post)
+    if audio is None and voice != "Kore" and reason == "API error 400":
+        log.info("Gemini TTS rejected voice %r; retrying as Kore.", voice)
+        audio, reason = _gemini_tts_audio(text, "Kore", _post=_post)
+        if audio is not None:
+            voice = "Kore"
+    if audio is None:
+        return {"path": None,
+                "reason": f"voiceover skipped — Gemini TTS failed ({reason})",
+                "voice": None}
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(audio)
+    return {"path": out_path, "reason": None, "voice": voice}
+
+
+def _gemini_translate(text: str, target_name: str, _post=None
+                      ) -> tuple[str | None, str | None]:
+    """Translate one short text with Gemini (generateContent).
+
+    The DUBBING fallback when MyMemory fails — the same key and
+    transport as the hook rewrite. Returns (translated, None) or
+    (None, reason). Never raises.
+    """
+    post = _post or _gemini_post
+    key = load_gemini_key()
+    if not key:
+        return None, "no API key configured"
+    prompt = (
+        f"Translate the following text to {target_name}. Reply with the "
+        f"translation only, no other text, no quotes.\n{text}")
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 1000},
+    }
+    url = (f"{GEMINI_API_BASE}/models/{GEMINI_MODEL}:generateContent"
+           f"?key={urllib.parse.quote(key)}")
+    status, payload, error = post(url, body, GEMINI_TIMEOUT_S)
+    if status != 200 or not payload:
+        return None, (f"API error {status}" if status is not None
+                      else f"API {error or 'unreachable'}")
+    try:
+        out = payload["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None, "AI response unusable"
+    if not out:
+        return None, "AI response unusable"
+    return out, None
+
+
 def _clean_ai_text(value, max_chars: int) -> str | None:
     """One AI text field, cleaned: a non-empty string, quotes stripped,
     truncated to max_chars. None when unusable."""
@@ -4858,7 +5033,17 @@ _CAMPAIGN_GUARD_LABELS = {
     "dynamic_headline": "dynamic headlines",
     "emotion_emphasis": "emotion emphasis",
     "scroll_stopper": "scroll-stopper first frame",
+    # Batch 22: voiceover / dubbing / background removal are
+    # OFF-by-default extras too — a campaign job that turned one
+    # on gets it skipped unless the brief explicitly asks for it
+    # (see the _brief_asks_* helpers below). The voice clone /
+    # overdub pair is not a boolean flag, so it is guarded
+    # separately in apply_campaign_guard (label below).
+    "voiceover": "voiceover",
+    "dubbing": "dubbing",
+    "background_removal": "background removal",
 }
+CAMPAIGN_VOICE_CLONE_LABEL = "voice clone / overdub"
 # The music-bed suppression reason (shared by _download_music_bed and
 # process_job so the skipped list stays honest about WHY no bed mixed).
 CAMPAIGN_MUSIC_BED_NOTE = (
@@ -4875,16 +5060,17 @@ def _is_campaign_job(settings: dict) -> bool:
     return bool(str(brief).strip()) or bool(_campaign_parsed(settings))
 
 
-def _brief_asks_broll(settings: dict) -> bool:
-    """Does the brief explicitly ask for B-roll / cutaway stock?
-    A mention counts only when no negation sits near it (\"no
-    B-roll\", \"B-roll is not allowed\", \"without B-roll\" do NOT
-    count)."""
+def _brief_mentions(settings: dict, pattern: str) -> bool:
+    """Does the brief mention ``pattern`` (a regex) without a
+    negation nearby? Shared by every _brief_asks_* check: a
+    mention counts only when no negation sits near it ("no
+    voiceover", "voiceover is not allowed", "without dubbing" do
+    NOT count)."""
     brief = (settings.get("campaign_brief")
              or settings.get("campaign_requirements") or "")
     for line in str(brief).splitlines():
         low = line.lower()
-        match = re.search(r"\bb[-\s]?roll\b", low)
+        match = re.search(pattern, low)
         if not match:
             continue
         window = low[max(0, match.start() - 25):match.end() + 25]
@@ -4892,6 +5078,40 @@ def _brief_asks_broll(settings: dict) -> bool:
             continue
         return True
     return False
+
+
+def _brief_asks_broll(settings: dict) -> bool:
+    """Does the brief explicitly ask for B-roll / cutaway stock?"""
+    return _brief_mentions(settings, r"\bb[-\s]?roll\b")
+
+
+def _brief_asks_voiceover(settings: dict) -> bool:
+    """Does the brief explicitly ask for a voiceover / narration?"""
+    return _brief_mentions(settings, r"voiceover|voice-over|narrat(e|ion|ed|ing)")
+
+
+def _brief_asks_dubbing(settings: dict) -> bool:
+    """Does the brief explicitly ask for dubbing (a voice track in
+    another language)?"""
+    return _brief_mentions(settings, r"\bdubbing\b|\bdubbed\b|\bdub\b")
+
+
+def _brief_asks_background_removal(settings: dict) -> bool:
+    """Does the brief explicitly ask for the background to be
+    removed / cut out?"""
+    return _brief_mentions(
+        settings,
+        r"background removal|remove (the )?background|"
+        r"cut ?out (the )?(subject|person|speaker)|green screen")
+
+
+def _brief_asks_overdub(settings: dict) -> bool:
+    """Does the brief explicitly ask for an overdub / a line fixed
+    in the speaker's own (cloned) voice?"""
+    return _brief_mentions(
+        settings,
+        r"overdub|re-record|fix (the|this) line|"
+        r"clone(d)? (my|the|your|his|her) voice|in my (own )?voice")
 
 
 def _brief_requires_music(settings: dict) -> bool:
@@ -4921,23 +5141,40 @@ def apply_campaign_guard(settings: dict) -> tuple[dict, list[str]]:
     guarded = dict(settings)
     skipped: list[str] = []
     # ON-by-default extras (a missing key means ON, like the worker
-    # treats them) + OFF-by-default ones (loop-perfect, B-roll).
+    # treats them) + OFF-by-default ones (loop-perfect, B-roll,
+    # voiceover, dubbing, background removal).
     defaults_on = {
         "ai_hook_rewrite": True, "pattern_interrupts": True,
         "dynamic_headline": True, "emotion_emphasis": True,
         "scroll_stopper": True,
     }
+    # A brief mention that explicitly asks for a feature exempts it
+    # from the guard (same rule as B-roll).
+    _brief_ok = {
+        "b_roll": _brief_asks_broll,
+        "voiceover": _brief_asks_voiceover,
+        "dubbing": _brief_asks_dubbing,
+        "background_removal": _brief_asks_background_removal,
+    }
     for key, label in _CAMPAIGN_GUARD_LABELS.items():
-        if key == "b_roll" and _brief_asks_broll(settings):
+        if _brief_ok.get(key, lambda s: False)(settings):
             continue  # the brief explicitly asked for it
         on = guarded.get(key, defaults_on.get(key, False))
-        if key in ("loop_perfect", "b_roll"):
+        if key in ("loop_perfect", "b_roll", "voiceover", "dubbing",
+                   "background_removal"):
             on = bool(on)
         else:
             on = _feature_on(guarded, key)
         if on:
             skipped.append(label)
         guarded[key] = False
+    # Batch 22: the voice clone / overdub pair is not a boolean
+    # flag — a set voice_clone_id is skipped (with its line) unless
+    # the brief explicitly asks for an overdub.
+    if guarded.get("voice_clone_id") and not _brief_asks_overdub(settings):
+        skipped.append(CAMPAIGN_VOICE_CLONE_LABEL)
+        guarded["voice_clone_id"] = None
+        guarded["overdub_text"] = None
     if (settings.get("sfx") or "none").lower() != "none":
         skipped.append("SFX")
     guarded["sfx"] = "none"
@@ -9352,6 +9589,576 @@ def _download_url(url: str, dest: Path, timeout: int = 120) -> Path:
     return dest
 
 
+# ---------------------------------------------------------------------------
+# Batch 22 — voice clone / overdub, dubbing, voiceover mixing,
+# background removal
+# ---------------------------------------------------------------------------
+#: Voice-clone provider base URL. VOICE_CLONE_API_URL overrides it
+#: (the local mock in tests / proof jobs); the default is the real
+#: ElevenLabs API. The key comes from VOICE_CLONE_API_KEY first,
+#: else the saved key over the muse endpoint (see
+#: _voice_clone_context) — the same env-first pattern as Pexels.
+VOICE_CLONE_API_BASE = os.environ.get(
+    "VOICE_CLONE_API_URL", "https://api.elevenlabs.io").rstrip("/")
+#: The cloned-voice TTS model (ElevenLabs multilingual v2 — it
+#: speaks the overdub line in the cloned voice in any language).
+VOICE_CLONE_TTS_MODEL = "eleven_multilingual_v2"
+#: Voiceover mix: how loud the original audio stays under the
+#: narration (0.35 = ducked, still audible). Dubbing replaces the
+#: spoken track, so the original stays much lower underneath
+#: (0.08 = ducked hard, ambience only) — the dubbed voice is the
+#: voice you hear. Both are documented in the job note.
+VOICEOVER_ORIGINAL_VOLUME = 0.35
+DUBBING_ORIGINAL_VOLUME = 0.08
+#: Background removal runs at this height (u2netp on CPU is slow
+#: at full frame size) and the result is scaled back up to the
+#: clip's own size — the clip keeps its dimensions, the subject is
+#: a little softer. REMBG_MASK_EVERY is the second honest cap:
+#: the model segments only every Nth frame (default 5 — 6 masks/s
+#: at 30 fps) and the neighbouring frames reuse the last mask over
+#: their own pixels, so a talking head stays cut out while the
+#: work drops ~5x. The added seconds are measured and reported
+#: in the job note. REMBG_MODEL / REMBG_MAX_HEIGHT /
+#: REMBG_MASK_EVERY override it.
+REMBG_MODEL = os.environ.get("REMBG_MODEL", "u2netp")
+REMBG_MAX_HEIGHT = int(os.environ.get("REMBG_MAX_HEIGHT", "480") or 480)
+REMBG_MASK_EVERY = max(1, int(os.environ.get("REMBG_MASK_EVERY", "5") or 5))
+
+
+def _http_post_bytes(url: str, headers: dict, data: bytes,
+                     timeout: int) -> tuple[int | None, bytes | None, str | None]:
+    """One stdlib POST returning raw bytes (for binary provider
+    responses, e.g. ElevenLabs MP3 audio). Returns (status,
+    body_or_None, error_or_None). The key header value is never
+    logged."""
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read(), None
+    except urllib.error.HTTPError as exc:
+        return exc.code, None, f"HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, None, f"unreachable ({exc.__class__.__name__})"
+
+
+def _voice_clone_context(api: "JobApi", job: dict) -> dict:
+    """The per-job voice-clone state: the provider key (env first,
+    else the saved key over the muse endpoint) + base URL.
+    {"key": str|None, "reason": str|None, "base_url": str} — reason
+    is set when no key is available, for the job note. Mirrors
+    _broll_context exactly."""
+    ctx: dict = {"key": None, "reason": None, "base_url": VOICE_CLONE_API_BASE}
+    env_key = os.environ.get("VOICE_CLONE_API_KEY", "").strip()
+    if env_key:
+        ctx["key"] = env_key
+        return ctx
+    configured, key = api.get_voice_clone_key(job["id"])
+    if configured and key:
+        ctx["key"] = key
+    else:
+        ctx["reason"] = (
+            "no voice-clone key configured — save one on the "
+            "Voices page")
+    return ctx
+
+
+def synthesize_cloned_voice(text: str, voice_id: str, ctx: dict,
+                            out_path: Path, _post_bytes=None) -> dict:
+    """Synthesise ``text`` in the cloned voice (provider TTS) and
+    write it as an MP3. Returns {"path": Path|None, "reason":
+    str|None}. No key or a failed call is an honest skip (path None
+    + reason) — never a faked cloned voice, never a job failure."""
+    text = (text or "").strip()
+    if not text:
+        return {"path": None, "reason": "no overdub text"}
+    key = (ctx or {}).get("key")
+    if not key:
+        return {"path": None,
+                "reason": "overdub skipped — " + (
+                    (ctx or {}).get("reason")
+                    or "no voice-clone key configured")}
+    post = _post_bytes or _http_post_bytes
+    url = (f"{(ctx or {}).get('base_url') or VOICE_CLONE_API_BASE}"
+           f"/v1/text-to-speech/{urllib.parse.quote(voice_id)}")
+    body = json.dumps({
+        "text": text,
+        "model_id": VOICE_CLONE_TTS_MODEL,
+        "output_format": "mp3_44100_128",
+    }).encode("utf-8")
+    status, data, error = post(url, {
+        "xi-api-key": key,
+        "Content-Type": "application/json",
+        "Accept": "audio/mpeg",
+    }, body, 120)
+    if status != 200 or not data:
+        return {"path": None,
+                "reason": "overdub skipped — voice-clone provider failed "
+                          f"({error or 'HTTP ' + str(status)})"}
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(data)
+    return {"path": out_path, "reason": None}
+
+
+def _chunk_text(text: str, limit: int = 450) -> list[str]:
+    """Split text into word-boundary chunks of at most ``limit``
+    chars (MyMemory's anonymous per-request limit is 500)."""
+    chunks: list[str] = []
+    current = ""
+    for word in text.split():
+        piece = f"{current} {word}".strip() if current else word
+        if len(piece) > limit and current:
+            chunks.append(current)
+            current = word
+        else:
+            current = piece
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _clip_spoken_text(segments: list[dict], clip: dict) -> str:
+    """The words spoken inside one clip window (source time),
+    joined as text. Falls back to the clip's own transcript
+    excerpt when the window has no segments."""
+    start, end = float(clip["start"]), float(clip["end"])
+    parts = []
+    for seg in segments or []:
+        if float(seg.get("end", 0)) > start and float(seg.get("start", 0)) < end:
+            text = str(seg.get("text") or "").strip()
+            if text:
+                parts.append(text)
+    if parts:
+        return " ".join(parts)
+    return str(clip.get("text") or "").strip()
+
+
+def _dub_text_for_clip(segments: list[dict], clip: dict, target: str,
+                       source_lang: str | None) -> tuple[str | None, str | None]:
+    """Translate one clip's spoken text to ``target`` (a Batch 22
+    dubbing language). MyMemory first (chunked, like captions);
+    Gemini when the key works and MyMemory failed. Returns
+    (translated_text, None) or (None, reason) — the caller keeps
+    the original audio and says so in the job note."""
+    text = _clip_spoken_text(segments, clip)
+    if not text:
+        return None, "no spoken text in this clip"
+    target_mm = "zh-CN" if target == "zh" else target
+    source_mm = TRANSLATION_SOURCES.get(
+        (source_lang or "auto").lower(), "autodetect")
+    translated: list[str] = []
+    for chunk in _chunk_text(text):
+        got = _mymemory_translate(chunk, source_mm, target_mm)
+        if got is None:
+            break
+        translated.append(got)
+    if len(translated) == len(_chunk_text(text)) and translated:
+        return " ".join(translated), None
+    name = TRANSLATION_TARGETS.get(target, target)
+    got, _reason = _gemini_translate(
+        text, TRANSLATION_TARGETS.get(target, target))
+    if got:
+        return got, None
+    return None, (f"translation to {name} failed "
+                  "(MyMemory + Gemini) — original audio kept")
+
+
+def _voiceover_text_for_clip(clip: dict, segments: list[dict],
+                             settings: dict) -> str:
+    """The narration for one clip: the job's voiceover_text when
+    set, else the clip's hook/title (AI hook first, then the
+    derived title, then the first transcript line). Capped at 500
+    chars like the setting itself."""
+    text = (settings.get("voiceover_text") or "").strip()
+    if text:
+        return text[:500]
+    ai = clip.get("_ai_rewrite") or {}
+    if ai.get("hook"):
+        return str(ai["hook"])[:500]
+    title, _tags = derive_clip_title_hashtags(
+        segments, clip["start"], clip["end"])
+    if title:
+        return str(title)[:500]
+    return _clip_spoken_text(segments, clip)[:500]
+
+
+def _mix_narration(clip_path: Path, narration_path: Path,
+                   orig_volume: float, out_path: Path) -> Path:
+    """Mix a narration track over a rendered clip: the original
+    audio at ``orig_volume``, the narration at full volume
+    (voiceover 0.35 = ducked under speech; dubbing 0.08 = ducked
+    hard underneath). A clip with no audio track simply gains the
+    narration as its audio. Video is stream-copied; the duration
+    is unchanged (amix duration=first). Raises on ffmpeg failure
+    or a missing/empty output."""
+    info = _probe_video_info(clip_path)
+    has_audio = bool(info and info.get("has_audio"))
+    if has_audio:
+        fc = (f"[0:a]volume={orig_volume}[orig];"
+              f"[1:a]volume=1.0,apad[narr];"
+              "[orig][narr]amix=inputs=2:duration=first:"
+              "dropout_transition=0[aout]")
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", str(clip_path),
+               "-i", str(narration_path),
+               "-filter_complex", fc, "-map", "0:v", "-map", "[aout]",
+               "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+               "-movflags", "+faststart", str(out_path)]
+    else:
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", str(clip_path),
+               "-i", str(narration_path),
+               "-map", "0:v", "-map", "1:a",
+               "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", "-movflags", "+faststart", str(out_path)]
+    proc = run(cmd, timeout=600)
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"narration mix failed: {(proc.stderr or '').strip()[:300]}")
+    return out_path
+
+
+def _replace_line_audio(clip_path: Path, replacement_path: Path,
+                        t0: float, t1: float, out_path: Path) -> Path:
+    """Replace the audio of one line span [t0, t1] (clip-relative
+    seconds) with a replacement track: the original is muted inside
+    the span, the replacement plays from t0, everything else is
+    untouched. A clip with no audio track simply gains the
+    replacement (delayed to t0). Raises on ffmpeg failure."""
+    info = _probe_video_info(clip_path)
+    has_audio = bool(info and info.get("has_audio"))
+    delay_ms = int(round(max(0.0, t0) * 1000))
+    if has_audio:
+        fc = (f"[0:a]volume=0:enable='between(t,{t0:.3f},{t1:.3f})'[orig];"
+              f"[1:a]adelay={delay_ms}:all=1,apad[dub];"
+              "[orig][dub]amix=inputs=2:duration=first:"
+              "dropout_transition=0[aout]")
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", str(clip_path),
+               "-i", str(replacement_path),
+               "-filter_complex", fc, "-map", "0:v", "-map", "[aout]",
+               "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+               "-movflags", "+faststart", str(out_path)]
+    else:
+        cmd = [FFMPEG, "-y", "-v", "error", "-i", str(clip_path),
+               "-i", str(replacement_path),
+               "-filter_complex",
+               f"[1:a]adelay={delay_ms}:all=1[aout]",
+               "-map", "0:v", "-map", "[aout]",
+               "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", "-movflags", "+faststart", str(out_path)]
+    proc = run(cmd, timeout=600)
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"line replacement failed: {(proc.stderr or '').strip()[:300]}")
+    return out_path
+
+
+def _overdub_span(segments: list[dict], clip: dict) -> tuple[float, float] | None:
+    """The clip-relative [start, end] of the first spoken segment
+    overlapping the clip — the line the overdub replaces. None
+    when the clip has no spoken line (a silent clip has nothing
+    to replace). The bounds are source-time: when silence/filler
+    cleaning shifted the rendered timeline the replacement lands
+    approximately on the line (see _apply_batch22_for_clip)."""
+    start, end = float(clip["start"]), float(clip["end"])
+    for seg in segments or []:
+        seg_s, seg_e = float(seg.get("start", 0)), float(seg.get("end", 0))
+        if seg_e > start and seg_s < end:
+            t0 = max(0.0, seg_s - start)
+            t1 = min(end - start, seg_e - start)
+            if t1 > t0:
+                return t0, t1
+    return None
+
+
+def _batch22_context(api: "JobApi", job: dict, job_dir: Path,
+                     settings: dict) -> dict | None:
+    """The per-job Batch 22 state, built ONCE before the render
+    loop (TTS + translations are cached here, so a multi-ratio job
+    never synthesises the same line twice). None when none of the
+    four features is on. The voice-clone key is fetched here too
+    (lazily — only when a voice clone is set)."""
+    on = bool(settings.get("voiceover") or settings.get("dubbing")
+              or settings.get("voice_clone_id")
+              or settings.get("background_removal"))
+    if not on:
+        return None
+    ctx: dict = {
+        "job_dir": job_dir,
+        "tts_cache": {},
+        "dub_cache": {},
+        "clone_audio": None,
+        "clone_ctx": None,
+    }
+    if settings.get("voice_clone_id"):
+        ctx["clone_ctx"] = _voice_clone_context(api, job)
+    return ctx
+
+
+def _tts_cached(ctx: dict, job_dir: Path, text: str, voice: str | None,
+                language: str | None, tag: str) -> dict:
+    """synthesize_tts with a per-job cache keyed by (text, voice,
+    language): the same narration line is synthesised once, even
+    when the clip renders in several ratios."""
+    key = (text, voice or "Kore", language or "")
+    if key in ctx["tts_cache"]:
+        return ctx["tts_cache"][key]
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", tag)[:40]
+    out_path = job_dir / f"tts_{safe}_{len(ctx['tts_cache'])}.wav"
+    result = synthesize_tts(text, voice, language, out_path)
+    ctx["tts_cache"][key] = result
+    return result
+
+
+def _apply_batch22_for_clip(ctx: dict, job_dir: Path, clip_path: Path,
+                            clip: dict, settings: dict,
+                            segments: list[dict],
+                            info: dict) -> tuple[Path | None, dict]:
+    """Apply the Batch 22 AUDIO features to ONE rendered clip, in
+    order: dubbing (spoken track replaced, original ducked hard
+    underneath) → overdub (one line re-recorded in the cloned
+    voice) → voiceover (narration mixed over the ducked original).
+    Returns (new_path_or_None, stats) — stats is the
+    clip["_batch22"] audio block: per feature {applied, reason}
+    (+ voice / language when applied). Never raises: a failed or
+    skipped feature leaves the clip as rendered, honestly
+    reported."""
+    stats = {
+        "voiceover": {"applied": False, "reason": None, "voice": None},
+        "dubbing": {"applied": False, "reason": None, "language": None},
+        "overdub": {"applied": False, "reason": None},
+        # Filled in by _apply_background_removal (the video pass) —
+        # kept here so clip["_batch22"] always has all four keys.
+        "background_removal": {"applied": False, "reason": None,
+                               "mode": None, "seconds_added": 0.0},
+    }
+    path = clip_path
+    step = 0
+    try:
+        # Dubbing: translate this clip's spoken text, TTS it in
+        # the target language, replace the spoken audio (original
+        # ducked hard underneath, never removed entirely — the
+        # ambience + timing stay).
+        if settings.get("dubbing"):
+            target = (settings.get("dubbing_language") or "").strip()
+            cache_key = (float(clip["start"]), float(clip["end"]), target)
+            if cache_key not in ctx["dub_cache"]:
+                ctx["dub_cache"][cache_key] = _dub_text_for_clip(
+                    segments, clip, target,
+                    settings.get("captions_language"))
+            dub_text, dub_reason = ctx["dub_cache"][cache_key]
+            if dub_text:
+                tts = _tts_cached(
+                    ctx, job_dir, dub_text,
+                    settings.get("voiceover_voice"), target, "dub")
+                if tts["path"] is not None:
+                    step += 1
+                    out = job_dir / f"{clip_path.stem}_b22_{step}.mp4"
+                    _mix_narration(path, tts["path"],
+                                   DUBBING_ORIGINAL_VOLUME, out)
+                    path = out
+                    stats["dubbing"] = {
+                        "applied": True, "reason": None,
+                        "language": TRANSLATION_TARGETS.get(target, target)}
+                else:
+                    stats["dubbing"]["reason"] = (
+                        tts["reason"] or "dubbing TTS failed")
+            else:
+                stats["dubbing"]["reason"] = (
+                    dub_reason or "dubbing translation failed")
+        # Overdub: the replacement line in the cloned voice,
+        # synthesised once per job (same line for every clip).
+        if settings.get("voice_clone_id"):
+            if ctx.get("clone_audio") is None:
+                clone_ctx = ctx.get("clone_ctx") or {}
+                ctx["clone_audio"] = synthesize_cloned_voice(
+                    settings.get("overdub_text") or "",
+                    settings.get("voice_clone_id") or "",
+                    clone_ctx,
+                    job_dir / "overdub.mp3")
+            clone = ctx["clone_audio"]
+            span = _overdub_span(segments, clip)
+            if clone["path"] is not None and span is not None:
+                step += 1
+                out = job_dir / f"{clip_path.stem}_b22_{step}.mp4"
+                _replace_line_audio(path, clone["path"], span[0], span[1], out)
+                path = out
+                stats["overdub"] = {"applied": True, "reason": None}
+            elif clone["path"] is None:
+                stats["overdub"]["reason"] = (
+                    clone["reason"] or "overdub failed")
+            else:
+                stats["overdub"]["reason"] = (
+                    "no spoken line in this clip to replace")
+        # Voiceover: narration mixed over the (ducked) original.
+        if settings.get("voiceover"):
+            text = _voiceover_text_for_clip(clip, segments, settings)
+            if text:
+                tts = _tts_cached(
+                    ctx, job_dir, text,
+                    settings.get("voiceover_voice"), None, "vo")
+                if tts["path"] is not None:
+                    step += 1
+                    out = job_dir / f"{clip_path.stem}_b22_{step}.mp4"
+                    _mix_narration(path, tts["path"],
+                                   VOICEOVER_ORIGINAL_VOLUME, out)
+                    path = out
+                    stats["voiceover"] = {
+                        "applied": True, "reason": None,
+                        "voice": tts["voice"]}
+                else:
+                    stats["voiceover"]["reason"] = (
+                        tts["reason"] or "voiceover TTS failed")
+            else:
+                stats["voiceover"]["reason"] = (
+                    "no narration text for this clip")
+    except Exception as exc:  # noqa: BLE001 - Batch 22 never fails the clip
+        log.warning("Batch 22 audio failed for clip %.1f-%.1fs (%s); "
+                    "keeping the clip without it.",
+                    clip["start"], clip["end"], exc)
+        for key in stats:
+            if not stats[key]["applied"] and stats[key]["reason"] is None:
+                stats[key]["reason"] = f"audio pass failed ({exc.__class__.__name__})"
+    return (path if path != clip_path else None), stats
+
+
+# --- Background removal (rembg) -------------------------------------------
+_rembg_session = None
+
+
+def _rembg_remove_image(pil_image):
+    """One rembg cutout (lazy import; the model session is cached).
+    Returns an RGBA PIL image whose alpha is the subject mask.
+    Split out so tests can monkeypatch it without loading the
+    model. Raises when rembg is not installed."""
+    global _rembg_session
+    from rembg import new_session, remove
+    if _rembg_session is None:
+        _rembg_session = new_session(REMBG_MODEL)
+    return remove(pil_image, session=_rembg_session)
+
+
+def _hex_to_rgb(color: str | None) -> tuple[int, int, int]:
+    """#rrggbb -> (r, g, b). Falls back to near-black #05050f on a
+    malformed value (the backend validates the hex already)."""
+    raw = (color or "#05050f").strip().lstrip("#")
+    try:
+        return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16))
+    except (ValueError, IndexError):
+        return (5, 5, 15)
+
+
+def _apply_background_removal(clip_path: Path, settings: dict,
+                              job_dir: Path, info: dict
+                              ) -> tuple[Path | None, dict]:
+    """Cut the subject out of every frame (rembg) and composite it
+    over a blurred copy of the frame (mode blur) or a solid colour
+    (mode solid + background_color). Returns (new_path_or_None,
+    stats) with stats {applied, reason, mode, seconds_added}.
+
+    The honest CPU cap: frames are processed at REMBG_MAX_HEIGHT
+    (480p) and the result is scaled back up to the clip's own size
+    — the clip keeps its dimensions, the subject is a little
+    softer, and the added seconds are measured and reported in the
+    job note. A missing rembg install or any failure leaves the
+    clip as rendered, honestly reported — never a fake cutout.
+    """
+    mode = (settings.get("background_mode") or "blur").lower()
+    if mode not in ("blur", "solid"):
+        mode = "blur"
+    stats: dict = {"applied": False, "reason": None, "mode": mode,
+                   "seconds_added": 0.0, "mask_every": REMBG_MASK_EVERY}
+    started = time.monotonic()
+    frames_dir = job_dir / f"{clip_path.stem}_bgframes"
+    out_path = job_dir / f"{clip_path.stem}_bgrem.mp4"
+    try:
+        from PIL import Image, ImageFilter
+        fps = float(info.get("fps") or 30.0) or 30.0
+        width, height = int(info["width"]), int(info["height"])
+        max_h = max(120, REMBG_MAX_HEIGHT)
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        # The extraction MUST be pinned to the same fps the re-encode
+        # uses (info["fps"] is the average frame rate). Rendered
+        # clips are VFR-ish — this clip's nominal rate is 30 fps but
+        # its average is ~25.86 — so an unpinned extraction yields
+        # 450 frames for a 15 s clip and the re-encode at 25.86 fps
+        # stretches it to 17.4 s, which the duration check then
+        # (correctly) rejects. Pinning both sides to fps keeps the
+        # frame count at duration * fps.
+        proc = run([
+            FFMPEG, "-y", "-v", "error", "-i", str(clip_path),
+            "-vf", f"scale=-2:{max_h},fps={fps:.3f}", "-q:v", "2",
+            str(frames_dir / "frame_%06d.jpg"),
+        ], timeout=600)
+        if proc.returncode != 0:
+            stats["reason"] = "background removal failed (frame extraction)"
+            return None, stats
+        frames = sorted(frames_dir.glob("frame_*.jpg"))
+        if not frames:
+            stats["reason"] = "background removal failed (no frames extracted)"
+            return None, stats
+        colour = _hex_to_rgb(settings.get("background_color"))
+        # The model segments only every REMBG_MASK_EVERY-th frame;
+        # neighbours reuse the last mask over their OWN pixels (only
+        # the alpha is stale, never the subject). A fast-moving
+        # subject's edge lags by up to (MASK_EVERY - 1) frames —
+        # the price of the CPU cap, stated in the job note.
+        last_mask = None
+        for i, frame_path in enumerate(frames):
+            with Image.open(frame_path) as frame:
+                frame = frame.convert("RGB")
+                if i % REMBG_MASK_EVERY == 0 or last_mask is None:
+                    cutout = _rembg_remove_image(frame)
+                    cutout = cutout.convert("RGBA")
+                    last_mask = cutout.split()[3]
+                    subject = cutout
+                else:
+                    subject = frame.convert("RGBA")
+                    subject.putalpha(last_mask)
+                if mode == "solid":
+                    bg = Image.new("RGB", frame.size, colour).convert("RGBA")
+                else:
+                    bg = frame.filter(
+                        ImageFilter.GaussianBlur(radius=15)).convert("RGBA")
+                bg.alpha_composite(subject)
+                bg.convert("RGB").save(frame_path, quality=90)
+        preset, crf = quality_encode_params(settings)
+        # Re-encode at the rate implied by the frames actually
+        # extracted (frames / input duration), not the nominal fps:
+        # that makes the output duration match the input by
+        # construction, even when the source is VFR-ish.
+        duration = float(info.get("duration") or 0) or 0.0
+        encode_fps = (len(frames) / duration) if duration > 0 else fps
+        proc = run([
+            FFMPEG, "-y", "-v", "error",
+            "-framerate", f"{encode_fps:.3f}", "-i", str(frames_dir / "frame_%06d.jpg"),
+            "-i", str(clip_path),
+            "-filter_complex",
+            f"[0:v]scale={width}:{height}:flags=lanczos[v]",
+            "-map", "[v]", "-map", "1:a?",
+            "-c:v", "libx264", "-preset", preset, "-crf", crf,
+            "-pix_fmt", "yuv420p", "-c:a", "copy",
+            "-movflags", "+faststart", str(out_path),
+        ], timeout=1800)
+        if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            stats["reason"] = (
+                f"background removal failed ({(proc.stderr or '').strip()[:200]})")
+            return None, stats
+        new_info = _probe_video_info(out_path)
+        if new_info is None or abs(
+                new_info["duration"] - float(info.get("duration") or 0)) > DURATION_TOLERANCE:
+            stats["reason"] = "background removal drifted the clip duration"
+            return None, stats
+        stats["applied"] = True
+        stats["seconds_added"] = round(time.monotonic() - started, 1)
+        return out_path, stats
+    except Exception as exc:  # noqa: BLE001 - background removal never fails the clip
+        log.warning("Background removal failed for %s (%s); keeping the clip.",
+                    clip_path.name, exc)
+        stats["reason"] = f"background removal failed ({exc.__class__.__name__})"
+        return None, stats
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        stats["seconds_added"] = round(time.monotonic() - started, 1)
+
+
 def _broll_context(api: "JobApi", job: dict, job_dir: Path) -> dict:
     """The per-job B-roll state: the Pexels key (env first, else the
     saved key over the muse endpoint) + a per-query stock cache.
@@ -9376,8 +10183,8 @@ def _broll_context(api: "JobApi", job: dict, job_dir: Path) -> dict:
         ctx["key"] = key
     else:
         ctx["reason"] = (
-            "no Pexels key configured — save a free key in "
-            "Settings → Stock footage")
+            "no Pexels key configured — save a free key on the "
+            "Stock Library page")
     return ctx
 
 
@@ -10932,6 +11739,14 @@ def process_job(api: JobApi, job: dict) -> None:
                 broll_no_key_reason = broll_ctx["reason"]
                 log.info("Job %s: B-roll on but %s.", job_id, broll_no_key_reason)
 
+        # Batch 22: voiceover / dubbing / overdub / background
+        # removal — the per-job context (TTS cache, voice-clone key)
+        # is built once here, only when at least one of the four is
+        # on (the campaign guard already forced them off for
+        # campaign jobs unless the brief asked for them). A missing
+        # key is reported per clip in the note; the job still renders.
+        batch22_ctx = _batch22_context(api, job, job_dir, settings)
+
         api.set_status(job_id, "Processing", stage="rendering", progress=60)
         # Batch 3 multi-ratio: the SAME windows render once per ratio.
         # Each ratio gets its OWN clip row (own aspect_ratio, thumbnail
@@ -10968,6 +11783,35 @@ def process_job(api: JobApi, job: dict) -> None:
                     else:
                         expected = {"settings": ratio_settings}
                     info = validate_clip(out_path, expected, source_info)
+                    # Batch 22: voiceover / dubbing / overdub audio +
+                    # background removal — after validation (duration
+                    # is checked on the rendered clip), before B-roll
+                    # and branding so the intro/outro wrap the
+                    # finished clip. A miss or a failure keeps the
+                    # pre-Batch-22 file; the clip dict records the
+                    # honest outcome for the note.
+                    if batch22_ctx is not None:
+                        b22_path, b22_stats = _apply_batch22_for_clip(
+                            batch22_ctx, job_dir, out_path, clip_r,
+                            ratio_settings, segments, info)
+                        clip_r["_batch22"] = dict(b22_stats)
+                        if b22_path is not None:
+                            info = probe_summary(b22_path)
+                            out_path = b22_path
+                    if settings.get("background_removal"):
+                        bg_path, bg_stats = _apply_background_removal(
+                            out_path, ratio_settings, job_dir, info)
+                        clip_r.setdefault("_batch22", {
+                            "voiceover": {"applied": False, "reason": None, "voice": None},
+                            "dubbing": {"applied": False, "reason": None, "language": None},
+                            "overdub": {"applied": False, "reason": None},
+                            "background_removal": {"applied": False, "reason": None,
+                                                   "mode": None, "seconds_added": 0.0},
+                        })
+                        clip_r["_batch22"]["background_removal"] = bg_stats
+                        if bg_path is not None:
+                            info = probe_summary(bg_path)
+                            out_path = bg_path
                     # Batch 19: B-roll — stock footage over 1-2
                     # mid-clip segments, BEFORE branding so the
                     # intro/outro wrap the finished clip. A miss or
@@ -11324,6 +12168,81 @@ def process_job(api: JobApi, job: dict) -> None:
                     broll_note = f"B-roll: {_broll_miss} — clips rendered without it."
                 elif _broll_miss:
                     broll_note = f"B-roll: {_broll_miss} on the other clip(s)."
+        # Batch 22: voiceover / dubbing / overdub / background
+        # removal — stated from what actually happened on the primary
+        # ratio's renders, never from the toggles alone. Lead lines
+        # (like B-roll): the user picked these for this job, so they
+        # must survive the 1000-char truncation. Each line names the
+        # outcome honestly: applied on N of M clips, or the reason
+        # it was skipped (no key, failed call, no spoken line).
+        b22_notes: list[str] = []
+        if batch22_ctx is not None and primary_rendered:
+            _b22_total = len(primary_rendered)
+            _b22_stats = [c.get("_batch22") or {} for c in primary_rendered]
+
+            def _b22_count(feature: str) -> int:
+                return sum(1 for b in _b22_stats
+                           if (b.get(feature) or {}).get("applied"))
+
+            def _b22_reason(feature: str) -> str | None:
+                for b in _b22_stats:
+                    reason = (b.get(feature) or {}).get("reason")
+                    if reason:
+                        return reason
+                return None
+
+            if settings.get("voiceover"):
+                _n = _b22_count("voiceover")
+                if _n:
+                    _voices = sorted({(b.get("voiceover") or {}).get("voice")
+                                      for b in _b22_stats} - {None})
+                    b22_notes.append(
+                        f"Voiceover: narration mixed over {_n} of {_b22_total} "
+                        f"clip(s) (Gemini TTS"
+                        + (f", voice {', '.join(_voices)}" if _voices else "")
+                        + ", original ducked).")
+                elif _b22_reason("voiceover"):
+                    b22_notes.append(f"Voiceover: {_b22_reason('voiceover')}.")
+            if settings.get("dubbing"):
+                _n = _b22_count("dubbing")
+                if _n:
+                    _langs = sorted({(b.get("dubbing") or {}).get("language")
+                                     for b in _b22_stats} - {None})
+                    b22_notes.append(
+                        f"Dubbing: {_langs[0] if _langs else 'translated'} audio "
+                        f"replaced the original on {_n} of {_b22_total} clip(s) "
+                        "(original ducked to 8% underneath).")
+                elif _b22_reason("dubbing"):
+                    b22_notes.append(f"Dubbing: {_b22_reason('dubbing')}.")
+            if settings.get("voice_clone_id"):
+                _n = _b22_count("overdub")
+                if _n:
+                    b22_notes.append(
+                        f"Overdub: opening line re-recorded in the cloned "
+                        f"voice on {_n} of {_b22_total} clip(s).")
+                elif _b22_reason("overdub"):
+                    b22_notes.append(f"Overdub: {_b22_reason('overdub')}.")
+            if settings.get("background_removal"):
+                _n = _b22_count("background_removal")
+                if _n:
+                    _modes = sorted({(b.get("background_removal") or {}).get("mode")
+                                     for b in _b22_stats} - {None})
+                    _secs = sorted({(b.get("background_removal") or {}).get("seconds_added")
+                                    for b in _b22_stats} - {None, 0.0})
+                    _mask = next(((b.get("background_removal") or {}).get("mask_every")
+                                  for b in _b22_stats
+                                  if (b.get("background_removal") or {}).get("mask_every")),
+                                 None)
+                    b22_notes.append(
+                        f"Background removal: subject cut out over "
+                        f"{_modes[0] if _modes else 'blur'} background on "
+                        f"{_n} of {_b22_total} clip(s) (480p"
+                        + (f", masks every {_mask} frames" if _mask else "")
+                        + (f", ~{_secs[0]:.0f}s extra per clip" if _secs else "")
+                        + ").")
+                elif _b22_reason("background_removal"):
+                    b22_notes.append(
+                        f"Background removal: {_b22_reason('background_removal')}.")
         # Batch 15: pattern interrupts + loop-perfect — stated from
         # the renders' stats, never from the settings alone. Lives
         # here (not in the extra_notes block above) because it needs
@@ -11456,7 +12375,8 @@ def process_job(api: JobApi, job: dict) -> None:
         # supported) — it defines what the captions are — and so do
         # the B-roll and music-bed lines: they name what the user
         # picked for this job, so they must never be cut off.
-        _lead_parts = [p for p in (campaign_note, mode_note, prompt_note, lang_note, broll_note, bed_note) if p]
+        _lead_parts = [p for p in (campaign_note, mode_note, prompt_note, lang_note, broll_note, bed_note,
+                                    " ".join(b22_notes) if b22_notes else None) if p]
         lead_note = " ".join(_lead_parts) if _lead_parts else None
         if lead_note:
             note = f"{lead_note} {_base_note}" if _base_note else lead_note

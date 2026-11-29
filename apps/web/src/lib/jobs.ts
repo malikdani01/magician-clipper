@@ -318,6 +318,34 @@ export const CAPTION_LANGUAGES = [
 
 export type CaptionLanguage = (typeof CAPTION_LANGUAGES)[number]['id']
 
+/** Batch 22 dubbing languages (2026-11-29): the 23 ISO-code
+ * languages from the Batch 21 Whisper set above — minus auto +
+ * the three legacy words (english, roman_urdu, hindi). The same
+ * 23 the backend enforces (JobSettingsRules::dubbingLanguages):
+ * an unknown code is a 422, never a silent fallback. Labels come
+ * from CAPTION_LANGUAGES so the two lists cannot drift apart. */
+const DUBBING_LANGUAGE_IDS = [
+  'es', 'fr', 'de', 'pt', 'ar', 'tr', 'id', 'bn', 'pa', 'ta',
+  'te', 'ru', 'ja', 'ko', 'zh', 'it', 'nl', 'pl', 'uk', 'vi',
+  'th', 'fa', 'ps',
+] as const
+
+export type DubbingLanguage = (typeof DUBBING_LANGUAGE_IDS)[number]
+
+export const DUBBING_LANGUAGES: { id: DubbingLanguage; label: string }[] =
+  DUBBING_LANGUAGE_IDS.map((id) => ({
+    id,
+    label: CAPTION_LANGUAGES.find((l) => l.id === id)?.label ?? id,
+  }))
+
+export function isDubbingLanguage(code: string): code is DubbingLanguage {
+  return (DUBBING_LANGUAGE_IDS as readonly string[]).includes(code)
+}
+
+export function dubbingLanguageLabel(code: string): string {
+  return DUBBING_LANGUAGES.find((l) => l.id === code)?.label ?? code
+}
+
 /** Ratios a job renders in (Batch 3, 2026-11-25). 9:16 is always on;
  * 1:1 and 16:9 are optional extras — the same clips in each ratio. */
 export const EXPORT_RATIO_OPTIONS = ['9:16', '1:1', '16:9'] as const
@@ -381,6 +409,24 @@ export interface JobSettings {
    * jobs, where the worker treats them as off. */
   moment_prompt?: string | null
   b_roll?: boolean
+  /** Batch 22 (2026-11-29): AI voiceover / voice clone + overdub
+   * / dubbing / background removal. All default OFF (voiceover /
+   * dubbing / background_removal false, background_mode 'blur');
+   * absent on older jobs, where the worker treats them as off.
+   * voiceover_text null = narrate the clip's hook/title;
+   * voiceover_voice null = Gemini default "Kore"; voice_clone_id
+   * is the clone's provider voice_id; overdub_text is required
+   * when a clone is picked. */
+  voiceover?: boolean
+  voiceover_text?: string | null
+  voiceover_voice?: string | null
+  voice_clone_id?: string | null
+  overdub_text?: string | null
+  dubbing?: boolean
+  dubbing_language?: string | null
+  background_removal?: boolean
+  background_mode?: 'blur' | 'solid'
+  background_color?: string | null
   /** Batch 2 headline look + caption position (2026-11-25); absent on
    * older jobs, where the worker uses bold_bar / bottom. */
   headline_style?: string
@@ -694,6 +740,25 @@ export interface CreateJobInput {
    * stock-footage toggle, default OFF. */
   momentPrompt?: string
   bRoll?: boolean
+  /** Batch 22 (2026-11-29): voice features — all default OFF.
+   * voiceoverText / overdubText max 500 chars (empty voiceover
+   * text = narrate the hook/title); voiceoverVoice is a
+   * tts-options voice id (null = Gemini default "Kore");
+   * voiceCloneId is a cloned voice's provider voice_id
+   * (overdubText required when one is picked — the server 422s
+   * without it); dubbingLanguage is one of DUBBING_LANGUAGES;
+   * backgroundMode 'blur' (default) or 'solid' with
+   * backgroundColor as #rrggbb. */
+  voiceover?: boolean
+  voiceoverText?: string | null
+  voiceoverVoice?: string | null
+  voiceCloneId?: string | null
+  overdubText?: string | null
+  dubbing?: boolean
+  dubbingLanguage?: string | null
+  backgroundRemoval?: boolean
+  backgroundMode?: 'blur' | 'solid'
+  backgroundColor?: string | null
   /** Batch 21: a stock clip picked from the Stock Library — its
    * file URL, used as the B-roll source instead of a Pexels
    * search (still per-job opt-in, never auto-added). A saved
@@ -900,6 +965,40 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
     form.append('moment_prompt', input.momentPrompt.trim().slice(0, 200))
   }
   form.append('b_roll', String(input.bRoll ?? false))
+  // Batch 22: voice features — all default OFF. Text is sent only
+  // when filled (empty voiceover text = narrate the hook/title);
+  // the dubbing language rides only when dubbing is on; the
+  // background mode/colour ride only when removal is on (solid
+  // needs a #rrggbb colour — anything else is dropped, never
+  // sent malformed).
+  form.append('voiceover', String(input.voiceover ?? false))
+  if (input.voiceoverText && input.voiceoverText.trim()) {
+    form.append('voiceover_text', input.voiceoverText.trim().slice(0, 500))
+  }
+  if (input.voiceoverVoice) {
+    form.append('voiceover_voice', input.voiceoverVoice)
+  }
+  if (input.voiceCloneId) {
+    form.append('voice_clone_id', input.voiceCloneId)
+  }
+  if (input.overdubText && input.overdubText.trim()) {
+    form.append('overdub_text', input.overdubText.trim().slice(0, 500))
+  }
+  form.append('dubbing', String(input.dubbing ?? false))
+  if (input.dubbing && input.dubbingLanguage) {
+    form.append('dubbing_language', input.dubbingLanguage)
+  }
+  form.append('background_removal', String(input.backgroundRemoval ?? false))
+  if (input.backgroundRemoval) {
+    form.append('background_mode', input.backgroundMode === 'solid' ? 'solid' : 'blur')
+    if (
+      input.backgroundMode === 'solid' &&
+      input.backgroundColor &&
+      /^#[0-9a-fA-F]{6}$/.test(input.backgroundColor)
+    ) {
+      form.append('background_color', input.backgroundColor)
+    }
+  }
   // Batch 21: a picked stock clip (Stock Library) rides as the
   // B-roll source URL; a picked library track rides as its id.
   // Both are opt-in per job, never auto-added; the backend checks
@@ -1079,6 +1178,38 @@ export async function createJob(
               ? input.momentPrompt.trim().slice(0, 200)
               : null,
           b_roll: input.bRoll ?? false,
+          // Batch 22: the link (JSON) path must carry the voice
+          // features too, with the same semantics as
+          // appendSettingsForm above — otherwise a link job would
+          // silently lose them (the file path sends them as form
+          // fields). Empty text = null (narrate the hook/title);
+          // the dubbing language rides only when dubbing is on;
+          // the background colour rides only for solid + a valid
+          // #rrggbb, and the mode defaults to 'blur'.
+          voiceover: input.voiceover ?? false,
+          voiceover_text:
+            input.voiceoverText && input.voiceoverText.trim()
+              ? input.voiceoverText.trim().slice(0, 500)
+              : null,
+          voiceover_voice: input.voiceoverVoice ?? null,
+          voice_clone_id: input.voiceCloneId ?? null,
+          overdub_text:
+            input.overdubText && input.overdubText.trim()
+              ? input.overdubText.trim().slice(0, 500)
+              : null,
+          dubbing: input.dubbing ?? false,
+          dubbing_language:
+            input.dubbing && input.dubbingLanguage ? input.dubbingLanguage : null,
+          background_removal: input.backgroundRemoval ?? false,
+          background_mode:
+            input.backgroundRemoval && input.backgroundMode === 'solid' ? 'solid' : 'blur',
+          background_color:
+            input.backgroundRemoval &&
+            input.backgroundMode === 'solid' &&
+            input.backgroundColor &&
+            /^#[0-9a-fA-F]{6}$/.test(input.backgroundColor)
+              ? input.backgroundColor
+              : null,
         }),
         signal,
       })

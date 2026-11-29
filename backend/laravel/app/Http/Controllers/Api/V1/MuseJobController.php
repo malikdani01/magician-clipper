@@ -11,6 +11,7 @@ use App\Models\ProcessingJob;
 use App\Models\Project;
 use App\Models\StockFootageSetting;
 use App\Models\UserSetting;
+use App\Models\VoiceCloneSetting;
 use App\Support\CampaignChecklist;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
@@ -157,6 +158,26 @@ class MuseJobController extends Controller
     {
         $settings = StockFootageSetting::where('user_id', $job->user_id)->first();
         if ($settings === null || empty($settings->api_key) || ! $settings->enabled) {
+            return response()->json(['configured' => false, 'api_key' => null]);
+        }
+
+        return response()->json(['configured' => true, 'api_key' => $settings->api_key]);
+    }
+
+    /**
+     * Batch 22 — GET /api/v1/muse/jobs/{job}/voice-clone-key
+     * The job owner's saved voice-clone API key, for the worker, and
+     * ONLY when this job has a voice clone / overdub on. The worker
+     * calls this lazily (never on jobs without one) and never logs
+     * the key. {configured: false} when no key is saved — the worker
+     * then falls back to no overdub with an honest note line. An env
+     * key (VOICE_CLONE_API_KEY) outranks the saved key worker-side,
+     * so the worker checks env first and only calls here otherwise.
+     */
+    public function voiceCloneKey(ProcessingJob $job)
+    {
+        $settings = VoiceCloneSetting::where('user_id', $job->user_id)->first();
+        if ($settings === null || empty($settings->api_key)) {
             return response()->json(['configured' => false, 'api_key' => null]);
         }
 

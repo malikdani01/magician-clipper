@@ -16,8 +16,8 @@ use Illuminate\Support\Str;
  * a job.
  *
  * - Stock clips come from Pexels (videos API) with the user's own
- *   free key (the same key as B-roll — Settings → Stock Footage).
- *   No key = an honest 422 pointing at the settings page, never
+ *   free key (the same key as B-roll — Stock Library page).
+ *   No key = an honest 422 pointing at the Stock Library page, never
  *   a fake result. Licence shown on every item: Pexels Licence,
  *   free for personal and commercial use, no attribution required.
  * - Music comes from Openverse (api.openverse.org, no key) — openly
@@ -56,7 +56,7 @@ class MediaLibraryController extends Controller
         if ($settings === null || empty($settings->api_key)) {
             return response()->json([
                 'error' => 'no_pexels_key',
-                'message' => 'No Pexels API key saved yet — save your free key in Settings → Stock Footage, then search again.',
+                'message' => 'No Pexels API key saved yet — save your free key on the Stock Library page, then search again.',
                 'needs_key' => true,
             ], 422);
         }
@@ -80,7 +80,7 @@ class MediaLibraryController extends Controller
         if ($response->status() === 401) {
             return response()->json([
                 'error' => 'pexels_unauthorized',
-                'message' => 'Pexels rejected the saved key (401) — check the key in Settings → Stock Footage.',
+                'message' => 'Pexels rejected the saved key (401) — check the key on the Stock Library page.',
                 'needs_key' => true,
             ], 422);
         }

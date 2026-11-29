@@ -170,6 +170,19 @@ export type TranslationKey =
   | 'recentActivity'
   | 'viewAll'
   | 'noProjectsYet'
+  | 'voiceBackground'
+  | 'navApiKeys'
+  | 'navWebhooks'
+  | 'navCloudStorage'
+  | 'navVoices'
+  | 'apiKeysTitle'
+  | 'apiKeysSubtitle'
+  | 'webhooksTitle'
+  | 'webhooksSubtitle'
+  | 'cloudStorageTitle'
+  | 'cloudStorageSubtitle'
+  | 'voicesTitle'
+  | 'voicesSubtitle'
 
 const EN: Record<TranslationKey, string> = {
   navDashboard: 'Dashboard',
@@ -326,6 +339,19 @@ const EN: Record<TranslationKey, string> = {
   recentActivity: 'Recent activity',
   viewAll: 'View All',
   noProjectsYet: 'No projects yet',
+  navApiKeys: 'API Keys',
+  navWebhooks: 'Webhooks',
+  navCloudStorage: 'Cloud Storage',
+  navVoices: 'Voices',
+  apiKeysTitle: 'API Keys',
+  apiKeysSubtitle: 'Create and manage keys for the public API.',
+  webhooksTitle: 'Webhooks',
+  webhooksSubtitle: 'Get notified at your URL when a job finishes, fails, or a clip is ready.',
+  cloudStorageTitle: 'Cloud Storage',
+  cloudStorageSubtitle: 'Store new clips in your own S3-compatible bucket.',
+  voicesTitle: 'Voices',
+  voicesSubtitle: 'Your cloned voices and text-to-speech voices.',
+  voiceBackground: 'Voice & background',
 }
 
 /** Roman Urdu (Latin script). Keys not listed here fall back to English. */
@@ -484,6 +510,19 @@ const UR: Partial<Record<TranslationKey, string>> = {
   recentActivity: 'Haal ki activity',
   viewAll: 'Sab dekhein',
   noProjectsYet: 'Abhi koi project nahi',
+  navApiKeys: 'API Keys',
+  navWebhooks: 'Webhooks',
+  navCloudStorage: 'Cloud Storage',
+  navVoices: 'Voices',
+  apiKeysTitle: 'API Keys',
+  apiKeysSubtitle: 'Public API ke liye keys banayein aur sambhalein.',
+  webhooksTitle: 'Webhooks',
+  webhooksSubtitle: 'Job mukammal ya nakaam ho ya clip tayyar ho to apne URL par khabar payein.',
+  cloudStorageTitle: 'Cloud Storage',
+  cloudStorageSubtitle: 'Nayi clips apne S3-compatible bucket mein rakhein.',
+  voicesTitle: 'Voices',
+  voicesSubtitle: 'Aap ki cloned voices aur text-to-speech voices.',
+  voiceBackground: 'Voice aur background',
 }
 
 /**

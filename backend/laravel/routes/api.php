@@ -22,7 +22,9 @@ use App\Http\Controllers\Api\V1\ProjectController;
 use App\Http\Controllers\Api\V1\PublicApiController;
 use App\Http\Controllers\Api\V1\ScheduledPostController;
 use App\Http\Controllers\Api\V1\SettingsController;
+use App\Http\Controllers\Api\V1\ClonedVoiceController;
 use App\Http\Controllers\Api\V1\StockFootageController;
+use App\Http\Controllers\Api\V1\VoiceCloneSettingController;
 use App\Http\Controllers\Api\V1\WebhookController;
 use Illuminate\Support\Facades\Route;
 
@@ -203,6 +205,23 @@ Route::prefix('v1')->group(function () {
         Route::post('/stock-footage/test', [StockFootageController::class, 'test'])
             ->middleware('throttle:6,1');
 
+        // --- Voices (Batch 22: cloned voices + Gemini TTS list) ---
+        // tts-options is registered before /voices/{voice} so the
+        // literal 'tts-options' can never be captured as a voice id.
+        Route::get('/voices/tts-options', [ClonedVoiceController::class, 'ttsOptions']);
+        Route::get('/voices', [ClonedVoiceController::class, 'index']);
+        Route::post('/voices', [ClonedVoiceController::class, 'store'])
+            ->middleware('throttle:6,1');
+        Route::get('/voices/{voice}/sample', [ClonedVoiceController::class, 'sample']);
+        Route::delete('/voices/{voice}', [ClonedVoiceController::class, 'destroy']);
+
+        // --- Voice clone settings (Batch 22: provider key, mirrors
+        // the stock-footage settings pattern exactly) ---
+        Route::get('/settings/voice-clone', [VoiceCloneSettingController::class, 'show']);
+        Route::patch('/settings/voice-clone', [VoiceCloneSettingController::class, 'update']);
+        Route::post('/settings/voice-clone/test', [VoiceCloneSettingController::class, 'test'])
+            ->middleware('throttle:6,1');
+
         // --- API keys (Batch 20: scoped Sanctum keys for the public
         // API). The plaintext is returned exactly once, at creation.
         Route::get('/api-keys', [ApiKeyController::class, 'index']);
@@ -320,6 +339,9 @@ Route::prefix('v1')->group(function () {
         // here (only when the job has B-roll on) and uploads the
         // Whisper transcript here after transcription.
         Route::get('/jobs/{job}/stock-key', [MuseJobController::class, 'stockKey']);
+        // Batch 22: the worker fetches the job owner's voice-clone
+        // key here (only when the job has a voice clone / overdub).
+        Route::get('/jobs/{job}/voice-clone-key', [MuseJobController::class, 'voiceCloneKey']);
         Route::post('/jobs/{job}/transcript', [MuseJobController::class, 'uploadTranscript']);
         Route::get('/brand-assets/{asset}/download', [MuseJobController::class, 'downloadBrandAsset']);
         Route::patch('/jobs/{job}/status', [MuseJobController::class, 'updateStatus']);

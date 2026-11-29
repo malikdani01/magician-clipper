@@ -110,6 +110,9 @@ class JobController extends Controller
                   'ai_hook_rewrite',
                   // Batch 19: B-roll toggle (default OFF).
                   'b_roll',
+                  // Batch 22: voiceover / dubbing / background-removal
+                  // toggles (default OFF).
+                  'voiceover', 'dubbing', 'background_removal',
                   'campaign_caption_required',
                   'campaign_hashtags_required',
                   'campaign_ost_required'] as $boolField) {
@@ -503,6 +506,16 @@ class JobController extends Controller
             ], 422);
         }
 
+        // Batch 22: a cloned voice with no replacement line is a
+        // 422 — the worker would have nothing to say in that voice.
+        if (! empty($validated['voice_clone_id'])
+            && trim((string) ($validated['overdub_text'] ?? '')) === '') {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'overdub_text is required when voice_clone_id is set.',
+            ], 422);
+        }
+
         if (isset($validated['duration_min_seconds'], $validated['duration_max_seconds'])
             && $validated['duration_min_seconds'] >= $validated['duration_max_seconds']) {
             return response()->json([
@@ -782,6 +795,43 @@ class JobController extends Controller
             'b_roll_video_url' => isset($validated['b_roll_video_url'])
                 && trim((string) $validated['b_roll_video_url']) !== ''
                 ? trim((string) $validated['b_roll_video_url'])
+                : null,
+            // Batch 22 — AI voiceover / voice clone + overdub /
+            // dubbing / background removal. All default OFF; the
+            // worker treats a missing key as the default, so old
+            // jobs render exactly as before. voiceover_text null =
+            // narrate the clip's hook/title; voiceover_voice null =
+            // Gemini default "Kore" (resolved worker-side);
+            // background_mode defaults to 'blur'; background_color
+            // is stored only as a #rrggbb hex (validated in
+            // JobSettingsRules) and only used for mode 'solid'.
+            'voiceover' => $validated['voiceover'] ?? false,
+            'voiceover_text' => isset($validated['voiceover_text'])
+                && trim((string) $validated['voiceover_text']) !== ''
+                ? trim((string) $validated['voiceover_text'])
+                : null,
+            'voiceover_voice' => isset($validated['voiceover_voice'])
+                && trim((string) $validated['voiceover_voice']) !== ''
+                ? trim((string) $validated['voiceover_voice'])
+                : null,
+            'voice_clone_id' => isset($validated['voice_clone_id'])
+                && trim((string) $validated['voice_clone_id']) !== ''
+                ? trim((string) $validated['voice_clone_id'])
+                : null,
+            'overdub_text' => isset($validated['overdub_text'])
+                && trim((string) $validated['overdub_text']) !== ''
+                ? trim((string) $validated['overdub_text'])
+                : null,
+            'dubbing' => $validated['dubbing'] ?? false,
+            'dubbing_language' => isset($validated['dubbing_language'])
+                && trim((string) $validated['dubbing_language']) !== ''
+                ? trim((string) $validated['dubbing_language'])
+                : null,
+            'background_removal' => $validated['background_removal'] ?? false,
+            'background_mode' => $validated['background_mode'] ?? 'blur',
+            'background_color' => isset($validated['background_color'])
+                && trim((string) $validated['background_color']) !== ''
+                ? trim((string) $validated['background_color'])
                 : null,
             'layout' => $validated['layout'] ?? 'center_crop',
             'content_type' => $validated['content_type'] ?? 'general',

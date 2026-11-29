@@ -4,14 +4,17 @@ import {
   Bookmark,
   CalendarDays,
   Clapperboard,
+  Cloud,
   CreditCard,
   Crown,
   HelpCircle,
   History,
+  KeyRound,
   LayoutDashboard,
   ListVideo,
   LogOut,
   Menu,
+  Mic,
   Moon,
   Palette,
   Scissors,
@@ -21,6 +24,7 @@ import {
   Video,
   Wand2,
   WandSparkles,
+  Webhook,
 } from 'lucide-react'
 import { NotificationsBell } from '../components/NotificationsBell'
 import { PlatformProvider, usePlatform, type PlatformPages } from '../lib/platform'
@@ -45,11 +49,18 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // stock clips) — next to the Video Library, same section.
   { to: '/templates', labelKey: 'navTemplates', icon: Bookmark },
   { to: '/stock-library', labelKey: 'navStockLibrary', icon: Clapperboard },
+  // Batch 22: voices — cloned voices library + TTS picker.
+  { to: '/voices', labelKey: 'navVoices', icon: Mic },
   { to: '/brand-kit', labelKey: 'navBrandKit', icon: Palette },
   { to: '/exports', labelKey: 'navExportHistory', icon: History },
   { to: '/usage', labelKey: 'navUsageCredits', icon: CreditCard },
   // Batch 11: plans (current plan, limits, upgrade requests).
   { to: '/plans', labelKey: 'navPlans', icon: Crown },
+  // Batch 22: API keys, webhooks and cloud storage moved out of
+  // Settings into their own pages.
+  { to: '/api', labelKey: 'navApiKeys', icon: KeyRound },
+  { to: '/webhooks', labelKey: 'navWebhooks', icon: Webhook },
+  { to: '/cloud-storage', labelKey: 'navCloudStorage', icon: Cloud },
   { to: '/settings', labelKey: 'navSettings', icon: Settings },
   { to: '/help', labelKey: 'navHelpSupport', icon: HelpCircle },
 ] as const

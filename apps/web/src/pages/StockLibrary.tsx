@@ -21,6 +21,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { Clapperboard, Download, Film, Music, Play, Search, Trash2 } from 'lucide-react'
 import { EmptyState } from '../components/EmptyState'
 import { PageHeader } from '../components/PageHeader'
+import { StockFootageForm } from '../components/StockFootageForm'
 import { formatDuration } from '../lib/format'
 import {
   deleteSavedMusic,
@@ -179,6 +180,19 @@ export function StockLibraryPage() {
         </p>
       ) : null}
 
+      {/* Batch 22 (2026-11-29): the Pexels key setup moved here from
+          Settings — connect Pexels on this page instead of going to
+          Settings. The search/library logic below is untouched. */}
+      <div id="connect-pexels" className="mb-5 rounded-2xl border border-ink-border bg-ink-panel p-5">
+        <h2 className="text-base font-semibold text-white">Connect Pexels</h2>
+        <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+          Stock clips come from Pexels — connect your free key here and the search below will work.
+        </p>
+        <div className="mt-4">
+          <StockFootageForm />
+        </div>
+      </div>
+
       <div className="mb-4 flex gap-2">
         {TABS.map((t) => (
           <button
@@ -238,15 +252,15 @@ export function StockLibraryPage() {
         needsKey ? (
           <EmptyState
             title="No Pexels key saved yet"
-            description="Stock clips come from Pexels, which needs a free API key. Get one at pexels.com/api (free) and paste it in Settings → Stock Footage — then this search will work."
+            description="Stock clips come from Pexels, which needs a free API key. Get one at pexels.com/api (free) and paste it in the Connect Pexels card above — then this search will work."
             icon={<Film className="h-7 w-7" />}
             action={
-              <Link
-                to="/settings"
+              <a
+                href="#connect-pexels"
                 className="rounded-xl bg-gradient-to-r from-[#7c3aed] via-[#d946ef] to-[#22d3ee] px-4 py-2 text-sm font-semibold text-white"
               >
-                Open Settings → Stock Footage
-              </Link>
+                Connect Pexels above
+              </a>
             }
           />
         ) : !searched ? (

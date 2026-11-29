@@ -39,8 +39,10 @@ import {
   COLOUR_GRADE_LABELS,
   createJob,
   defaultOstPosition,
+  DUBBING_LANGUAGES,
   getJob,
   HEADLINE_STYLE_LABELS,
+  isDubbingLanguage,
   LAYOUT_LABELS,
   LAYOUTS_BY_ASPECT,
   layoutAllowedForAspect,
@@ -62,6 +64,8 @@ import { getCaptionStyle, isCaptionStyleId, translateLegacyCaptionPreset } from 
 import { usePlatform } from '../lib/platform'
 import { createPreset, getPreset, listPresets, type JobPreset, type PresetSettings } from '../lib/presets'
 import { getSavedMusic, type SavedMusicTrack } from '../lib/mediaLibrary'
+import { listTtsOptions, listVoices, type ClonedVoice, type TtsVoiceOption } from '../lib/voices'
+import { VoiceClonePicker, VoicePicker } from '../components/VoicePicker'
 import { useAuth } from '../state/auth'
 import {
   defaultClipSpec,
@@ -398,6 +402,61 @@ export function ClipperPage() {
   // Batch 19: prompt moment search dropdown (collapsed by default,
   // like manual windows + series).
   const [promptOpen, setPromptOpen] = useState(false)
+  // Batch 22 (2026-11-29): voice & background — wizard-local
+  // state, NOT on ClipSpec (the spec lives in state/projects,
+  // shared with presets, which have no voice fields; these ride
+  // only on the create call, like the picked music/B-roll picks
+  // above). All four features default OFF; music is untouched —
+  // only when the user adds it.
+  const [voiceOpen, setVoiceOpen] = useState(false)
+  const [voiceover, setVoiceover] = useState(false)
+  const [voiceoverText, setVoiceoverText] = useState('')
+  const [voiceoverVoice, setVoiceoverVoice] = useState('')
+  const [voiceCloneId, setVoiceCloneId] = useState('')
+  const [overdubText, setOverdubText] = useState('')
+  const [dubbing, setDubbing] = useState(false)
+  const [dubbingLanguage, setDubbingLanguage] = useState('')
+  const [backgroundRemoval, setBackgroundRemoval] = useState(false)
+  const [backgroundMode, setBackgroundMode] = useState<'blur' | 'solid'>('blur')
+  const [backgroundColor, setBackgroundColor] = useState('#000000')
+  // TTS voices (Gemini + cloned) + cloned voices, loaded lazily
+  // the first time the section opens — never on page load, so a
+  // user who never opens it pays no extra calls.
+  const [ttsVoices, setTtsVoices] = useState<TtsVoiceOption[]>([])
+  const [ttsLoaded, setTtsLoaded] = useState(false)
+  const [ttsLoading, setTtsLoading] = useState(false)
+  const [ttsError, setTtsError] = useState<string | null>(null)
+  const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([])
+  const [clonesLoading, setClonesLoading] = useState(false)
+  const [clonesError, setClonesError] = useState<string | null>(null)
+  const voicesLoadedRef = useRef(false)
+
+  // Batch 22: load the voice lists the first time the Voice &
+  // background section opens. A failed load shows an honest error
+  // inside the section — the toggles stay usable, and a job
+  // created without a picked voice sends nulls (the backend
+  // defaults apply: Gemini "Kore", no clone, no dubbing language).
+  useEffect(() => {
+    if (!voiceOpen || voicesLoadedRef.current) return
+    voicesLoadedRef.current = true
+    setTtsLoading(true)
+    setClonesLoading(true)
+    void listTtsOptions()
+      .then((rows) => setTtsVoices(rows))
+      .catch((e: unknown) =>
+        setTtsError(e instanceof Error ? e.message : 'Voice options could not be loaded.'),
+      )
+      .finally(() => {
+        setTtsLoading(false)
+        setTtsLoaded(true)
+      })
+    void listVoices()
+      .then((rows) => setClonedVoices(rows))
+      .catch((e: unknown) =>
+        setClonesError(e instanceof Error ? e.message : 'Cloned voices could not be loaded.'),
+      )
+      .finally(() => setClonesLoading(false))
+  }, [voiceOpen])
   const [windowTexts, setWindowTexts] = useState<{ start: string; end: string }[]>([])
   const [manualError, setManualError] = useState<string | null>(null)
   // The caption style lives on ClipSpec now (a REAL style id) — the
@@ -668,11 +727,32 @@ export function ClipperPage() {
     probe?.duration_seconds != null &&
     manualWindows.some((w) => w.end > (probe.duration_seconds as number))
   const seriesCountError = seriesParts != null && spec.clipCount !== seriesParts
+  // Batch 22: voiceover is unavailable when the voice list loaded
+  // but came back empty (the endpoint always returns the 8 static
+  // Gemini voices when it is up, so an empty list means the
+  // feature cannot run right now). A load error is NOT
+  // unavailability — it shows its own message in the section.
+  const voiceoverUnavailable = ttsLoaded && ttsError === null && ttsVoices.length === 0
+  // Batch 22: overdub text is required when a voice clone is
+  // picked (the server 422s without it — this blocks Continue
+  // first, like the campaign-requirements rule above).
+  const overdubError = voiceCloneId !== '' && overdubText.trim() === ''
+  // Batch 22: header summary for the collapsed section.
+  const voiceSummary =
+    [
+      voiceover ? 'voiceover' : null,
+      dubbing ? 'dubbing' : null,
+      voiceCloneId !== '' ? 'voice clone' : null,
+      backgroundRemoval ? 'background removal' : null,
+    ]
+      .filter((p): p is string => p !== null)
+      .join(' · ') || 'off'
   const specValid =
     clipCountError === null &&
     durationError === null &&
     durationRangeError === null &&
     manualError === null &&
+    !overdubError &&
     !manualCountError &&
     !manualDurationError &&
     !seriesCountError &&
@@ -840,6 +920,37 @@ export function ClipperPage() {
       patch.momentPrompt = s.moment_prompt.slice(0, 200)
     }
     if (typeof s.b_roll === 'boolean') patch.bRoll = s.b_roll
+    // Batch 22: voice features — only a CLONED job can carry them
+    // (a preset never stores them: PresetSettings has no voice
+    // fields, so a preset load skips this whole block). Values
+    // are validated the same way as the rest of this function —
+    // out-of-range values are skipped, not forced in.
+    const voice = s as JobSettings
+    if (typeof voice.voiceover === 'boolean') setVoiceover(voice.voiceover)
+    if (typeof voice.voiceover_text === 'string') {
+      setVoiceoverText(voice.voiceover_text.slice(0, 500))
+    }
+    if (typeof voice.voiceover_voice === 'string') setVoiceoverVoice(voice.voiceover_voice)
+    if (typeof voice.voice_clone_id === 'string') setVoiceCloneId(voice.voice_clone_id)
+    if (typeof voice.overdub_text === 'string') {
+      setOverdubText(voice.overdub_text.slice(0, 500))
+    }
+    if (typeof voice.dubbing === 'boolean') setDubbing(voice.dubbing)
+    if (typeof voice.dubbing_language === 'string' && isDubbingLanguage(voice.dubbing_language)) {
+      setDubbingLanguage(voice.dubbing_language)
+    }
+    if (typeof voice.background_removal === 'boolean') {
+      setBackgroundRemoval(voice.background_removal)
+    }
+    if (voice.background_mode === 'blur' || voice.background_mode === 'solid') {
+      setBackgroundMode(voice.background_mode)
+    }
+    if (
+      typeof voice.background_color === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(voice.background_color)
+    ) {
+      setBackgroundColor(voice.background_color)
+    }
     // Batch 18: manual windows + series — only a CLONED job can
     // carry them (a preset never stores them: they name moments
     // in one specific source). A valid set also sets the clip
@@ -1228,6 +1339,21 @@ export function ClipperPage() {
       // B-roll toggle (default OFF).
       momentPrompt: (spec.momentPrompt ?? '').trim(),
       bRoll: spec.bRoll ?? false,
+      // Batch 22: voice features — all default OFF (see the Step 2
+      // "Voice & background" section). Empty voiceover text =
+      // narrate the hook/title; an empty voice = Gemini default
+      // "Kore"; overdub text is required when a clone is picked
+      // (validated in specValid — the server 422s without it).
+      voiceover,
+      voiceoverText: voiceoverText.trim(),
+      voiceoverVoice: voiceoverVoice || null,
+      voiceCloneId: voiceCloneId || null,
+      overdubText: overdubText.trim(),
+      dubbing,
+      dubbingLanguage: dubbingLanguage || null,
+      backgroundRemoval,
+      backgroundMode,
+      backgroundColor,
       // Batch 21: a picked stock clip (Stock Library) as the
       // B-roll source + a saved library track as the music bed.
       // Both are opt-in per job, never auto-added; the backend
@@ -2945,7 +3071,7 @@ export function ClipperPage() {
                   {/* Batch 19: B-roll — free Pexels stock footage over
                       parts of the clip. Default OFF — only on when
                       the user turns it on for this video. Needs a
-                      free Pexels key in Settings → Stock footage;
+                      free Pexels key on the Stock Library page;
                       without one the job renders without B-roll and
                       the job note says so. */}
                   <div className="flex items-center gap-3">
@@ -2955,7 +3081,7 @@ export function ClipperPage() {
                       label="B-roll on or off"
                     />
                     <span className="text-sm text-[var(--color-text-muted)]">
-                      B-roll — free stock footage over parts of the clip (needs a free Pexels key in Settings → Stock footage)
+                      B-roll — free stock footage over parts of the clip (needs a free Pexels key — add one on the Stock Library page)
                     </span>
                   </div>
                   {/* Batch 21: Stock Library picks for this job —
@@ -3246,6 +3372,225 @@ export function ClipperPage() {
                       none did and auto-selection was used instead.
                     </p>
                   ) : null}
+                </PickerDropdown>
+              </div>
+
+              {/* Batch 22 (2026-11-29): Voice & background — a
+                  collapsible section (collapsed by default, like
+                  manual windows / series / find a moment). All four
+                  features default OFF. Music is untouched — only
+                  when the user adds it. */}
+              <div className="mt-3">
+                <PickerDropdown
+                  label={t('voiceBackground')}
+                  open={voiceOpen}
+                  onToggle={() => setVoiceOpen((o) => !o)}
+                  header={
+                    <span className="text-sm font-medium text-white">
+                      {t('voiceBackground')}
+                      <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                        {voiceSummary}
+                      </span>
+                    </span>
+                  }
+                >
+                  <div className="space-y-4">
+                    {/* Voiceover — AI narration over the clips. The
+                        voice list is the Gemini preset voices +
+                        cloned voices from /voices/tts-options. */}
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <Toggle
+                          checked={voiceover}
+                          onChange={(v) => {
+                            setVoiceover(v)
+                            if (v && voiceoverVoice === '' && ttsVoices.length > 0) {
+                              setVoiceoverVoice(ttsVoices[0].id)
+                            }
+                          }}
+                          label="Voiceover on or off"
+                          disabled={voiceoverUnavailable}
+                        />
+                        <span className="text-sm text-[var(--color-text-muted)]">
+                          Voiceover — AI narration over the clips
+                        </span>
+                      </div>
+                      {voiceoverUnavailable ? (
+                        <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          No voices available — voiceover unavailable right now. The voice list
+                          came back empty; try again later.
+                        </p>
+                      ) : null}
+                      {ttsError ? (
+                        <p role="alert" className="mt-2 text-xs text-red-400">
+                          {ttsError}
+                        </p>
+                      ) : null}
+                      {voiceover && !voiceoverUnavailable ? (
+                        <div className="mt-2 space-y-2">
+                          {ttsLoading ? (
+                            <p className="text-xs text-[var(--color-text-muted)]">
+                              Loading voices…
+                            </p>
+                          ) : ttsVoices.length > 0 ? (
+                            <VoicePicker
+                              value={voiceoverVoice}
+                              onChange={setVoiceoverVoice}
+                              voices={ttsVoices}
+                            />
+                          ) : (
+                            <p className="text-xs text-[var(--color-text-muted)]">
+                              No voices available — voiceover unavailable right now.
+                            </p>
+                          )}
+                          <textarea
+                            maxLength={500}
+                            rows={2}
+                            placeholder="Narration text (optional) — leave empty to narrate the hook / title"
+                            aria-label="Voiceover narration text (optional, max 500 characters)"
+                            value={voiceoverText}
+                            onChange={(e) => setVoiceoverText(e.target.value.slice(0, 500))}
+                            className="w-full rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                          />
+                          <p className="text-xs text-[var(--color-text-muted)]">
+                            {voiceoverText.length}/500
+                          </p>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Dubbing — the voice track in another language. */}
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <Toggle
+                          checked={dubbing}
+                          onChange={setDubbing}
+                          label="Dubbing on or off"
+                        />
+                        <span className="text-sm text-[var(--color-text-muted)]">
+                          Dubbing — the voice track in another language
+                        </span>
+                      </div>
+                      {dubbing ? (
+                        <Dropdown
+                          value={dubbingLanguage}
+                          ariaLabel="Dubbing language"
+                          options={[
+                            { value: '', label: 'Choose a language' },
+                            ...DUBBING_LANGUAGES.map((l) => ({
+                              value: l.id,
+                              label: l.label,
+                            })),
+                          ]}
+                          onChange={setDubbingLanguage}
+                        />
+                      ) : null}
+                    </div>
+
+                    {/* Voice clone (overdub) — fix a flubbed line by
+                        typing it, in a cloned voice. The overdub
+                        text is required when a clone is picked. */}
+                    <div>
+                      <span className="text-sm font-medium text-white">
+                        Voice clone (overdub)
+                      </span>
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        Fix a flubbed line by typing it, in a cloned voice. Pick a voice, then
+                        type the replacement line.
+                      </p>
+                      <div className="mt-2">
+                        <VoiceClonePicker
+                          value={voiceCloneId}
+                          onChange={setVoiceCloneId}
+                          voices={clonedVoices}
+                          loading={clonesLoading}
+                          error={clonesError}
+                        />
+                      </div>
+                      {voiceCloneId !== '' ? (
+                        <div className="mt-2">
+                          <textarea
+                            maxLength={500}
+                            rows={2}
+                            placeholder="Overdub text — the replacement line, in the cloned voice (required)"
+                            aria-label="Overdub text (required when a voice clone is picked, max 500 characters)"
+                            value={overdubText}
+                            onChange={(e) => setOverdubText(e.target.value.slice(0, 500))}
+                            className="w-full rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                          />
+                          <p className="text-xs text-[var(--color-text-muted)]">
+                            {overdubText.length}/500
+                          </p>
+                          {overdubError ? (
+                            <p role="alert" className="mt-1 text-xs text-red-400">
+                              Type the overdub text — a voice clone needs the replacement line.
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Background removal — no green screen needed.
+                        CPU work, so it is slow: the note says so. */}
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <Toggle
+                          checked={backgroundRemoval}
+                          onChange={setBackgroundRemoval}
+                          label="Background removal on or off"
+                        />
+                        <span className="text-sm text-[var(--color-text-muted)]">
+                          Background removal — no green screen needed
+                        </span>
+                      </div>
+                      {backgroundRemoval ? (
+                        <div className="mt-2 space-y-2">
+                          <div className="flex flex-wrap gap-2">
+                            <ChoiceButton
+                              selected={backgroundMode === 'blur'}
+                              onClick={() => setBackgroundMode('blur')}
+                            >
+                              Blur background
+                            </ChoiceButton>
+                            <ChoiceButton
+                              selected={backgroundMode === 'solid'}
+                              onClick={() => setBackgroundMode('solid')}
+                            >
+                              Solid colour
+                            </ChoiceButton>
+                          </div>
+                          {backgroundMode === 'solid' ? (
+                            <label className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                              Colour
+                              <input
+                                type="color"
+                                aria-label="Background colour"
+                                value={backgroundColor}
+                                onChange={(e) => setBackgroundColor(e.target.value)}
+                                className="h-8 w-12 cursor-pointer rounded-lg border border-ink-border bg-ink-panel"
+                              />
+                              <span className="font-mono text-white">{backgroundColor}</span>
+                            </label>
+                          ) : null}
+                          <p className="text-xs text-[var(--color-text-muted)]">
+                            CPU processing — adds several minutes per clip.
+                          </p>
+                        </div>
+                      ) : null}
+                    </div>
+
+                    {/* Batch 22: campaign-strict note — same honest
+                        style as the Batch 19 note above (controls
+                        stay visible; the behaviour is honest, not
+                        hidden). */}
+                    {spec.jobType === 'campaign' && spec.campaignRequirements.trim() !== '' ? (
+                      <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                        Campaign job — voiceover, dubbing, voice clone and background removal are
+                        skipped unless the brief asks for them. The controls stay here; the worker
+                        follows the brief.
+                      </p>
+                    ) : null}
+                  </div>
                 </PickerDropdown>
               </div>
 

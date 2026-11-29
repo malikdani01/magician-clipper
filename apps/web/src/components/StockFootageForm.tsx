@@ -1,5 +1,5 @@
 /**
- * Batch 19 (2026-11-29): Stock Footage settings form (Settings → Stock Footage).
+ * Batch 19 (2026-11-29): Stock Footage form (now on the Stock Library page).
  *
  * The user pastes their OWN free Pexels API key (pexels.com/api —
  * one free key per account). The key is stored ENCRYPTED on the
