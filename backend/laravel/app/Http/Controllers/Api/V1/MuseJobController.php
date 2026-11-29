@@ -14,6 +14,7 @@ use App\Models\UserSetting;
 use App\Support\CampaignChecklist;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
+use App\Support\WebhookDispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
@@ -563,6 +564,17 @@ class MuseJobController extends Controller
             );
         }
 
+        // Batch 20: fire the owner's webhooks on a real terminal
+        // transition (this code only runs on a real transition — the
+        // same-status early return above never reaches here). A
+        // webhook failure never breaks this response — the dispatcher
+        // catches everything and records the outcome.
+        if ($public === 'ready') {
+            WebhookDispatcher::dispatchJobEvent($job->fresh(), WebhookDispatcher::EVENT_JOB_READY);
+        } elseif ($public === 'failed') {
+            WebhookDispatcher::dispatchJobEvent($job->fresh(), WebhookDispatcher::EVENT_JOB_FAILED);
+        }
+
         // Keep the project in step with its job: the dashboard's Recent
         // projects list reads project.status, and it used to stay
         // "processing" forever — a finished job still showed as
@@ -964,6 +976,10 @@ class MuseJobController extends Controller
         // Batch 11: one rendered clip against the job owner's
         // active plan (no-op on Free / expired plans).
         PlanService::recordClipRendered($job);
+
+        // Batch 20: fire the owner's clip.ready webhooks. Never
+        // breaks this response — the dispatcher catches everything.
+        WebhookDispatcher::dispatchClipEvent($clip->fresh());
 
         return response()->json(['clip' => $clip->fresh()], 201);
     }

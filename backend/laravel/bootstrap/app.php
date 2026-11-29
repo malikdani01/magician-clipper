@@ -29,6 +29,8 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'admin' => \App\Http\Middleware\EnsureAdmin::class,
             'muse.api' => \App\Http\Middleware\EnsureMuseApiKey::class,
+            // Batch 20: the public API accepts scoped API keys only.
+            'public.api' => \App\Http\Middleware\EnsurePublicApiToken::class,
         ]);
         // FIX 1 (Phase 3): force Accept: application/json on every /api/*
         // request so unauthenticated calls without an Accept header return

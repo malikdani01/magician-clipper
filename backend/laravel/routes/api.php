@@ -1,10 +1,12 @@
 <?php
 
 use App\Http\Controllers\Api\V1\AdminController;
+use App\Http\Controllers\Api\V1\ApiKeyController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\BrandAssetController;
 use App\Http\Controllers\Api\V1\ClipController;
 use App\Http\Controllers\Api\V1\CloudStorageController;
+use App\Http\Controllers\Api\V1\EdlController;
 use App\Http\Controllers\Api\V1\ExportController;
 use App\Http\Controllers\Api\V1\GoogleAuthController;
 use App\Http\Controllers\Api\V1\InsightsController;
@@ -16,9 +18,11 @@ use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PlanController;
 use App\Http\Controllers\Api\V1\PlatformSettingsController;
 use App\Http\Controllers\Api\V1\ProjectController;
+use App\Http\Controllers\Api\V1\PublicApiController;
 use App\Http\Controllers\Api\V1\ScheduledPostController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\StockFootageController;
+use App\Http\Controllers\Api\V1\WebhookController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -185,6 +189,24 @@ Route::prefix('v1')->group(function () {
         Route::post('/stock-footage/test', [StockFootageController::class, 'test'])
             ->middleware('throttle:6,1');
 
+        // --- API keys (Batch 20: scoped Sanctum keys for the public
+        // API). The plaintext is returned exactly once, at creation.
+        Route::get('/api-keys', [ApiKeyController::class, 'index']);
+        Route::post('/api-keys', [ApiKeyController::class, 'store'])
+            ->middleware('throttle:10,1');
+        Route::delete('/api-keys/{id}', [ApiKeyController::class, 'destroy']);
+
+        // --- Webhooks (Batch 20: signed event deliveries + log) ---
+        Route::get('/webhooks', [WebhookController::class, 'index']);
+        Route::post('/webhooks', [WebhookController::class, 'store'])
+            ->middleware('throttle:10,1');
+        Route::patch('/webhooks/{id}', [WebhookController::class, 'update']);
+        Route::delete('/webhooks/{id}', [WebhookController::class, 'destroy']);
+        Route::get('/webhooks/{id}/deliveries', [WebhookController::class, 'deliveries']);
+
+        // --- EDL export (Batch 20: CMX 3600 / FCP XML timelines) ---
+        Route::get('/jobs/{job}/edl', [EdlController::class, 'export']);
+
         // --- Admin (role-gated) ---
         Route::prefix('admin')->middleware('admin')->group(function () {
             Route::get('/dashboard', [AdminController::class, 'dashboard']);
@@ -244,6 +266,28 @@ Route::prefix('v1')->group(function () {
             Route::get('/system/health', [AdminController::class, 'health']);
             Route::get('/system/logs', [AdminController::class, 'logs']);
         });
+    });
+
+    // --- Public API (Batch 20) ---
+    // Scoped API keys ONLY (public.api middleware): a session/login
+    // token gets 401 here. Same curated shapes as the user panel,
+    // scoped to the key's owner. Rate limit 60/min; job creation
+    // keeps the panel's 6/min (same validation + limits apply).
+    Route::prefix('public')->middleware('auth:sanctum')->group(function () {
+        Route::get('/projects', [PublicApiController::class, 'indexProjects'])
+            ->middleware(['public.api:projects:read', 'throttle:60,1']);
+        Route::get('/projects/{project}', [PublicApiController::class, 'showProject'])
+            ->middleware(['public.api:projects:read', 'throttle:60,1']);
+        Route::get('/jobs', [PublicApiController::class, 'indexJobs'])
+            ->middleware(['public.api:jobs:read', 'throttle:60,1']);
+        Route::get('/jobs/{job}', [PublicApiController::class, 'showJob'])
+            ->middleware(['public.api:jobs:read', 'throttle:60,1']);
+        Route::post('/jobs', [PublicApiController::class, 'storeJob'])
+            ->middleware(['public.api:jobs:create', 'throttle:6,1']);
+        Route::get('/jobs/{job}/edl', [EdlController::class, 'export'])
+            ->middleware(['public.api:jobs:read', 'throttle:60,1']);
+        Route::get('/clips/{clip}', [PublicApiController::class, 'showClip'])
+            ->middleware(['public.api:clips:read', 'throttle:60,1']);
     });
 
     // --- Muse-connected Job API (Phase 3) ---

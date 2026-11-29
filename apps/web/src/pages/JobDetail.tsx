@@ -35,6 +35,7 @@ import {
   type ScheduledPostPlatform,
 } from '../lib/schedule'
 import { VIRAL_TONE_CLASS, viralScore } from '../lib/viralScore'
+import { downloadJobEdl } from '../lib/exports'
 import {
   cancelJob,
   CAPTION_POSITION_LABELS,
@@ -1874,6 +1875,9 @@ export function JobDetailPage() {
   const [acting, setActing] = useState<'cancel' | 'retry' | null>(null)
   const [downloadingId, setDownloadingId] = useState<number | null>(null)
   const [downloadError, setDownloadError] = useState<string | null>(null)
+  // Batch 20: EDL / FCP XML timeline download (Premiere / DaVinci).
+  const [edlDownloading, setEdlDownloading] = useState<'edl' | 'fcpxml' | null>(null)
+  const [edlError, setEdlError] = useState<string | null>(null)
   const [audioDownloadingId, setAudioDownloadingId] = useState<number | null>(null)
   const [audioError, setAudioError] = useState<string | null>(null)
   const [previewingClip, setPreviewingClip] = useState<JobClip | null>(null)
@@ -1991,6 +1995,18 @@ export function JobDetailPage() {
       return
     }
     setJob(result.job)
+  }
+
+  // Batch 20: download the job's clips as an edit timeline for
+  // Premiere / DaVinci / Final Cut — CMX 3600 EDL or FCP XML, built
+  // from the clips' real source windows.
+  const downloadTimeline = async (format: 'edl' | 'fcpxml') => {
+    if (!job) return
+    setEdlDownloading(format)
+    setEdlError(null)
+    const result = await downloadJobEdl(job.id, format)
+    setEdlDownloading(null)
+    if (!result.ok) setEdlError(result.error)
   }
 
   const doDownload = async (clip: JobClip) => {
@@ -2184,8 +2200,45 @@ export function JobDetailPage() {
                   <Copy className="h-4 w-4" />
                   Clone job
                 </Link>
+                {job.status === 'ready' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void downloadTimeline('edl')}
+                      disabled={edlDownloading !== null}
+                      title="Download a CMX 3600 timeline of this job's clips for Premiere / DaVinci — built from the clips' real source windows."
+                      className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {edlDownloading === 'edl' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                      EDL (.edl)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void downloadTimeline('fcpxml')}
+                      disabled={edlDownloading !== null}
+                      title="Download a Final Cut Pro XML timeline of this job's clips — built from the clips' real source windows."
+                      className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {edlDownloading === 'fcpxml' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Download className="h-4 w-4" />
+                      )}
+                      FCP XML (.fcpxml)
+                    </button>
+                  </>
+                ) : null}
               </div>
             </div>
+            {edlError ? (
+              <p role="alert" className="mt-3 text-sm text-red-300">
+                Timeline download failed: {edlError}
+              </p>
+            ) : null}
 
             {job.stage ? (
               <p className="mt-4 text-sm text-white">

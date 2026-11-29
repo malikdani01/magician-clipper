@@ -133,6 +133,8 @@ export type TranslationKey =
   | 'tabBilling'
   | 'tabCloudStorage'
   | 'tabStockFootage'
+  | 'tabApiKeys'
+  | 'tabWebhooks'
   | 'appearance'
   | 'themeLabel'
   | 'languageLabel'
@@ -284,6 +286,8 @@ const EN: Record<TranslationKey, string> = {
   tabBilling: 'Billing',
   tabCloudStorage: 'Cloud Storage',
   tabStockFootage: 'Stock Footage',
+  tabApiKeys: 'API Keys',
+  tabWebhooks: 'Webhooks',
   appearance: 'Appearance',
   themeLabel: 'Theme',
   languageLabel: 'Language',
@@ -438,6 +442,8 @@ const UR: Partial<Record<TranslationKey, string>> = {
   tabBilling: 'Billing',
   tabCloudStorage: 'Cloud Storage',
   tabStockFootage: 'Stock Footage',
+  tabApiKeys: 'API Keys',
+  tabWebhooks: 'Webhooks',
   appearance: 'Shakal',
   themeLabel: 'Theme',
   languageLabel: 'Zubaan',

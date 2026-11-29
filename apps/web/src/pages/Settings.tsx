@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Bell, Cloud, CreditCard, Film, HardDrive, LogOut, ShieldCheck, SlidersHorizontal, User } from 'lucide-react'
+import { Bell, Cloud, CreditCard, Film, HardDrive, KeyRound, LogOut, ShieldCheck, SlidersHorizontal, User, Webhook } from 'lucide-react'
 import { API_URL } from '../lib/api'
 import { CAPTION_STYLES, getCaptionStyle, isCaptionStyleId } from '../lib/captionStyles'
 import { formatBytes } from '../lib/format'
@@ -9,12 +9,14 @@ import { useProjects } from '../state/projects'
 import { NotImplemented } from '../components/NotImplemented'
 import { CloudStorageForm } from '../components/CloudStorageForm'
 import { StockFootageForm } from '../components/StockFootageForm'
+import { ApiKeysForm } from '../components/ApiKeysForm'
+import { WebhooksForm } from '../components/WebhooksForm'
 import { usePlatform } from '../lib/platform'
 import { LANGUAGES, THEMES, type TranslationKey } from '../lib/i18n'
 import { usePreferences } from '../state/preferences'
 import { PageHeader } from '../components/PageHeader'
 
-type SettingsTab = 'profile' | 'security' | 'notifications' | 'preferences' | 'storage' | 'cloud' | 'stock' | 'billing'
+type SettingsTab = 'profile' | 'security' | 'notifications' | 'preferences' | 'storage' | 'cloud' | 'stock' | 'api' | 'webhooks' | 'billing'
 
 const TABS: { id: SettingsTab; labelKey: TranslationKey; icon: typeof User }[] = [
   { id: 'profile', labelKey: 'tabProfile', icon: User },
@@ -25,6 +27,9 @@ const TABS: { id: SettingsTab; labelKey: TranslationKey; icon: typeof User }[] =
   { id: 'cloud', labelKey: 'tabCloudStorage', icon: Cloud },
   // Batch 19: Pexels key for B-roll stock footage.
   { id: 'stock', labelKey: 'tabStockFootage', icon: Film },
+  // Batch 20: public API keys + webhooks.
+  { id: 'api', labelKey: 'tabApiKeys', icon: KeyRound },
+  { id: 'webhooks', labelKey: 'tabWebhooks', icon: Webhook },
   { id: 'billing', labelKey: 'tabBilling', icon: CreditCard },
 ]
 
@@ -561,6 +566,10 @@ export function SettingsPage() {
 
         {/* Batch 19: free Pexels key for B-roll stock footage. */}
         {tab === 'stock' ? <StockFootageForm /> : null}
+
+        {/* Batch 20: public API keys + webhooks. */}
+        {tab === 'api' ? <ApiKeysForm /> : null}
+        {tab === 'webhooks' ? <WebhooksForm /> : null}
 
         {tab === 'billing' ? (
           <div className="max-w-lg">

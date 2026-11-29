@@ -171,3 +171,60 @@ export async function downloadExport(
     cancel()
   }
 }
+
+/**
+ * Batch 20 (2026-11-29): download a job's edit timeline for
+ * Premiere / DaVinci / Final Cut — CMX 3600 EDL (.edl) or Final
+ * Cut Pro XML (.fcpxml). The file is built from the clips' REAL
+ * source windows; a job with no ready clips yet is a 422 with an
+ * honest message, never an empty file. Same authenticated blob
+ * download as downloadExport (a plain link would send no
+ * Authorization header and 401).
+ */
+export async function downloadJobEdl(
+  jobId: number,
+  format: 'edl' | 'fcpxml',
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!getToken()) {
+    return { ok: false, error: 'Sign in to download the timeline.' }
+  }
+  const { signal, cancel } = timeoutSignal(60000)
+  try {
+    const res = await fetch(`${API_URL}/jobs/${jobId}/edl?format=${format}`, {
+      headers: authHeaders(),
+      signal,
+    })
+    if (!res.ok) {
+      let detail = `Timeline download failed (HTTP ${res.status})`
+      try {
+        const body: unknown = await res.json()
+        detail = serverMessage(body, detail)
+      } catch {
+        // Non-JSON error body — keep the HTTP status message.
+      }
+      return { ok: false, error: detail }
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `job-${jobId}-timeline.${format}`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    return { ok: true }
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Download timed out — try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Download failed.',
+    }
+  } finally {
+    cancel()
+  }
+}
