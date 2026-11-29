@@ -60,7 +60,8 @@ import {
 } from '../lib/jobs'
 import { getCaptionStyle, isCaptionStyleId, translateLegacyCaptionPreset } from '../lib/captionStyles'
 import { usePlatform } from '../lib/platform'
-import { createPreset, listPresets, type JobPreset, type PresetSettings } from '../lib/presets'
+import { createPreset, getPreset, listPresets, type JobPreset, type PresetSettings } from '../lib/presets'
+import { getSavedMusic, type SavedMusicTrack } from '../lib/mediaLibrary'
 import { useAuth } from '../state/auth'
 import {
   defaultClipSpec,
@@ -443,6 +444,15 @@ export function ClipperPage() {
   // job; the source is never reused (same banner as New Job had).
   const [clonedFrom, setClonedFrom] = useState<number | null>(null)
   const [cloneError, setCloneError] = useState<string | null>(null)
+  // Batch 21: Stock Library picks arriving over the URL —
+  // ?preset=<id> loads a template's settings, ?music=<id> picks a
+  // saved library track as the music bed, ?broll=<url>&broll_title=
+  // picks one stock clip as the B-roll source. All three are opt-in
+  // per job, never auto-added; the chips below show them with a
+  // Remove button, and submit sends them only while picked.
+  const [pickedMusic, setPickedMusic] = useState<SavedMusicTrack | null>(null)
+  const [pickedBRoll, setPickedBRoll] = useState<{ url: string; title: string } | null>(null)
+  const [pickError, setPickError] = useState<string | null>(null)
   // Set once a preset/clone has applied settings, so the saved-default
   // caption style effect below does not clobber them afterwards.
   const settingsAppliedRef = useRef(false)
@@ -506,6 +516,104 @@ export function ClipperPage() {
     return () => {
       cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Batch 21: template (?preset=<id>) — load one of my templates
+  // and apply its settings exactly (same applySettings the preset
+  // dropdown uses; out-of-range values are skipped and named).
+  useEffect(() => {
+    const presetId = searchParams.get('preset')
+    if (!presetId) return
+    const id = Number(presetId)
+    if (!Number.isFinite(id) || id <= 0) {
+      setPickError(`Could not load template "${presetId}" — that is not a valid template id.`)
+      return
+    }
+    let cancelled = false
+    getPreset(id)
+      .then((result) => {
+        if (cancelled) return
+        if (!result.ok) {
+          setPickError(`Could not load template #${id} — ${result.error}`)
+          return
+        }
+        const skipped = applySettings(result.preset.settings)
+        settingsAppliedRef.current = true
+        setPresetMessage(
+          `Template “${result.preset.name}” loaded.` +
+            (skipped.length > 0 ? ` Not applied: ${skipped.join('; ')}.` : ''),
+        )
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPickError(`Could not load template #${id} — the template could not be loaded.`)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Batch 21: saved music (?music=<id>) — pick one of my saved
+  // library tracks as this job's music bed (shown in the chip
+  // below; Remove clears it and the job gets no bed).
+  useEffect(() => {
+    const musicId = searchParams.get('music')
+    if (!musicId) return
+    const id = Number(musicId)
+    if (!Number.isFinite(id) || id <= 0) {
+      setPickError(`Could not pick music "${musicId}" — that is not a valid track id.`)
+      return
+    }
+    let cancelled = false
+    getSavedMusic(id)
+      .then((result) => {
+        if (cancelled) return
+        if (!result.ok) {
+          setPickError(`Could not pick music #${id} — ${result.error}`)
+          return
+        }
+        setPickedMusic(result.track)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPickError(`Could not pick music #${id} — the track could not be loaded.`)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Batch 21: picked stock clip (?broll=<url>&broll_title=<title>)
+  // — one clip from the Stock Library as this job's B-roll source.
+  // Only a Pexels video file is accepted (the worker's allowlist
+  // is the same): anything else is refused here with the reason,
+  // never sent to the job where it would silently drop out.
+  useEffect(() => {
+    const url = searchParams.get('broll')
+    if (!url) return
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      setPickError(`Could not pick that stock clip — "${url}" is not a valid URL.`)
+      return
+    }
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'videos.pexels.com') {
+      setPickError(
+        'Could not pick that stock clip — only a Pexels video file (videos.pexels.com) can be used as a picked B-roll clip.',
+      )
+      return
+    }
+    setPickedBRoll({ url, title: searchParams.get('broll_title') ?? 'Stock clip' })
+    // A picked clip means B-roll is on for this job (the toggle
+    // shows it); the campaign guard still strips it for campaign
+    // jobs whose brief does not ask for B-roll.
+    updateSpec({ bRoll: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -896,13 +1004,18 @@ export function ClipperPage() {
       patch.exportQuality = s.export_quality
     }
     // Batch 9: captions language (which language the speech is in).
+    // Batch 21: the full Whisper set — any id in the shared list
+    // validates (legacy words + ISO codes); anything else keeps
+    // the wizard's current language and says so.
     if (
-      s.captions_language === 'english' ||
-      s.captions_language === 'roman_urdu' ||
-      s.captions_language === 'hindi' ||
-      s.captions_language === 'auto'
+      typeof s.captions_language === 'string' &&
+      CAPTION_LANGUAGES.some((l) => l.id === s.captions_language)
     ) {
-      patch.captionsLanguage = s.captions_language
+      patch.captionsLanguage = s.captions_language as ClipSpec['captionsLanguage']
+    } else if (typeof s.captions_language === 'string') {
+      skipped.push(
+        `caption language (“${s.captions_language}” is not a language this wizard knows — kept the current language)`,
+      )
     }
     // Batch 9: caption style — a REAL style id now. An old preset
     // that stored a legacy id maps through the back-compat table;
@@ -1115,6 +1228,15 @@ export function ClipperPage() {
       // B-roll toggle (default OFF).
       momentPrompt: (spec.momentPrompt ?? '').trim(),
       bRoll: spec.bRoll ?? false,
+      // Batch 21: a picked stock clip (Stock Library) as the
+      // B-roll source + a saved library track as the music bed.
+      // Both are opt-in per job, never auto-added; the backend
+      // checks the track belongs to the user, and the worker
+      // only uses the clip when B-roll is on (the campaign
+      // guard still strips both for campaign jobs whose brief
+      // does not ask for them).
+      bRollVideoUrl: pickedBRoll?.url ?? null,
+      libraryMusicId: pickedMusic?.id ?? null,
       // Batch 18: manual windows (one clip per picked window, in
       // the order given) or a series (one clip per part). Empty /
       // null = auto-select, unchanged behaviour.
@@ -2836,6 +2958,61 @@ export function ClipperPage() {
                       B-roll — free stock footage over parts of the clip (needs a free Pexels key in Settings → Stock footage)
                     </span>
                   </div>
+                  {/* Batch 21: Stock Library picks for this job —
+                      a saved music track and/or one picked stock
+                      clip (arrive over ?music= / ?broll= from the
+                      Stock Library). Opt-in per job, never auto-
+                      added; Remove clears the pick and the job
+                      gets no bed / no picked clip. */}
+                  {pickedMusic || pickedBRoll ? (
+                    <div className="space-y-2">
+                      {pickedMusic ? (
+                        <div className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel px-3 py-2">
+                          <AudioLines className="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" aria-hidden />
+                          <span className="min-w-0 flex-1 truncate text-sm text-white">
+                            Music bed: {pickedMusic.title}
+                            {pickedMusic.creator ? ` — ${pickedMusic.creator}` : ''}
+                            <span className="ml-2 text-xs text-[var(--color-text-muted)]">
+                              {pickedMusic.license_name}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPickedMusic(null)}
+                            className="shrink-0 rounded-lg border border-ink-border px-2 py-1 text-xs text-[var(--color-text-muted)] hover:text-white"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ) : null}
+                      {pickedBRoll ? (
+                        <div className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel px-3 py-2">
+                          <FileVideo className="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" aria-hidden />
+                          <span className="min-w-0 flex-1 truncate text-sm text-white">
+                            B-roll clip: {pickedBRoll.title}
+                            <span className="ml-2 text-xs text-[var(--color-text-muted)]">
+                              Pexels
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPickedBRoll(null)
+                              updateSpec({ bRoll: false })
+                            }}
+                            className="shrink-0 rounded-lg border border-ink-border px-2 py-1 text-xs text-[var(--color-text-muted)] hover:text-white"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {pickError ? (
+                    <p className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                      {pickError}
+                    </p>
+                  ) : null}
                   {/* Batch 19: campaign-strict note — shown when a
                       campaign brief is pasted, next to the
                       enhancement controls (the controls stay visible;

@@ -281,13 +281,42 @@ export const OST_LANGUAGE_LABELS: Record<OstLanguage, string> = {
 
 /** Transcription/source language for captions (Batch 3) — which
  * language the speech is in. This is NOT the output language: the
- * output language is caption_translation / ost_language. */
+ * output language is caption_translation / ost_language.
+ * Batch 21 (2026-11-29): the full Whisper language set the worker
+ * accepts — legacy words for the first four, ISO codes after that.
+ * 'auto' lets Whisper detect it; an unknown code is refused by the
+ * API, never captioned in the wrong language. */
 export const CAPTION_LANGUAGES = [
   { id: 'auto', label: 'Auto-detect' },
   { id: 'english', label: 'English' },
   { id: 'roman_urdu', label: 'Roman Urdu' },
   { id: 'hindi', label: 'Hindi' },
+  { id: 'es', label: 'Spanish' },
+  { id: 'fr', label: 'French' },
+  { id: 'de', label: 'German' },
+  { id: 'pt', label: 'Portuguese' },
+  { id: 'ar', label: 'Arabic' },
+  { id: 'tr', label: 'Turkish' },
+  { id: 'id', label: 'Indonesian' },
+  { id: 'bn', label: 'Bengali' },
+  { id: 'pa', label: 'Punjabi' },
+  { id: 'ta', label: 'Tamil' },
+  { id: 'te', label: 'Telugu' },
+  { id: 'ru', label: 'Russian' },
+  { id: 'ja', label: 'Japanese' },
+  { id: 'ko', label: 'Korean' },
+  { id: 'zh', label: 'Chinese' },
+  { id: 'it', label: 'Italian' },
+  { id: 'nl', label: 'Dutch' },
+  { id: 'pl', label: 'Polish' },
+  { id: 'uk', label: 'Ukrainian' },
+  { id: 'vi', label: 'Vietnamese' },
+  { id: 'th', label: 'Thai' },
+  { id: 'fa', label: 'Persian' },
+  { id: 'ps', label: 'Pashto' },
 ] as const
+
+export type CaptionLanguage = (typeof CAPTION_LANGUAGES)[number]['id']
 
 /** Ratios a job renders in (Batch 3, 2026-11-25). 9:16 is always on;
  * 1:1 and 16:9 are optional extras — the same clips in each ratio. */
@@ -302,7 +331,7 @@ export interface JobSettings {
   duration_min_seconds: number | null
   duration_max_seconds: number | null
   captions_enabled: boolean
-  captions_language: 'english' | 'roman_urdu' | 'hindi' | 'auto'
+  captions_language: CaptionLanguage
   /** Burn-in caption style; absent on jobs created before styles existed. */
   caption_style?: string
   /** Clip selection mode; absent on jobs created before the mode existed. */
@@ -595,6 +624,11 @@ export interface Job {
    * on jobs rendered before suggestions existed. */
   title_suggestion?: string | null
   hashtags?: string[] | null
+  /** Batch 21: auto chapters derived from the transcript — each is
+   * {start, end, title} in source seconds, the title from the
+   * speaker's own words. Null on jobs rendered before chapters
+   * existed, [] on silent jobs. */
+  chapters?: { start: number; end: number; title: string }[] | null
   /** Batch 9: the music bed's original file name (null = no bed). */
   music_bed_name?: string | null
   /** Batch 12: campaign compliance checklist (null when the job has
@@ -634,7 +668,7 @@ export interface CreateJobInput {
   durationMinSeconds?: number | null
   durationMaxSeconds?: number | null
   captionsEnabled: boolean
-  captionsLanguage: 'english' | 'roman_urdu' | 'hindi' | 'auto'
+  captionsLanguage: CaptionLanguage
   /** Burn-in caption style id (see lib/captionStyles); defaults to 'punchy'. */
   captionStyle: string
   /** Clip selection mode (see SELECTION_MODE_LABELS); defaults to 'interesting_only'. */
@@ -660,6 +694,12 @@ export interface CreateJobInput {
    * stock-footage toggle, default OFF. */
   momentPrompt?: string
   bRoll?: boolean
+  /** Batch 21: a stock clip picked from the Stock Library — its
+   * file URL, used as the B-roll source instead of a Pexels
+   * search (still per-job opt-in, never auto-added). A saved
+   * library track to mix as the job's music bed (opt-in only). */
+  bRollVideoUrl?: string | null
+  libraryMusicId?: number | null
   /** Batch 18 (2026-11-28): manual windows — the exact moments to
    * clip, in the order given (start/end in seconds). Empty =
    * auto-select. Series — split the source into N sequential
@@ -860,6 +900,16 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
     form.append('moment_prompt', input.momentPrompt.trim().slice(0, 200))
   }
   form.append('b_roll', String(input.bRoll ?? false))
+  // Batch 21: a picked stock clip (Stock Library) rides as the
+  // B-roll source URL; a picked library track rides as its id.
+  // Both are opt-in per job, never auto-added; the backend checks
+  // the track belongs to the user before it becomes the bed.
+  if (input.bRollVideoUrl) {
+    form.append('b_roll_video_url', input.bRollVideoUrl)
+  }
+  if (input.libraryMusicId != null) {
+    form.append('library_music_id', String(input.libraryMusicId))
+  }
   // Batch 18: manual windows ride as nested form fields
   // (manual_windows[0][start]=…) so Laravel reads them as the
   // same array the JSON path sends; a series rides as two fields.
@@ -1008,6 +1058,27 @@ export async function createJob(
             input.seriesTitle && input.seriesTitle.trim()
               ? input.seriesTitle.trim().slice(0, 100)
               : null,
+          // Batch 21: the link (JSON) path must carry the picked
+          // stock clip + library track too, or a link job would
+          // silently drop them (the file path sends them as form
+          // fields). Both are opt-in per job, never auto-added.
+          b_roll_video_url: input.bRollVideoUrl ?? null,
+          library_music_id: input.libraryMusicId ?? null,
+          // Parent fix (Batch 21 verify): the link (JSON) path
+          // dropped five Batch 15/19 settings the file path sends
+          // as form fields — a link job silently lost the prompt,
+          // the B-roll toggle, the AI-hook toggle, pattern
+          // interrupts and loop-perfect (backend defaults applied
+          // instead). Carry them with the same semantics as
+          // appendSettingsForm above.
+          pattern_interrupts: input.patternInterrupts ?? true,
+          loop_perfect: input.loopPerfect ?? false,
+          ai_hook_rewrite: input.aiHookRewrite ?? true,
+          moment_prompt:
+            input.momentPrompt && input.momentPrompt.trim()
+              ? input.momentPrompt.trim().slice(0, 200)
+              : null,
+          b_roll: input.bRoll ?? false,
         }),
         signal,
       })

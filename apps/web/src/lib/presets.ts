@@ -7,7 +7,7 @@
  */
 
 import { API_URL, getToken } from './api'
-import type { CaptionPosition, ClipLayout, ColourGrade, HeadlineStyle, OstLanguage, OstPosition, SelectionMode, Sfx, TranslationLanguageCode } from './jobs'
+import type { CaptionLanguage, CaptionPosition, ClipLayout, ColourGrade, HeadlineStyle, OstLanguage, OstPosition, SelectionMode, Sfx, TranslationLanguageCode } from './jobs'
 
 export interface PresetSettings {
   platform: 'tiktok' | 'instagram'
@@ -18,7 +18,7 @@ export interface PresetSettings {
   duration_min_seconds: number | null
   duration_max_seconds: number | null
   captions_enabled: boolean
-  captions_language: 'english' | 'roman_urdu' | 'hindi' | 'auto'
+  captions_language: CaptionLanguage
   caption_style: string
   selection_mode: SelectionMode
   on_screen_text: boolean
@@ -187,6 +187,63 @@ export async function createPreset(
     const preset = (body as { preset?: JobPreset }).preset
     if (!preset || typeof preset.id !== 'number') {
       return { ok: false, error: 'The server did not return the saved preset.' }
+    }
+    return { ok: true, preset }
+  } catch {
+    return { ok: false, error: 'Backend is not reachable.' }
+  }
+}
+
+/** GET /api/v1/presets/{id} — one of my presets (Batch 21). */
+export async function getPreset(
+  id: number,
+): Promise<{ ok: true; preset: JobPreset } | { ok: false; error: string; status?: number }> {
+  if (!getToken()) return { ok: false, error: 'Sign in to open a template.' }
+  try {
+    const res = await fetch(`${API_URL}/presets/${id}`, { headers: authHeaders() })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: serverMessage(body, `Could not open the template (HTTP ${res.status})`),
+        status: res.status,
+      }
+    }
+    const preset = (body as { preset?: JobPreset }).preset
+    if (!preset || typeof preset.id !== 'number') {
+      return { ok: false, error: 'The server did not return the template.' }
+    }
+    return { ok: true, preset }
+  } catch {
+    return { ok: false, error: 'Backend is not reachable.' }
+  }
+}
+
+/** PATCH /api/v1/presets/{id} — rename and/or replace the settings
+ * of one of my presets (Batch 21). Either field may be sent alone;
+ * settings are validated exactly like on create. */
+export async function updatePreset(
+  id: number,
+  patch: { name?: string; settings?: PresetSettings },
+): Promise<PresetResult> {
+  if (!getToken()) return { ok: false, error: 'Sign in to edit a template.' }
+  try {
+    const res = await fetch(`${API_URL}/presets/${id}`, {
+      method: 'PATCH',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: serverMessage(body, `Could not save the template (HTTP ${res.status})`),
+        status: res.status,
+      }
+    }
+    const preset = (body as { preset?: JobPreset }).preset
+    if (!preset || typeof preset.id !== 'number') {
+      return { ok: false, error: 'The server did not return the saved template.' }
     }
     return { ok: true, preset }
   } catch {

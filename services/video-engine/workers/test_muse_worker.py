@@ -330,6 +330,10 @@ class FakeApi:
         Path(dest).write_bytes(Path(self.brand_files[url]).read_bytes())
         return dest
 
+    def get_stock_key(self, job_id):
+        # No Pexels key configured in the fake — the honest default.
+        return False, None
+
     def upload_clip(self, job_id, clip_path, fields, thumbnail=None,
                     candidates=None):
         self.uploads.append(fields)
@@ -7115,6 +7119,343 @@ class Batch19Tests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class Batch21Tests(unittest.TestCase):
+    """Batch 21 (2026-11-29): auto chapters, wider transcription
+    languages, and the user-picked B-roll clip (Stock Library).
+    Chapters are derived from the job's own words; the language map
+    is pinned so the wizard list and the worker cannot drift apart;
+    a picked B-roll URL is only ever a Pexels file (or the local
+    mock base when PEXELS_API_URL is set)."""
+
+    def _segments(self, duration, step=10.0):
+        """Even transcript segments across ``duration`` seconds."""
+        out = []
+        t = 0.0
+        i = 0
+        while t < duration:
+            end = min(duration, t + step)
+            out.append({
+                "start": round(t, 2), "end": round(end, 2),
+                "text": f"Chapter number {i} talking about the plan "
+                        f"for the next part of the video here",
+            })
+            t = end
+            i += 1
+        return out
+
+    def test_derive_chapters_short_source_one_chapter(self):
+        chapters = muse_worker.derive_chapters(self._segments(52), 52)
+        self.assertEqual(len(chapters), 1)
+        self.assertEqual(chapters[0]["start"], 0.0)
+        self.assertAlmostEqual(chapters[0]["end"], 52.0)
+        # Title is the speaker's own first words, title-cased.
+        self.assertEqual(chapters[0]["title"], "Chapter Number 0 Talking About")
+
+    def test_derive_chapters_long_source_splits(self):
+        chapters = muse_worker.derive_chapters(self._segments(240), 240)
+        self.assertGreaterEqual(len(chapters), 3)
+        self.assertLessEqual(len(chapters), 5)
+        for ch in chapters:
+            self.assertLessEqual(ch["end"] - ch["start"], 150.0)
+            self.assertTrue(ch["title"])
+        # Monotonic, gapless coverage of the source.
+        self.assertEqual(chapters[0]["start"], 0.0)
+        for prev, nxt in zip(chapters, chapters[1:]):
+            self.assertEqual(nxt["start"], prev["end"])
+        self.assertAlmostEqual(chapters[-1]["end"], 240.0)
+
+    def test_derive_chapters_silent_source_empty(self):
+        self.assertEqual(muse_worker.derive_chapters([], 120), [])
+        self.assertEqual(muse_worker.derive_chapters(
+            [{"start": 0.0, "end": 5.0, "text": "   "}], 120), [])
+        self.assertEqual(muse_worker.derive_chapters(
+            self._segments(30), 0), [])
+
+    def test_language_map_covers_new_languages(self):
+        expected = {
+            "es": "es", "fr": "fr", "de": "de", "pt": "pt", "ar": "ar",
+            "tr": "tr", "id": "id", "bn": "bn", "pa": "pa", "ta": "ta",
+            "te": "te", "ru": "ru", "ja": "ja", "ko": "ko", "zh": "zh",
+            "it": "it", "nl": "nl", "pl": "pl", "uk": "uk", "vi": "vi",
+            "th": "th", "fa": "fa", "ps": "ps",
+        }
+        for value, code in expected.items():
+            self.assertEqual(muse_worker.LANGUAGE_MAP.get(value), code)
+            self.assertEqual(
+                muse_worker.TRANSLATION_SOURCES.get(value), code)
+        # Legacy values unchanged; unknown values fall back to auto.
+        self.assertEqual(muse_worker.LANGUAGE_MAP["english"], "en")
+        self.assertEqual(muse_worker.LANGUAGE_MAP["roman_urdu"], "ur")
+        self.assertEqual(muse_worker.LANGUAGE_MAP["hindi"], "hi")
+        self.assertIsNone(muse_worker.LANGUAGE_MAP["auto"])
+        self.assertIsNone(muse_worker.LANGUAGE_MAP.get("xx"))
+        self.assertEqual(len(muse_worker.LANGUAGE_MAP), 27)
+
+    def test_broll_picked_url_allowlist(self):
+        self.assertTrue(muse_worker._broll_picked_url_ok(
+            "https://videos.pexels.com/video-files/123/123-uhd.mp4"))
+        self.assertFalse(muse_worker._broll_picked_url_ok(
+            "https://evil.example.com/clip.mp4"))
+        self.assertFalse(muse_worker._broll_picked_url_ok(
+            "https://videos.pexels.com.evil.example.com/clip.mp4"))
+        self.assertFalse(muse_worker._broll_picked_url_ok("not a url"))
+        # The real host is https-only.
+        self.assertFalse(muse_worker._broll_picked_url_ok(
+            "http://videos.pexels.com/video-files/1/1.mp4"))
+        # The mock base is accepted only while PEXELS_API_URL is set.
+        with mock.patch.dict(os.environ, {},
+                             clear=False):
+            os.environ.pop("PEXELS_API_URL", None)
+            self.assertFalse(muse_worker._broll_picked_url_ok(
+                "http://127.0.0.1:9/stock.mp4"))
+        with mock.patch.dict(os.environ,
+                             {"PEXELS_API_URL": "http://127.0.0.1:9"}):
+            self.assertTrue(muse_worker._broll_picked_url_ok(
+                "http://127.0.0.1:9/stock.mp4"))
+            self.assertFalse(muse_worker._broll_picked_url_ok(
+                "http://127.0.0.1:10/stock.mp4"))
+
+    def _make_video(self, path, duration=12, colour="green", freq=440):
+        """A tiny synthetic clip (same helper shape as Batch19's)."""
+        colour_map = {"green": "0x00ff00", "red": "0xff0000"}
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c={colour_map[colour]}:s=320x240:d={duration}",
+               "-f", "lavfi", "-i",
+               f"sine=frequency={freq}:duration={duration}",
+               "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def _start_mock_stock(self, stock_bytes):
+        """A local server that answers one stock file at /stock.mp4."""
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                if self.path == "/stock.mp4":
+                    body = self.server.stock_bytes
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *args):  # noqa: D102 - silence
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.stock_bytes = stock_bytes
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def test_fetch_picked_stock_via_mock(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            stock_path = tmp / "stock.mp4"
+            self._make_video(stock_path, duration=5, colour="red")
+            server = self._start_mock_stock(stock_path.read_bytes())
+            try:
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                with mock.patch.dict(os.environ, {"PEXELS_API_URL": base}):
+                    ctx = {"key": None, "reason": None, "cache": {},
+                           "picked_url": f"{base}/stock.mp4", "picked": None}
+                    stock, reason = muse_worker._fetch_picked_stock(
+                        ctx, tmp, 1080)
+                self.assertIsNone(reason)
+                self.assertIsNotNone(stock)
+                assert stock is not None
+                self.assertTrue(stock["path"].exists())
+                info = muse_worker._probe_video_info(stock["path"])
+                self.assertIsNotNone(info)
+                assert info is not None
+                self.assertGreater(info["duration"], 2.0)
+                # Second call reuses the download.
+                with mock.patch.dict(os.environ, {"PEXELS_API_URL": base}):
+                    stock2, _ = muse_worker._fetch_picked_stock(ctx, tmp, 1080)
+                self.assertEqual(stock2["path"], stock["path"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_fetch_picked_stock_rejects_foreign_host(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx = {"key": None, "reason": None, "cache": {},
+                   "picked_url": "https://evil.example.com/clip.mp4",
+                   "picked": None}
+            stock, reason = muse_worker._fetch_picked_stock(ctx, Path(d), 1080)
+            self.assertIsNone(stock)
+            self.assertIn("Pexels", reason or "")
+
+    def test_fetch_picked_stock_too_short(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            stock_path = tmp / "stock.mp4"
+            self._make_video(stock_path, duration=1, colour="red")
+            server = self._start_mock_stock(stock_path.read_bytes())
+            try:
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                with mock.patch.dict(os.environ, {"PEXELS_API_URL": base}):
+                    ctx = {"key": None, "reason": None, "cache": {},
+                           "picked_url": f"{base}/stock.mp4", "picked": None}
+                    stock, reason = muse_worker._fetch_picked_stock(
+                        ctx, tmp, 1080)
+                self.assertIsNone(stock)
+                self.assertIn("too short", reason or "")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+    def _run_process_job_note(self, job, api, clip_setup=None):
+        """process_job with every heavy step stubbed (same shape as
+        Batch18WorkflowTests._run_process_job_note): the fake render
+        copies a real clip so the upload really runs and the Ready
+        note is recorded on the FakeApi. Used only to pin the note
+        text. clip_setup, when given, is called with each clip dict
+        the fake render sees — so a test can stash the stats a real
+        render would (a music bed, an applied B-roll overlay)."""
+        segments = [_segment(10.0, 30.0, "One good story here now.")]
+        energy = [0.05] * 200
+        real_probe = muse_worker.probe_summary
+
+        def fake_probe(path):
+            if str(path) == "/tmp/fake-source.mp4":
+                return {"duration": 200.0, "width": 576, "height": 1280,
+                        "video_codec": "h264", "fps": 30.0,
+                        "has_audio": True}
+            return real_probe(path)
+
+        def fake_extract_audio(source, wav_path):
+            Path(wav_path).write_bytes(b"\x00" * (44 + 200 * 32000))
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            fixture = tmp / "fixture.mp4"
+            self._make_video(fixture, duration=12)
+
+            def fake_render_clip(source, clip, settings, segs, out_path,
+                                 source_info, job_dir, music_bed_path=None):
+                if clip_setup is not None:
+                    clip_setup(clip)
+                Path(out_path).write_bytes(fixture.read_bytes())
+
+            with mock.patch.object(muse_worker, "acquire_source",
+                                   return_value=(Path("/tmp/fake-source.mp4"),
+                                                 "stubbed")), \
+                mock.patch.object(muse_worker, "probe_summary",
+                                  side_effect=fake_probe), \
+                mock.patch.object(muse_worker, "extract_audio",
+                                  side_effect=fake_extract_audio), \
+                mock.patch.object(muse_worker, "transcribe",
+                                  return_value=segments), \
+                mock.patch.object(muse_worker, "wav_rms_profile",
+                                  return_value=energy), \
+                mock.patch.object(muse_worker, "face_profile",
+                                  return_value=[]), \
+                mock.patch.object(muse_worker, "render_clip",
+                                  side_effect=fake_render_clip), \
+                mock.patch.object(muse_worker, "validate_clip",
+                                  return_value={"duration": 20.0, "width": 1080,
+                                                "height": 1920,
+                                                "size_bytes": 1234}), \
+                mock.patch.object(muse_worker, "extract_thumbnail",
+                                  return_value=None):
+                muse_worker.process_job(api, job)
+
+    def test_process_job_forced_language_note_leads(self):
+        """Regression (proof job 125, 2026-11-29): the forced-language
+        line lived in extra_notes, appended at the end of the Ready
+        note — the note is truncated at 1000 chars, and on a
+        feature-rich job the language line was cut off entirely
+        (job 125's note hit exactly 1000 chars with no language
+        line). The language defines what the captions are, so it
+        is a lead line now: the note starts with it."""
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(clip_count=1, duration_seconds=20,
+                                     captions_language="es")}
+        api = FakeApi(job)
+        self._run_process_job_note(job, api)
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        note = ready[0].get("note") or ""
+        self.assertTrue(
+            note.startswith("Transcription language: Spanish."),
+            note[:120])
+
+    def test_process_job_unknown_language_note_leads(self):
+        """Same lead rule for the honest fallback: an unsupported
+        requested language is named up front, never buried."""
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(clip_count=1, duration_seconds=20,
+                                     captions_language="xx")}
+        api = FakeApi(job)
+        self._run_process_job_note(job, api)
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        note = ready[0].get("note") or ""
+        self.assertTrue(
+            note.startswith(
+                "Caption language 'xx' is not supported — auto-detected"),
+            note[:120])
+
+    def test_process_job_music_bed_note_leads(self):
+        """Regression (proof jobs 124/126, 2026-11-29): the music-bed
+        line lived in extra_notes and was cut off by the 1000-char
+        truncation on feature-rich jobs — the job's note never named
+        the bed the user picked. A bed is a choice the user made for
+        this job, so it leads the note with the other lead lines."""
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(clip_count=1, duration_seconds=20)}
+        api = FakeApi(job)
+
+        def stash_bed(clip):
+            clip["_batch1_stats"] = {"music_bed": "Upbeat loop — mistermender"}
+
+        self._run_process_job_note(job, api, clip_setup=stash_bed)
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        note = ready[0].get("note") or ""
+        self.assertIn(
+            "Music bed: Upbeat loop — mistermender (ducked under speech).",
+            note[:400], note[:400])
+
+    def test_process_job_broll_note_leads(self):
+        """Same lead rule for a picked B-roll clip: the overlay line
+        was cut off by truncation on proof job 126 (note hit exactly
+        1000 chars with no B-roll line). The picked clip needs no
+        Pexels key, so the no-key reason stays clear and the applied
+        line leads."""
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=1, duration_seconds=20, b_roll=True,
+                   b_roll_video_url="https://videos.pexels.com/video-files/1/test.mp4")}
+        api = FakeApi(job)
+
+        # The overlay itself is proven by the real proof job 126;
+        # here only the note line is pinned, so the overlay step is
+        # stubbed to record an applied B-roll on the clip.
+        def fake_apply_broll(ctx, job_dir, clip_path, clip,
+                             ratio_settings, info):
+            clip["_broll"] = {"applied": True, "segments": [[1.0, 4.0]],
+                              "page_url": None,
+                              "file_url": "https://videos.pexels.com/video-files/1/test.mp4"}
+            return clip_path
+
+        with mock.patch.object(muse_worker, "_apply_broll_for_clip",
+                               side_effect=fake_apply_broll):
+            self._run_process_job_note(job, api)
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        note = ready[0].get("note") or ""
+        self.assertIn(
+            "B-roll: stock footage over 1 of 1 clip(s) (Pexels).",
+            note[:400], note[:400])
 
 
 if __name__ == "__main__":

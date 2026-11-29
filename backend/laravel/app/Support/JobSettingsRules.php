@@ -36,6 +36,25 @@ class JobSettingsRules
     }
 
     /**
+     * Batch 21 (2026-11-29): transcription (source) languages the
+     * wizard offers for captions_language — the values the worker's
+     * LANGUAGE_MAP accepts. Legacy word values ('english',
+     * 'roman_urdu', 'hindi') stay for old jobs/presets; new values
+     * are ISO 639-1 codes. 'auto' lets Whisper detect the language.
+     * An unknown value falls back to auto-detect worker-side, and
+     * the job note says so.
+     */
+    public static function transcriptionLanguages(): array
+    {
+        return [
+            'auto', 'english', 'roman_urdu', 'hindi',
+            'es', 'fr', 'de', 'pt', 'ar', 'tr', 'id', 'bn', 'pa', 'ta',
+            'te', 'ru', 'ja', 'ko', 'zh', 'it', 'nl', 'pl', 'uk', 'vi',
+            'th', 'fa', 'ps',
+        ];
+    }
+
+    /**
      * Batch 10: $maxClips is the caller's effective cap — the
      * platform default for presets, the signed-in user's effective
      * cap (per-user override wins) for job creation.
@@ -53,7 +72,7 @@ class JobSettingsRules
             'duration_min_seconds' => ['sometimes', 'nullable', 'integer', 'min:5', 'max:180'],
             'duration_max_seconds' => ['sometimes', 'nullable', 'integer', 'min:5', 'max:180'],
             'captions_enabled' => ['sometimes', 'boolean'],
-            'captions_language' => ['sometimes', 'string', Rule::in(['english', 'roman_urdu', 'hindi', 'auto'])],
+            'captions_language' => ['sometimes', 'string', Rule::in(self::transcriptionLanguages())],
             'caption_style' => ['sometimes', 'nullable', 'string', Rule::in(UserSetting::CAPTION_STYLES)],
             'selection_mode' => ['sometimes', 'string', Rule::in(['interesting_only', 'fill_any'])],
             'on_screen_text' => ['sometimes', 'boolean'],
@@ -248,6 +267,15 @@ class JobSettingsRules
             // falls back honestly when no Pexels key is saved.
             'moment_prompt' => ['sometimes', 'nullable', 'string', 'max:200'],
             'b_roll' => ['sometimes', 'boolean'],
+            // Batch 21 (2026-11-29): a user-picked B-roll clip
+            // (Stock Library) — a direct Pexels video file URL the
+            // worker overlays instead of searching. The worker
+            // accepts only Pexels file hosts (plus the local mock
+            // base in test mode), so a crafted URL cannot make it
+            // download an arbitrary file; the setting is stored
+            // verbatim and re-checked worker-side. Null = search
+            // by transcript keywords, as before.
+            'b_roll_video_url' => ['sometimes', 'nullable', 'string', 'max:500'],
             'layout' => ['sometimes', 'string', Rule::in(['center_crop', 'split', 'pip_facecam', 'blur_fill', 'streamer_full', 'gradient_fill', 'stacked', 'letterbox', 'face_closeup', 'framed'])],
             'content_type' => ['sometimes', 'string', Rule::in(Project::CONTENT_TYPES)],
             'quality' => ['sometimes', 'string', Rule::in(['draft', 'standard', 'high'])],

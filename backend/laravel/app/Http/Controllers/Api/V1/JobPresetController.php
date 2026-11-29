@@ -59,6 +59,71 @@ class JobPresetController extends Controller
     }
 
     /**
+     * GET /api/v1/presets/{preset} — one of my presets.
+     * Another user's preset is a 404, never a leak.
+     */
+    public function show(Request $request, JobPreset $preset)
+    {
+        if ($preset->user_id !== $request->user()->id) {
+            return response()->json([
+                'error' => 'not_found',
+                'message' => 'No such preset.',
+            ], 404);
+        }
+
+        return response()->json(['preset' => $preset]);
+    }
+
+    /**
+     * PATCH /api/v1/presets/{preset} — rename and/or replace the
+     * settings of one of my presets (Batch 21: the Templates
+     * library edit). The settings are validated against the SAME
+     * rules as job creation, so an edited preset can only ever
+     * hold settings a real job would accept. Names stay unique
+     * per user (the preset's own name is allowed). Another user's
+     * preset is a 404, never an edit.
+     */
+    public function update(Request $request, JobPreset $preset)
+    {
+        if ($preset->user_id !== $request->user()->id) {
+            return response()->json([
+                'error' => 'not_found',
+                'message' => 'No such preset.',
+            ], 404);
+        }
+
+        $user = $request->user();
+
+        $settingsRules = collect(JobSettingsRules::rules())
+            ->mapWithKeys(fn ($rules, $field) => ["settings.{$field}" => $rules])
+            ->all();
+
+        $validated = $request->validate(array_merge([
+            'name' => [
+                'sometimes', 'string', 'max:100',
+                Rule::unique('job_presets')
+                    ->where('user_id', $user->id)
+                    ->ignore($preset->id),
+            ],
+            'settings' => ['sometimes', 'array'],
+        ], $settingsRules));
+
+        // Batch 10: a preset must not hold settings for a feature
+        // the admin turned off — same guard as store.
+        $settings = $validated['settings'] ?? $preset->settings;
+        if (($featureError = PlatformGate::forJobSettings($settings)) !== null) {
+            return $featureError;
+        }
+
+        $preset->update([
+            'name' => $validated['name'] ?? $preset->name,
+            'settings' => $settings,
+        ]);
+
+        return response()->json(['preset' => $preset->fresh()]);
+    }
+
+    /**
      * DELETE /api/v1/presets/{preset} — delete one of my presets.
      * Another user's preset is a 404, never a leak or a delete.
      */

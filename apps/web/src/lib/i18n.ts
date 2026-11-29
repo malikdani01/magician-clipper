@@ -21,6 +21,8 @@ export type TranslationKey =
   | 'navMyProjects'
   | 'navPlans'
   | 'navVideoLibrary'
+  | 'navTemplates'
+  | 'navStockLibrary'
   | 'navAiClipper'
   | 'navMyJobs'
   | 'navStudioEditor'
@@ -174,6 +176,8 @@ const EN: Record<TranslationKey, string> = {
   navMyProjects: 'My Projects',
   navPlans: 'Plans',
   navVideoLibrary: 'Video Library',
+  navTemplates: 'Templates',
+  navStockLibrary: 'Stock Library',
   navAiClipper: 'AI Clipper',
   navMyJobs: 'My Jobs',
   navStudioEditor: 'Studio Editor',
@@ -330,6 +334,8 @@ const UR: Partial<Record<TranslationKey, string>> = {
   navMyProjects: 'Mere Projects',
   navPlans: 'Plans',
   navVideoLibrary: 'Video Library',
+  navTemplates: 'Templates',
+  navStockLibrary: 'Stock Library',
   navAiClipper: 'AI Clipper',
   navMyJobs: 'Meri Jobs',
   navStudioEditor: 'Studio Editor',

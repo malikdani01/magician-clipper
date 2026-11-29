@@ -21,6 +21,8 @@ import { PlansPage } from './pages/Plans'
 import { PostingSchedulePage } from './pages/PostingSchedule'
 import { RegisterPage } from './pages/Register'
 import { SettingsPage } from './pages/Settings'
+import { StockLibraryPage } from './pages/StockLibrary'
+import { TemplatesPage } from './pages/Templates'
 import { UsagePage } from './pages/Usage'
 import { AdminDashboardPage, AdminGenericPage, AdminSettingsPage } from './pages/admin/AdminPages'
 import { AdminPlansPage, AdminPlanRequestsPage } from './pages/admin/AdminPlans'
@@ -59,6 +61,9 @@ export function App() {
                 <Route path="create" element={<Navigate to="/clipper" replace />} />
                 <Route path="projects" element={<Navigate to="/jobs" replace />} />
                 <Route path="library" element={<LibraryPage />} />
+                {/* Batch 21: templates library + stock library. */}
+                <Route path="templates" element={<TemplatesPage />} />
+                <Route path="stock-library" element={<StockLibraryPage />} />
                 <Route path="clipper" element={<ClipperPage />} />
                 <Route path="jobs" element={<JobsPage />} />
                 <Route path="jobs/new" element={<RedirectToClipper />} />

@@ -133,6 +133,9 @@ class ProcessingJob extends Model
         // transcript (null on silent jobs / jobs made before them).
         'title_suggestion',
         'hashtags',
+        // Batch 21: auto chapters derived from the job's own
+        // transcript (null on silent jobs / jobs made before them).
+        'chapters',
         'engine_job_id',
         'settings',
         'source_type',
@@ -164,6 +167,8 @@ class ProcessingJob extends Model
             'progress' => 'integer',
             'settings' => 'array',
             'hashtags' => 'array',
+            // Batch 21: auto chapters derived from the transcript.
+            'chapters' => 'array',
             'intro_applied' => 'boolean',
             'outro_applied' => 'boolean',
             'campaign_checklist' => 'array',
@@ -335,6 +340,11 @@ class ProcessingJob extends Model
                 'b_roll_applied' => (bool) $clip->b_roll_applied,
                 'b_roll_segments' => $clip->b_roll_segments,
                 'b_roll_source_url' => $clip->b_roll_source_url,
+                // Batch 21 — the direct file URL of the stock clip
+                // used (the picked clip's URL for Stock Library
+                // picks; null when the stock came from a search
+                // and only the page was kept).
+                'b_roll_file_url' => $clip->b_roll_file_url,
                 'performance' => $performance ? [
                     'id' => $performance->id,
                     'platform' => $performance->platform,
@@ -375,6 +385,9 @@ class ProcessingJob extends Model
             // had no speech to derive them from).
             'title_suggestion' => $this->title_suggestion,
             'hashtags' => $this->hashtags,
+            // Batch 21: auto chapters (null when the job had no
+            // speech to derive them from).
+            'chapters' => $this->chapters,
             // Batch 12: campaign compliance checklist (null when the
             // job has no required campaign items) and the manual
             // brief checks the user ticks by hand.

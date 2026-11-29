@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\LibraryMusic;
 use App\Models\MediaAsset;
 use App\Models\Plan;
 use App\Models\ProcessingJob;
@@ -142,6 +143,13 @@ class JobController extends Controller
             // Batch 9: optional music bed (mp3/wav/m4a, max 50 MB).
             // ffprobe-validated as audio in checkMusicBed below.
             'music_bed' => ['sometimes', 'file', 'mimes:mp3,wav,m4a', 'max:51200'],
+            // Batch 21: a saved Stock Library track as the music
+            // bed (library_music id, must belong to the user — the
+            // ownership check is in storeLibraryMusic). An uploaded
+            // music_bed file wins when both are sent. Bulk jobs do
+            // not take library_music_id (their shared form has no
+            // track picker).
+            'library_music_id' => ['sometimes', 'nullable', 'integer', 'exists:library_music,id'],
         ], JobSettingsRules::rules(PlanService::effectiveMaxClips($user))));
 
         $hasFile = $request->hasFile('file');
@@ -297,6 +305,9 @@ class JobController extends Controller
         // Batch 9: the music bed is stored after the job exists so
         // its path can carry the job id.
         $this->storeMusicBed($request, $job);
+        // Batch 21: a saved Stock Library track as the music bed
+        // (an uploaded music_bed file wins when both are sent).
+        $this->storeLibraryMusic($request, $job);
 
         return response()->json(['job' => $job->fresh()->toUserArray()], 201);
     }
@@ -766,6 +777,12 @@ class JobController extends Controller
                 ? trim((string) $validated['moment_prompt'])
                 : null,
             'b_roll' => $validated['b_roll'] ?? false,
+            // Batch 21: a user-picked B-roll clip (Stock Library).
+            // Stored verbatim; the worker re-checks the host.
+            'b_roll_video_url' => isset($validated['b_roll_video_url'])
+                && trim((string) $validated['b_roll_video_url']) !== ''
+                ? trim((string) $validated['b_roll_video_url'])
+                : null,
             'layout' => $validated['layout'] ?? 'center_crop',
             'content_type' => $validated['content_type'] ?? 'general',
             'quality' => $validated['quality'] ?? 'standard',
@@ -878,6 +895,36 @@ class JobController extends Controller
         $job->update([
             'music_bed_path' => $relativePath,
             'music_bed_name' => $file->getClientOriginalName(),
+        ]);
+    }
+
+    /**
+     * Batch 21: use a saved Stock Library track as the job's music
+     * bed. The track file is COPIED into music-beds/{job_id}/ (the
+     * library file stays untouched for other jobs). An uploaded
+     * music_bed file wins when both are sent. A track that is not
+     * the user's (or whose file is gone) is ignored — the job is
+     * created without a bed rather than failing the whole request
+     * (the library row was validated at save time; a missing file
+     * is a storage problem, not a user error).
+     */
+    private function storeLibraryMusic(Request $request, ProcessingJob $job): void
+    {
+        if ($request->hasFile('music_bed') || empty($request->input('library_music_id'))) {
+            return;
+        }
+        $track = LibraryMusic::where('id', $request->input('library_music_id'))
+            ->where('user_id', $request->user()->id)
+            ->first();
+        if ($track === null || ! Storage::disk('local')->exists($track->local_path)) {
+            return;
+        }
+        $extension = strtolower(pathinfo($track->local_path, PATHINFO_EXTENSION)) ?: 'mp3';
+        $relativePath = "music-beds/{$job->id}/".Str::uuid()->toString().'.'.$extension;
+        Storage::disk('local')->copy($track->local_path, $relativePath);
+        $job->update([
+            'music_bed_path' => $relativePath,
+            'music_bed_name' => $track->title.' — '.$track->creator,
         ]);
     }
 

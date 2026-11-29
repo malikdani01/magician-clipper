@@ -302,7 +302,35 @@ def scale_expr(w, h, extra: str = "") -> str:
     expr = f"scale={w}:{h}:{SCALE_FLAGS}"
     return f"{expr}:{extra}" if extra else expr
 
-LANGUAGE_MAP = {"english": "en", "roman_urdu": "ur", "hindi": "hi", "auto": None}
+# Batch 21 (2026-11-29): transcription languages — Whisper itself
+# understands ~99 languages; the wizard used to offer only
+# English / Roman Urdu / Hindi / auto. The list is now the 23
+# most-spoken Whisper languages on top of those four (27 values
+# total, ISO 639-1 codes). A value not in this map falls back to
+# auto-detect (LANGUAGE_MAP.get(..., None)) and the job note says
+# so — an unknown code never fails the job or mistranscribes
+# silently.
+LANGUAGE_MAP = {
+    "english": "en", "roman_urdu": "ur", "hindi": "hi", "auto": None,
+    "es": "es", "fr": "fr", "de": "de", "pt": "pt", "ar": "ar",
+    "tr": "tr", "id": "id", "bn": "bn", "pa": "pa", "ta": "ta",
+    "te": "te", "ru": "ru", "ja": "ja", "ko": "ko", "zh": "zh",
+    "it": "it", "nl": "nl", "pl": "pl", "uk": "uk", "vi": "vi",
+    "th": "th", "fa": "fa", "ps": "ps",
+}
+#: Display name per transcription language value (the wizard shows
+#: these; the worker uses them in the job note when a forced
+#: language was used).
+LANGUAGE_NAMES = {
+    "auto": "Auto-detect", "english": "English", "roman_urdu": "Roman Urdu",
+    "hindi": "Hindi", "es": "Spanish", "fr": "French", "de": "German",
+    "pt": "Portuguese", "ar": "Arabic", "tr": "Turkish",
+    "id": "Indonesian", "bn": "Bengali", "pa": "Punjabi", "ta": "Tamil",
+    "te": "Telugu", "ru": "Russian", "ja": "Japanese", "ko": "Korean",
+    "zh": "Chinese", "it": "Italian", "nl": "Dutch", "pl": "Polish",
+    "uk": "Ukrainian", "vi": "Vietnamese", "th": "Thai", "fa": "Persian",
+    "ps": "Pashto",
+}
 
 # Highlight scoring weights (documented, deterministic).
 # Speech density, audio coverage and sentence completeness dominate;
@@ -1446,7 +1474,8 @@ class JobApi:
                    intro_applied: bool | None = None,
                    outro_applied: bool | None = None,
                    title_suggestion: str | None = None,
-                   hashtags: list[str] | None = None) -> dict:
+                   hashtags: list[str] | None = None,
+                   chapters: list[dict] | None = None) -> dict:
         payload: dict = {"status": status}
         # The worker's own ffmpeg/ffprobe versions ride along with
         # every status update — the hosted site has no engine URL to
@@ -1474,6 +1503,16 @@ class JobApi:
             payload["title_suggestion"] = title_suggestion[:120]
         if hashtags:
             payload["hashtags"] = list(hashtags)[:10]
+        # Batch 21: auto chapters, derived from the job's own
+        # transcript. Sent only when derived (a silent job sends
+        # none). Each chapter is {start, end, title} in source
+        # seconds; the backend validates the shape.
+        if chapters:
+            payload["chapters"] = [
+                {"start": float(c["start"]), "end": float(c["end"]),
+                 "title": str(c["title"])[:120]}
+                for c in chapters[:100]
+            ]
         resp = self._request("PATCH", f"/muse/jobs/{job_id}/status", json=payload)
         if resp.status_code not in (200, 202):
             raise RuntimeError(
@@ -1963,9 +2002,16 @@ TRANSLATION_TARGETS = {
     "sd": "Sindhi", "ne": "Nepali", "si": "Sinhala",
 }
 #: Job captions_language -> MyMemory source code. "auto" lets MyMemory
-#: detect the source language itself.
-TRANSLATION_SOURCES = {"english": "en", "hindi": "hi",
-                       "roman_urdu": "ur", "auto": "autodetect"}
+#: detect the source language itself. Batch 21: the ISO-code
+#: transcription languages map to themselves.
+TRANSLATION_SOURCES = {
+    "english": "en", "hindi": "hi", "roman_urdu": "ur", "auto": "autodetect",
+    "es": "es", "fr": "fr", "de": "de", "pt": "pt", "ar": "ar",
+    "tr": "tr", "id": "id", "bn": "bn", "pa": "pa", "ta": "ta",
+    "te": "te", "ru": "ru", "ja": "ja", "ko": "ko", "zh": "zh",
+    "it": "it", "nl": "nl", "pl": "pl", "uk": "uk", "vi": "vi",
+    "th": "th", "fa": "fa", "ps": "ps",
+}
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 MYMEMORY_TIMEOUT = 5.0
 #: MyMemory's anonymous per-request limit is 500 chars; stay under it.
@@ -4437,6 +4483,96 @@ def derive_clip_title_hashtags(segments: list[dict], start: float,
     title = _title_case_headline(title_raw).rstrip(_PUNCT).strip() \
         if title_raw else None
     return title, _top_hashtags(_clip_words(segments, start, end))
+
+
+# ---------------------------------------------------------------------------
+# Auto chapters (Batch 21, 2026-11-29)
+# ---------------------------------------------------------------------------
+#: A new chapter starts once the running block reaches this many
+#: seconds of speech.
+CHAPTER_TARGET_S = 60.0
+#: A chapter never runs past this — a long unbroken stretch is cut
+#: at the next segment boundary past the target, never mid-word.
+CHAPTER_MAX_S = 150.0
+#: A trailing block shorter than this is folded into the previous
+#: chapter instead of becoming a stub chapter of its own.
+CHAPTER_MIN_TAIL_S = 15.0
+#: At most this many chapters per job — a very long source still
+#: stays a readable list.
+CHAPTER_MAX_COUNT = 20
+
+
+def derive_chapters(segments: list[dict],
+                    source_duration: float) -> list[dict]:
+    """Chapter markers for a whole job, from the job's OWN transcript.
+
+    Segments are grouped into blocks of ~60s (never past 150s,
+    never mid-segment); each chapter's title is the first 4-6 words
+    of its opening segment, title-cased — words the speaker actually
+    said, never invented text ("Introduction"-style titles are never
+    made up). A chapter is {"start", "end", "title"} with times in
+    source seconds. Returns [] for a silent source; a short source
+    with speech gets exactly one chapter covering it.
+    """
+    if not segments or source_duration <= 0:
+        return []
+    spoken = [s for s in segments
+              if (s.get("text") or "").strip()
+              and float(s.get("end", 0)) > float(s.get("start", 0))]
+    if not spoken:
+        return []
+    blocks: list[list[dict]] = []
+    current: list[dict] = []
+    block_start = float(spoken[0]["start"])
+    for i, seg in enumerate(spoken):
+        # A block that already reached the target is closed at the
+        # next segment boundary — never mid-segment.
+        if current and float(seg["end"]) - block_start >= CHAPTER_TARGET_S:
+            blocks.append(current)
+            current = []
+            block_start = float(seg["start"])
+        current.append(seg)
+        # A single over-long stretch is flushed at once, even though
+        # it overshoots the target — it is still one segment's words.
+        if float(seg["end"]) - block_start >= CHAPTER_MAX_S:
+            blocks.append(current)
+            current = []
+            if i + 1 < len(spoken):
+                block_start = float(spoken[i + 1]["start"])
+    if current:
+        blocks.append(current)
+    # Fold a stub tail into the previous chapter.
+    if len(blocks) > 1:
+        last = blocks[-1]
+        tail_len = float(last[-1]["end"]) - float(last[0]["start"])
+        if tail_len < CHAPTER_MIN_TAIL_S:
+            blocks[-2].extend(last)
+            blocks.pop()
+    chapters: list[dict] = []
+    for block in blocks[:CHAPTER_MAX_COUNT]:
+        start = max(0.0, float(block[0]["start"]))
+        end = min(float(source_duration), float(block[-1]["end"]))
+        if end <= start:
+            continue
+        words = (block[0].get("text") or "").split()
+        title_words = [w.strip(_PUNCT) for w in words[:6]]
+        title_words = [w for w in title_words if w][:5]
+        title = _title_case_headline(" ".join(title_words)) if title_words else ""
+        if not title:
+            # Opening segment had no usable words — use the first
+            # later segment in the block that does.
+            for seg in block[1:]:
+                words = (seg.get("text") or "").split()
+                title_words = [w.strip(_PUNCT) for w in words[:6]]
+                title_words = [w for w in title_words if w][:5]
+                if title_words:
+                    title = _title_case_headline(" ".join(title_words))
+                    break
+        if not title:
+            continue
+        chapters.append({"start": round(start, 3), "end": round(end, 3),
+                         "title": title[:60]})
+    return chapters
 
 
 # ---------------------------------------------------------------------------
@@ -9219,9 +9355,18 @@ def _download_url(url: str, dest: Path, timeout: int = 120) -> Path:
 def _broll_context(api: "JobApi", job: dict, job_dir: Path) -> dict:
     """The per-job B-roll state: the Pexels key (env first, else the
     saved key over the muse endpoint) + a per-query stock cache.
-    {"key": str|None, "reason": str|None, "cache": {}} — reason is
-    set when no key is available, for the job note."""
-    ctx: dict = {"key": None, "reason": None, "cache": {}}
+    {"key": str|None, "reason": str|None, "cache": {},
+    "picked_url": str|None, "picked": dict|None} — reason is set
+    when no key is available, for the job note. Batch 21: a
+    user-picked stock clip (settings.b_roll_video_url, chosen in the
+    Stock Library) needs NO key — it is a direct file URL, so it
+    rides in "picked_url" and the overlay uses it instead of a
+    search."""
+    ctx: dict = {"key": None, "reason": None, "cache": {},
+                 "picked_url": None, "picked": None}
+    picked = ((job.get("settings") or {}).get("b_roll_video_url") or "").strip()
+    if picked:
+        ctx["picked_url"] = picked
     env_key = os.environ.get("PEXELS_API_KEY", "").strip()
     if env_key:
         ctx["key"] = env_key
@@ -9234,6 +9379,70 @@ def _broll_context(api: "JobApi", job: dict, job_dir: Path) -> dict:
             "no Pexels key configured — save a free key in "
             "Settings → Stock footage")
     return ctx
+
+
+#: Hosts a user-picked B-roll file URL may come from (Batch 21).
+#: Real Pexels video files live on videos.pexels.com. When the
+#: PEXELS_API_URL override is set (local mock mode — tests and
+#: proof jobs) the mock base is allowed too. Nothing else is ever
+#: accepted, so a crafted setting cannot make the worker download
+#: an arbitrary file.
+BROLL_PICKED_HOSTS = ("videos.pexels.com",)
+
+
+def _broll_picked_url_ok(url: str) -> bool:
+    """True when url is a Pexels video file (or the local mock base
+    when PEXELS_API_URL is set). Anything else is rejected — the
+    worker never downloads an arbitrary URL from a job setting."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:  # noqa: BLE001 - a malformed URL is simply rejected
+        return False
+    host = (parsed.hostname or "").lower()
+    if host in BROLL_PICKED_HOSTS:
+        return parsed.scheme == "https"
+    mock_base = os.environ.get("PEXELS_API_URL", "").rstrip("/")
+    if mock_base:
+        try:
+            # Compare host AND port — the mock runs on a random port,
+            # and another local server is not the mock.
+            mock_netloc = (urllib.parse.urlparse(mock_base).netloc or "").lower()
+        except Exception:  # noqa: BLE001 - a bad mock base simply matches nothing
+            mock_netloc = ""
+        if mock_netloc and (parsed.netloc or "").lower() == mock_netloc:
+            return parsed.scheme in ("http", "https")
+    return False
+
+
+def _fetch_picked_stock(ctx: dict, job_dir: Path,
+                        target_h: int) -> tuple[dict | None, str | None]:
+    """Download the user-picked B-roll clip (ctx["picked_url"]) once
+    per job and cache it in ctx["picked"]. Returns (stock, None) or
+    (None, reason). A picked clip that cannot be used is an honest
+    miss — the job does NOT fall back to a search, because that
+    would silently substitute a different clip than the one the
+    user picked."""
+    url = (ctx.get("picked_url") or "").strip()
+    if not url:
+        return None, None
+    if ctx.get("picked") is not None:
+        return ctx["picked"], None
+    if not _broll_picked_url_ok(url):
+        return None, ("the picked B-roll clip is not a Pexels video "
+                      "link — clips rendered without it")
+    dest = job_dir / "stock_picked.mp4"
+    try:
+        if not dest.exists():
+            _download_url(url, dest)
+        info = _probe_video_info(dest)
+    except Exception as exc:  # noqa: BLE001 - one bad file never fails the job
+        log.warning("Picked B-roll clip download failed (%s).", exc)
+        return None, "the picked B-roll clip could not be downloaded"
+    if info is None or info["duration"] < 2.0:
+        return None, "the picked B-roll clip is too short to use"
+    stock = {"path": dest, "page_url": None, "file_url": url}
+    ctx["picked"] = stock
+    return stock, None
 
 
 def _fetch_stock(ctx: dict, keywords: list[str], ratio: str, job_dir: Path,
@@ -9344,13 +9553,23 @@ def _apply_broll_for_clip(ctx: dict, job_dir: Path, clip_path: Path,
         clip["_broll"] = {"applied": False,
                           "reason": "clip too short for a B-roll cutaway"}
         return None
-    keywords = _broll_keywords(clip)
-    stock, reason = _fetch_stock(ctx, keywords,
-                                 ratio_settings.get("aspect_ratio", "9:16"),
-                                 job_dir, int(info.get("height") or 1080))
-    if stock is None:
-        clip["_broll"] = {"applied": False, "reason": reason or "no stock footage found"}
-        return None
+    # Batch 21: a user-picked clip (Stock Library) is used as-is —
+    # no search, and no silent substitution when it cannot be used.
+    if ctx.get("picked_url"):
+        stock, reason = _fetch_picked_stock(
+            ctx, job_dir, int(info.get("height") or 1080))
+        if stock is None:
+            clip["_broll"] = {"applied": False,
+                              "reason": reason or "picked B-roll clip unusable"}
+            return None
+    else:
+        keywords = _broll_keywords(clip)
+        stock, reason = _fetch_stock(ctx, keywords,
+                                     ratio_settings.get("aspect_ratio", "9:16"),
+                                     job_dir, int(info.get("height") or 1080))
+        if stock is None:
+            clip["_broll"] = {"applied": False, "reason": reason or "no stock footage found"}
+            return None
     try:
         broll_path = job_dir / f"{clip_path.stem}_broll.mp4"
         _apply_broll_overlay(clip_path, stock["path"], segments, broll_path,
@@ -10397,8 +10616,23 @@ def process_job(api: JobApi, job: dict) -> None:
                     "Extracted audio is %.1fs but the video is %.1fs; "
                     "transcript timestamps may not be video times.",
                     wav_seconds, source_info["duration"])
-            lang = LANGUAGE_MAP.get(
-                (settings.get("captions_language") or "auto").lower(), None)
+            # Batch 21: an unknown captions_language falls back to
+            # auto-detect (LANGUAGE_MAP.get(..., None)) and the job
+            # note says so — it never fails the job or mistranscribes
+            # silently. A known forced language is also named in the
+            # note, so the user can see what the transcription used.
+            _lang_requested = (settings.get("captions_language") or "auto").lower()
+            lang = LANGUAGE_MAP.get(_lang_requested, None)
+            if _lang_requested not in LANGUAGE_MAP:
+                lang_note = (
+                    f"Caption language '{_lang_requested}' is not supported — "
+                    "auto-detected the speech language instead.")
+            elif _lang_requested != "auto":
+                lang_note = (
+                    "Transcription language: "
+                    f"{LANGUAGE_NAMES.get(_lang_requested, _lang_requested)}.")
+            else:
+                lang_note = None
             segments = transcribe(wav_path, lang)
             energy = wav_rms_profile(wav_path)
             # Batch 3: captions auto-translate, BEFORE selection — the
@@ -10422,6 +10656,11 @@ def process_job(api: JobApi, job: dict) -> None:
             if title_suggestion:
                 log.info("Job %s title suggestion: %r (%d hashtag(s)).",
                          job_id, title_suggestion, len(hashtag_list))
+            # Batch 21: auto chapters from the FINAL transcript —
+            # same words as the captions. A silent job gets none.
+            chapters = derive_chapters(segments, source_info["duration"])
+            if chapters:
+                log.info("Job %s chapters: %d.", job_id, len(chapters))
             # Batch 19: the transcript rides to the backend for the
             # transcript editor (best-effort — a failure here never
             # fails the job; the editor then shows its honest empty
@@ -10437,6 +10676,8 @@ def process_job(api: JobApi, job: dict) -> None:
                                 job_id, exc)
         else:
             segments, energy = [], []
+            chapters = []
+            lang_note = None
             log.info("Source has no audio track; skipping transcription.")
 
         api.set_status(job_id, "Processing", stage="selecting_clips", progress=45)
@@ -10685,7 +10926,9 @@ def process_job(api: JobApi, job: dict) -> None:
         broll_no_key_reason = None
         if settings.get("b_roll"):
             broll_ctx = _broll_context(api, job, job_dir)
-            if broll_ctx["key"] is None:
+            # Batch 21: a picked clip needs no key — only report the
+            # missing key when there is no picked clip either.
+            if broll_ctx["key"] is None and not broll_ctx.get("picked_url"):
                 broll_no_key_reason = broll_ctx["reason"]
                 log.info("Job %s: B-roll on but %s.", job_id, broll_no_key_reason)
 
@@ -10730,7 +10973,11 @@ def process_job(api: JobApi, job: dict) -> None:
                     # intro/outro wrap the finished clip. A miss or
                     # a failure keeps the pre-B-roll file; the clip
                     # dict records the honest outcome for the note.
-                    if broll_ctx is not None and broll_ctx["key"]:
+                    # Batch 21: a user-picked clip needs no Pexels
+                    # key (it is a direct file URL), so the gate
+                    # also passes when one is set.
+                    if broll_ctx is not None and (
+                            broll_ctx["key"] or broll_ctx.get("picked_url")):
                         broll_path = _apply_broll_for_clip(
                             broll_ctx, job_dir, out_path, clip_r,
                             ratio_settings, info)
@@ -10989,6 +11236,13 @@ def process_job(api: JobApi, job: dict) -> None:
                 extra_notes.append(
                     "Translation unavailable — captions in the original language.")
             # "same" (already in the target language): nothing to report.
+        # Batch 21: the transcription language the job actually used
+        # is NOT in extra_notes — it is a lead line (see below):
+        # extra_notes are appended at the end of the note and the
+        # note is truncated at 1000 chars, so on a feature-rich job
+        # the language line was cut off entirely (job 125's Ready
+        # note hit exactly 1000 chars with no language line). The
+        # language defines what the captions are, so it leads.
         if len(ratios) > 1:
             extra_notes.append(
                 f"Exported in {len(ratios)} ratios — "
@@ -11045,15 +11299,19 @@ def process_job(api: JobApi, job: dict) -> None:
         # Batch 19: B-roll — stated from what actually happened on
         # the primary ratio's renders, never from the toggle alone.
         # Lives here (not in the extra_notes block above) because it
-        # needs primary_rendered, defined on the line above.
+        # needs primary_rendered, defined on the line above. Batch 21:
+        # it is a lead line (see below) — what the user picked must
+        # survive the 1000-char truncation, so it is captured here
+        # and joined into the lead, never buried in extra_notes.
+        broll_note = None
         if settings.get("b_roll"):
             if broll_no_key_reason:
-                extra_notes.append(f"B-roll: {broll_no_key_reason}.")
+                broll_note = f"B-roll: {broll_no_key_reason}."
             else:
                 _broll_n = sum(1 for c in primary_rendered
                                if (c.get("_broll") or {}).get("applied"))
                 if _broll_n:
-                    extra_notes.append(
+                    broll_note = (
                         f"B-roll: stock footage over {_broll_n} of "
                         f"{len(primary_rendered)} clip(s) (Pexels).")
                 _broll_miss = next(
@@ -11063,10 +11321,9 @@ def process_job(api: JobApi, job: dict) -> None:
                      and (c.get("_broll") or {}).get("reason")),
                     None)
                 if _broll_miss and not _broll_n:
-                    extra_notes.append(f"B-roll: {_broll_miss} — clips rendered without it.")
+                    broll_note = f"B-roll: {_broll_miss} — clips rendered without it."
                 elif _broll_miss:
-                    extra_notes.append(
-                        f"B-roll: {_broll_miss} on the other clip(s).")
+                    broll_note = f"B-roll: {_broll_miss} on the other clip(s)."
         # Batch 15: pattern interrupts + loop-perfect — stated from
         # the renders' stats, never from the settings alone. Lives
         # here (not in the extra_notes block above) because it needs
@@ -11114,17 +11371,22 @@ def process_job(api: JobApi, job: dict) -> None:
             # was derived): nothing to report.
         # Batch 9: music bed + SFX — stated on every job, applied or
         # not, from the renders' stats (never the settings alone).
+        # Batch 21: the bed line is a lead line (see below) — the
+        # bed the user picked must survive the 1000-char truncation,
+        # so the applied/skipped/download lines are captured here
+        # and joined into the lead. "None set" stays in extra_notes:
+        # it is the default state, not a choice to surface.
+        bed_note = None
         bed_names = sorted({(c.get("_batch1_stats") or {}).get("music_bed")
                             for c in primary_rendered} - {None})
         bed_skipped = sorted({(c.get("_batch1_stats") or {}).get("music_bed_skipped")
                               for c in primary_rendered} - {None})
         if bed_names:
-            extra_notes.append(
-                f"Music bed: {', '.join(bed_names)} (ducked under speech).")
+            bed_note = f"Music bed: {', '.join(bed_names)} (ducked under speech)."
         elif bed_skipped:
-            extra_notes.append("Music bed: " + "; ".join(bed_skipped) + ".")
+            bed_note = "Music bed: " + "; ".join(bed_skipped) + "."
         elif music_bed_note:
-            extra_notes.append(f"Music bed: {music_bed_note}.")
+            bed_note = f"Music bed: {music_bed_note}."
         else:
             extra_notes.append("Music bed: none set.")
         # Batch 14: what the reference video measured — or why it
@@ -11188,8 +11450,13 @@ def process_job(api: JobApi, job: dict) -> None:
                                  rendered=primary_rendered,
                                  extra=extra_notes or None)
         # Batch 18/19: the lead lines (campaign guard, mode, prompt)
-        # go FIRST so they survive the 1000-char truncation.
-        _lead_parts = [p for p in (campaign_note, mode_note, prompt_note) if p]
+        # go FIRST so they survive the 1000-char truncation. Batch 21:
+        # the transcription language joins them (forced language, or
+        # the honest fallback when the requested one is not
+        # supported) — it defines what the captions are — and so do
+        # the B-roll and music-bed lines: they name what the user
+        # picked for this job, so they must never be cut off.
+        _lead_parts = [p for p in (campaign_note, mode_note, prompt_note, lang_note, broll_note, bed_note) if p]
         lead_note = " ".join(_lead_parts) if _lead_parts else None
         if lead_note:
             note = f"{lead_note} {_base_note}" if _base_note else lead_note
@@ -11199,6 +11466,7 @@ def process_job(api: JobApi, job: dict) -> None:
                        note=note,
                        title_suggestion=title_suggestion,
                        hashtags=hashtag_list or None,
+                       chapters=chapters or None,
                        **ready_kwargs)
         log.info("Job %s is Ready (%d clip(s)).", job_id, len(rendered))
     except JobCancelled:

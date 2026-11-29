@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
+  Bookmark,
   CalendarDays,
+  Clapperboard,
   CreditCard,
   Crown,
   HelpCircle,
@@ -39,6 +41,10 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   { to: '/schedule', labelKey: 'navPostingSchedule', icon: CalendarDays },
   { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
+  // Batch 21: templates library + stock library (licensed music +
+  // stock clips) — next to the Video Library, same section.
+  { to: '/templates', labelKey: 'navTemplates', icon: Bookmark },
+  { to: '/stock-library', labelKey: 'navStockLibrary', icon: Clapperboard },
   { to: '/brand-kit', labelKey: 'navBrandKit', icon: Palette },
   { to: '/exports', labelKey: 'navExportHistory', icon: History },
   { to: '/usage', labelKey: 'navUsageCredits', icon: CreditCard },

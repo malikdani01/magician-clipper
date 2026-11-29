@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\V1\InsightsController;
 use App\Http\Controllers\Api\V1\JobController;
 use App\Http\Controllers\Api\V1\JobPresetController;
 use App\Http\Controllers\Api\V1\MediaController;
+use App\Http\Controllers\Api\V1\MediaLibraryController;
 use App\Http\Controllers\Api\V1\MuseJobController;
 use App\Http\Controllers\Api\V1\NotificationController;
 use App\Http\Controllers\Api\V1\PlanController;
@@ -108,7 +109,20 @@ Route::prefix('v1')->group(function () {
         // --- Job presets (saved job settings) ---
         Route::get('/presets', [JobPresetController::class, 'index']);
         Route::post('/presets', [JobPresetController::class, 'store']);
+        // Batch 21: the Templates library edit (rename + settings).
+        Route::get('/presets/{preset}', [JobPresetController::class, 'show']);
+        Route::patch('/presets/{preset}', [JobPresetController::class, 'update']);
         Route::delete('/presets/{preset}', [JobPresetController::class, 'destroy']);
+
+        // --- Stock Library (Batch 21) ---
+        // Stock clips (Pexels, needs the saved key) + music
+        // (Openverse, keyless) + my saved tracks.
+        Route::get('/library/stock', [MediaLibraryController::class, 'stock']);
+        Route::get('/library/music', [MediaLibraryController::class, 'music']);
+        Route::get('/library/music/saved', [MediaLibraryController::class, 'myMusic']);
+        Route::post('/library/music/saved', [MediaLibraryController::class, 'storeMusic']);
+        Route::get('/library/music/saved/{track}', [MediaLibraryController::class, 'showMusic']);
+        Route::delete('/library/music/saved/{track}', [MediaLibraryController::class, 'destroyMusic']);
 
         // --- Notifications ---
         Route::get('/notifications', [NotificationController::class, 'index']);

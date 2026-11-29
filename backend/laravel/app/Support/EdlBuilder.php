@@ -131,6 +131,37 @@ class EdlBuilder
         return htmlspecialchars($value, ENT_QUOTES | ENT_XML1, 'UTF-8');
     }
 
+    /** The job's auto chapters (Batch 21), normalised: each is
+     * {start, end, title} in source seconds. A chapter with no
+     * usable times or title is skipped, never invented. */
+    public static function chapters(ProcessingJob $job): array
+    {
+        $chapters = $job->chapters;
+        if (! is_array($chapters)) {
+            return [];
+        }
+        $out = [];
+        foreach ($chapters as $chapter) {
+            if (! is_array($chapter)) {
+                continue;
+            }
+            $start = $chapter['start'] ?? null;
+            $end = $chapter['end'] ?? null;
+            $title = trim((string) ($chapter['title'] ?? ''));
+            if (! is_numeric($start) || ! is_numeric($end) || $title === ''
+                || (float) $end <= (float) $start) {
+                continue;
+            }
+            $out[] = [
+                'start' => (float) $start,
+                'end' => (float) $end,
+                'title' => $title,
+            ];
+        }
+
+        return $out;
+    }
+
     /**
      * CMX 3600 EDL. One event per clip; source in/out are the clip's
      * real window in the long video, record in/out lay the clips
@@ -154,6 +185,16 @@ class EdlBuilder
         $lines[] = '* Source: '.$source.' (relink by filename).';
         $lines[] = 'FCM: NON-DROP FRAME';
         $lines[] = '';
+        // Batch 21: auto chapters as comment lines (source timecode
+        // + the title the transcript gave them). A chapter is only
+        // ever listed, never an event — the timeline is the clips.
+        foreach (self::chapters($job) as $chapter) {
+            $lines[] = '* CHAPTER '.self::timecode((float) $chapter['start'], $fps)
+                .' '.str_replace(["\r", "\n"], ' ', (string) $chapter['title']);
+        }
+        if (self::chapters($job) !== []) {
+            $lines[] = '';
+        }
 
         $recordCursor = 0.0;
         foreach ($clips as $index => $clip) {
@@ -232,6 +273,7 @@ class EdlBuilder
         $xml[] = '          <spine>';
 
         $offset = 0.0;
+        $windows = [];
         foreach ($clips as $clip) {
             $start = (float) $clip->start_seconds;
             $end = (float) $clip->end_seconds;
@@ -240,10 +282,37 @@ class EdlBuilder
                 : $end - $start;
             $name = 'Clip #'.$clip->id.' — '.($clip->title ?? '');
             $xml[] = '            <asset-clip ref="r2" name="'.self::xmlEscape($name).'" offset="'.self::framesValue($offset, $fps).'" start="'.self::framesValue($start, $fps).'" duration="'.self::framesValue($duration, $fps).'"/>';
+            $windows[] = ['start' => $start, 'end' => $end, 'offset' => $offset];
             $offset += $duration;
         }
 
         $xml[] = '          </spine>';
+        // Batch 21: auto chapters as sequence markers. A chapter's
+        // source time is mapped onto the sequence offset where that
+        // chapter's content first appears in the rendered clips — the
+        // chapter start, or the clip's start when the chapter began
+        // before the clip but runs into it. A chapter with no content
+        // in any clip (cut out of the selection) gets no marker —
+        // a marker is never invented at a wrong spot.
+        foreach (self::chapters($job) as $chapter) {
+            $sequenceOffset = null;
+            foreach ($windows as $window) {
+                // The marker sits where the chapter's content first
+                // appears in the sequence: the chapter start when it
+                // falls inside a clip, or the clip's own start when
+                // the chapter began before the clip but runs into it.
+                // Either way it is a real moment of that chapter in
+                // the sequence — never an invented position.
+                if ($chapter['end'] > $window['start'] && $chapter['start'] < $window['end']) {
+                    $sequenceOffset = $window['offset'] + max(0.0, $chapter['start'] - $window['start']);
+                    break;
+                }
+            }
+            if ($sequenceOffset === null) {
+                continue;
+            }
+            $xml[] = '          <marker start="'.self::framesValue($sequenceOffset, $fps).'" duration="1/'.$fps.'s" value="'.self::xmlEscape($chapter['title']).'"/>';
+        }
         $xml[] = '        </sequence>';
         $xml[] = '      </project>';
         $xml[] = '    </event>';

@@ -15,7 +15,7 @@ import {
   listLaravelProjects,
   updateLaravelProject,
 } from '../lib/api'
-import type { CaptionTranslation, ClipLayout, OstLanguage } from '../lib/jobs'
+import type { CaptionLanguage, CaptionTranslation, ClipLayout, OstLanguage } from '../lib/jobs'
 
 /**
  * Project store — Phase 2.
@@ -135,7 +135,8 @@ export interface ClipSpec {
    * derives them at creation. */
   layout: ClipLayout
   quality: 'draft' | 'standard' | 'high'
-  captionsLanguage: 'english' | 'roman_urdu' | 'hindi' | 'auto'
+  /** Batch 21: the full Whisper set (legacy words + ISO codes). */
+  captionsLanguage: CaptionLanguage
   captionStyle: string
   ostLanguage: OstLanguage
   contentType:

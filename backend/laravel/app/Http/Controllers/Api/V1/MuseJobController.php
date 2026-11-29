@@ -417,6 +417,15 @@ class MuseJobController extends Controller
             'title_suggestion' => ['sometimes', 'nullable', 'string', 'max:120'],
             'hashtags' => ['sometimes', 'nullable', 'array', 'max:10'],
             'hashtags.*' => ['string', 'max:30'],
+            // Batch 21: auto chapters derived from the job's own
+            // transcript. Stored with the final Ready report; a
+            // silent job sends none. Each chapter is {start, end,
+            // title} in source seconds; a malformed chapter is a
+            // 422, never a stored guess.
+            'chapters' => ['sometimes', 'nullable', 'array', 'max:100'],
+            'chapters.*.start' => ['required_with:chapters', 'numeric', 'min:0'],
+            'chapters.*.end' => ['required_with:chapters', 'numeric', 'min:0'],
+            'chapters.*.title' => ['required_with:chapters', 'string', 'max:120'],
         ]);
 
         $public = strtolower($validated['status']);
@@ -445,6 +454,25 @@ class MuseJobController extends Controller
         }
         if (array_key_exists('hashtags', $validated)) {
             $job->hashtags = $validated['hashtags'];
+            $needsSave = true;
+        }
+        // Batch 21: auto chapters ride the same way. A chapter
+        // with no usable times or title is dropped here (same rule
+        // as the export normaliser), never stored as a guess.
+        if (array_key_exists('chapters', $validated)) {
+            $job->chapters = collect($validated['chapters'] ?? [])
+                ->filter(fn ($c) => is_array($c)
+                    && isset($c['start'], $c['end'], $c['title'])
+                    && is_numeric($c['start']) && is_numeric($c['end'])
+                    && (float) $c['end'] > (float) $c['start']
+                    && trim((string) $c['title']) !== '')
+                ->map(fn ($c) => [
+                    'start' => (float) $c['start'],
+                    'end' => (float) $c['end'],
+                    'title' => trim((string) $c['title']),
+                ])
+                ->values()
+                ->all();
             $needsSave = true;
         }
         if ($needsSave) {

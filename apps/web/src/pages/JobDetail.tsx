@@ -718,6 +718,64 @@ function SuggestionsCard({ job }: { job: Job }) {
 }
 
 /**
+ * Batch 21: auto chapters — derived from the job's own transcript
+ * (segment boundaries, titles from the speaker's own words, never
+ * invented). Shown when the job has any; a Ready job with no
+ * chapters and no speech says so honestly; a job rendered before
+ * chapters existed shows nothing. Copy all gives the list as
+ * "mm:ss Title" lines, ready to paste into a video description.
+ */
+function ChaptersCard({ job }: { job: Job }) {
+  const chapters = Array.isArray(job.chapters) ? job.chapters : []
+  if (chapters.length === 0) {
+    if (job.status !== 'ready') return null
+    if (job.chapters === undefined) return null
+    const anySpeech = job.clips.some(
+      (c) => c.transcript_excerpt != null && c.transcript_excerpt !== '',
+    )
+    if (anySpeech) return null
+    return (
+      <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <h2 className="text-lg font-semibold text-white">Chapters</h2>
+        <p className="mt-2 text-sm text-[var(--color-text-muted)]">
+          No chapters — this clip has no speech.
+        </p>
+      </section>
+    )
+  }
+  const allText = chapters
+    .map((c) => `${formatDuration(c.start)} ${c.title}`)
+    .join('\n')
+  return (
+    <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-white">Chapters</h2>
+          <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+            From this job&apos;s own transcript — titles are the speaker&apos;s
+            own words. Also in the EDL / FCP XML export.
+          </p>
+        </div>
+        <CopyButton text={allText} label="Copy all" />
+      </div>
+      <ol className="mt-4 space-y-2">
+        {chapters.map((chapter, i) => (
+          <li key={`${chapter.start}-${i}`} className="flex items-baseline gap-3 text-sm">
+            <span className="shrink-0 font-mono text-xs text-brand-light">
+              {formatDuration(chapter.start)}
+            </span>
+            <span className="min-w-0 flex-1 text-white">{chapter.title}</span>
+            <span className="shrink-0 text-xs text-[var(--color-text-muted)]">
+              {formatDuration(chapter.end)}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+/**
  * Batch 12: one clip's attached post caption — the title, caption
  * and hashtags to post with the clip, with Copy buttons. Labelled
  * "Campaign required" when the caption came from the campaign's
@@ -2345,6 +2403,7 @@ export function JobDetailPage() {
           {/* Batch 4: title + hashtag suggestions from this job's own
               transcript (or the honest "no speech" line). */}
           <SuggestionsCard job={job} />
+          <ChaptersCard job={job} />
 
           {/* Clips — best viral score first so the strongest clip is on top */}
           <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
