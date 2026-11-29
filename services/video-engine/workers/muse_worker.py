@@ -537,6 +537,15 @@ def resolve_colour_grade(settings: dict, source: Path, start: float,
 LOOP_MATCH_WINDOW_S = 1.0
 #: Step between candidate end times when searching for the match.
 LOOP_MATCH_STEP_S = 0.25
+#: Render slop reserved inside the exact-mode clamp (seconds).
+#: The loop match used to stop at target ± DURATION_TOLERANCE
+#: (0.6s), but the render itself loses a little duration to
+#: ffmpeg cutting/re-encoding (0.13s observed on job 117: a
+#: 19.44s window rendered as a 19.31s file, which then failed
+#: validate_clip's ±0.6s check and killed the whole job). The
+#: exact-mode clamp below therefore stops 0.25s inside the
+#: tolerance, so the rendered file still passes with room to spare.
+LOOP_MATCH_RENDER_MARGIN_S = 0.25
 #: Audio fade baked at each end of a loop-perfect clip (seconds).
 LOOP_FADE_S = 0.3
 
@@ -576,8 +585,11 @@ def match_loop_end(source: Path, start: float, end: float, settings: dict,
 
     Returns (new_end, matched). The search runs within ±1.0s of the
     current end AND inside the duration-mode bounds (exact: target ±
-    0.6s; minimum: [target, max]; maximum: [min, target]) and the
-    source, so the adjusted window still passes validate_clip.
+    0.6s less a 0.25s render margin — the render itself loses a
+    little duration, so stopping at the full tolerance would let
+    the rendered file fail validate_clip; minimum: [target, max];
+    maximum: [min, target]) and the source, so the adjusted window
+    still passes validate_clip.
     (end, False) when the start frame cannot be read, no candidate
     frame can be read, or the current end is already the closest —
     the end is left alone rather than moved blindly.
@@ -589,8 +601,15 @@ def match_loop_end(source: Path, start: float, end: float, settings: dict,
     max_s = settings.get("duration_max_seconds")
     max_s = float(max_s) if max_s not in (None, "") else None
     if mode == "exact":
-        lo = start + target - DURATION_TOLERANCE
-        hi = start + target + DURATION_TOLERANCE
+        # Reserve the render margin inside the tolerance: a window
+        # at target - 0.6s renders ~0.1-0.15s shorter and fails
+        # validate_clip (job 117). Only the exact clamp needs it —
+        # minimum/maximum bounds are one-sided and the render loss
+        # cannot push a window below its minimum by more than the
+        # loss itself, which the tolerance already absorbs.
+        exact_slack = DURATION_TOLERANCE - LOOP_MATCH_RENDER_MARGIN_S
+        lo = start + target - exact_slack
+        hi = start + target + exact_slack
     elif mode == "minimum":
         lo = start + target
         hi = start + max_s if max_s else start + target + LOOP_MATCH_WINDOW_S
@@ -1551,6 +1570,42 @@ class JobApi:
             )
         data = resp.json()
         return data.get("rerender", data)
+
+    def get_stock_key(self, job_id) -> tuple[bool, str]:
+        """Batch 19: the job owner's Pexels API key (or not-configured).
+
+        Called lazily, only when the job has B-roll on. A non-200
+        (e.g. an old backend without the route) is "not configured",
+        never an error — the job falls back to no B-roll honestly.
+        The key value is never logged.
+        """
+        try:
+            resp = self._request("GET", f"/muse/jobs/{job_id}/stock-key")
+        except Exception:  # noqa: BLE001 - unreachable backend = no key
+            return False, ""
+        if resp.status_code != 200:
+            return False, ""
+        data = resp.json()
+        if not data.get("configured"):
+            return False, ""
+        return True, (data.get("api_key") or "")
+
+    def upload_transcript(self, job_id, segments: list[dict]) -> None:
+        """Batch 19: store the Whisper transcript on the job, for the
+        transcript editor. Best-effort from the caller's side — a
+        failure here never fails the job. Segments are capped at
+        5000 (the backend's limit); word timings ride along so the
+        editor can cut word by word."""
+        if not segments:
+            return
+        payload = {"segments": segments[:5000]}
+        resp = self._request(
+            "POST", f"/muse/jobs/{job_id}/transcript", json=payload)
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(
+                f"Upload transcript for job {job_id} failed: "
+                f"HTTP {resp.status_code}: {resp.text[:300]}"
+            )
 
     def upload_replacement_clip(self, clip_id, clip_path: Path, rerender_id,
                                 thumbnail: Path | None = None,
@@ -2804,6 +2859,189 @@ def _series_clip_title(series: tuple[int, str | None], index: int,
     if ratio_count > 1:
         label += f" ({ratio})"
     return label
+
+
+# ---------------------------------------------------------------------------
+# Batch 19 — prompt moment search (ClipAnything-style)
+# ---------------------------------------------------------------------------
+# Deterministic keyword + stem overlap on the Whisper segments the
+# worker already has — NO new LLM call, free and repeatable. The user
+# types a moment ("funny part", "the hook"); the worker builds clips
+# around the best-matching sentence units, using the same duration-mode
+# window rules as select_highlights. An empty prompt means exactly
+# today's auto-selection (the caller never calls this then). A prompt
+# that matches nothing returns [] and the caller falls back to
+# select_highlights with an honest note line.
+_PROMPT_STOPWORDS = frozenset({
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "is",
+    "it", "this", "that", "with", "for", "from", "by", "as", "are",
+    "was", "were", "be", "been", "i", "you", "he", "she", "we", "they",
+    "my", "your", "his", "her", "our", "their", "me", "him", "us",
+    "them", "so", "but", "if", "when", "where", "what", "which", "who",
+    "how", "part", "moment", "clip", "bit", "scene", "thing", "one",
+})
+
+
+def _prompt_stem(word: str) -> str:
+    """A naive stem for prompt matching: lowercased, trailing
+    'ing'/'ed'/'es'/'s' stripped when the word stays >= 3 chars.
+    "climbing" and "climb" match; "funny" stays "funny"."""
+    w = word.lower()
+    for suffix in ("ing", "ed", "es"):
+        if len(w) > len(suffix) + 2 and w.endswith(suffix):
+            w = w[: -len(suffix)]
+            break
+    if len(w) > 3 and w.endswith("s"):
+        w = w[:-1]
+    return w
+
+
+def _prompt_keywords(prompt: str) -> list[str]:
+    """The matchable words of a prompt: split on non-letters,
+    stemmed, stopwords dropped, order kept, duplicates removed.
+    Returns [] when nothing matchable remains (e.g. "the")."""
+    seen: list[str] = []
+    for raw in re.split(r"[^a-zA-Z]+", prompt):
+        if not raw:
+            continue
+        stem = _prompt_stem(raw)
+        if stem in _PROMPT_STOPWORDS or len(stem) < 2:
+            continue
+        if stem not in seen:
+            seen.append(stem)
+    return seen
+
+
+def _segment_prompt_score(text: str, keywords: list[str], prompt: str) -> float:
+    """How well one transcript unit matches the prompt, 0–1: the
+    fraction of prompt keywords whose stem appears in the unit's
+    words, plus a 0.25 bonus (capped at 1.0) when the whole prompt
+    phrase appears verbatim in the unit."""
+    if not keywords:
+        return 0.0
+    stems = {_prompt_stem(w) for w in re.split(r"[^a-zA-Z]+", text) if w}
+    hits = sum(1 for k in keywords if k in stems)
+    score = hits / len(keywords)
+    if prompt.strip().lower() in text.lower():
+        score = min(1.0, score + 0.25)
+    return round(score, 4)
+
+
+def select_prompt_clips(segments: list[dict], source_duration: float,
+                        settings: dict) -> list[dict]:
+    """Clips built around the moments best matching settings'
+    moment_prompt. Each returned clip carries score = the prompt-match
+    fraction (0–1), reason naming the prompt + its timestamp, and
+    signals ["prompt_match"]. Windows follow the same duration-mode
+    rules as select_highlights (exact lands on target, minimum/maximum
+    honour both bounds, sentence-end snap where the mode allows it).
+    Returns [] when no unit matches — the caller falls back to
+    auto-selection. Windows are returned in start order."""
+    prompt = (settings.get("moment_prompt") or "").strip()
+    keywords = _prompt_keywords(prompt)
+    if not keywords:
+        return []
+    count = int(settings.get("clip_count", 3))
+    mode = (settings.get("duration_mode") or "exact").lower()
+    target = float(settings.get("duration_seconds", 30))
+    min_s = settings.get("duration_min_seconds")
+    min_s = float(min_s) if min_s not in (None, "") else None
+    max_s = settings.get("duration_max_seconds")
+    max_s = float(max_s) if max_s not in (None, "") else None
+    lead = float(settings.get("lead_seconds", 0.5))
+    tail = float(settings.get("tail_seconds", 0.5))
+
+    units = _sentences(segments)
+    scored: list[tuple[float, int]] = []
+    for i, unit in enumerate(units):
+        score = _segment_prompt_score(unit["text"], keywords, prompt)
+        if score > 0:
+            scored.append((score, i))
+    if not scored:
+        return []
+    # Best match first; ties go to the earlier moment.
+    scored.sort(key=lambda item: (-item[0], units[item[1]]["start"]))
+
+    chosen: list[dict] = []
+    for score, i in scored:
+        if len(chosen) >= count:
+            break
+        start = max(0.0, units[i]["start"] - lead)
+        end = units[i]["end"]
+        j = i
+        while j < len(units):
+            u = units[j]
+            end = u["end"]
+            span = (end + tail) - start
+            if mode in ("exact", "maximum") and span >= target:
+                break
+            if mode == "minimum" and span >= target and j > i:
+                break
+            j += 1
+            if mode == "minimum" and span >= target:
+                break
+        window_end = end + tail
+        span = window_end - start
+        if mode == "exact":
+            if span > target:
+                window_end = start + target
+                span = target
+            elif span < target:
+                room_after = source_duration - window_end
+                need = target - span
+                extend_after = min(room_after, need)
+                window_end += extend_after
+                need -= extend_after
+                start = max(0.0, start - need)
+                span = window_end - start
+                if span < target - DURATION_TOLERANCE:
+                    continue
+        elif mode == "minimum":
+            if span < target:
+                continue
+            if max_s and span > max_s + DURATION_TOLERANCE:
+                window_end = start + max_s
+                span = max_s
+        elif mode == "maximum":
+            if span > target + DURATION_TOLERANCE:
+                window_end = start + target
+                span = target
+        snapped_end, moved = _snap_end_to_sentence(units, window_end, start, tail)
+        if moved:
+            snapped_span = snapped_end - start
+            snap_ok = (
+                (mode == "minimum" and snapped_span >= target
+                 and (not max_s or snapped_span <= max_s + DURATION_TOLERANCE))
+                or (mode == "maximum"
+                    and snapped_span <= target + DURATION_TOLERANCE
+                    and (not min_s or snapped_span >= min_s - DURATION_TOLERANCE))
+            )
+            if snap_ok:
+                window_end = snapped_end
+                span = snapped_span
+        if window_end > source_duration + 1e-6:
+            window_end = source_duration
+            span = window_end - start
+            if mode in ("exact", "minimum") and span < target - DURATION_TOLERANCE:
+                continue
+        if mode == "maximum" and min_s and span < min_s - DURATION_TOLERANCE:
+            continue
+        if span <= 0:
+            continue
+        if any(not (window_end <= c["start"] or start >= c["end"]) for c in chosen):
+            continue  # overlaps a better-matching window already chosen
+        chosen.append({
+            "start": round(start, 3), "end": round(window_end, 3),
+            "duration": round(span, 3),
+            "score": score,
+            "reason": (f"Prompt match — “{prompt}” at {_fmt_mmss(start)}."),
+            "text": " ".join(u["text"] for u in units[i:j + 1])[:300],
+            "signals": ["prompt_match"],
+            "coverage": speech_coverage(units, start, window_end),
+            "score_breakdown": None,
+        })
+    chosen.sort(key=lambda c: c["start"])
+    return chosen
 
 
 def select_highlights(segments: list[dict], source_duration: float,
@@ -4406,6 +4644,15 @@ def rewrite_clip_hook(segments: list[dict], clip: dict,
     must never fail the clip or the job. A required campaign OST
     always wins (the user's verbatim text is never rewritten).
     """
+    if _is_campaign_job(settings):
+        # Batch 19: a campaign job follows its brief only — the
+        # AI rewrite is an extra the brief did not ask for. This
+        # check comes FIRST (before the toggle check) because the
+        # campaign guard already forced the toggle off; the reason
+        # IS stored so the job page's AI card says why it skipped.
+        reason = "Campaign job — brief rules only, AI hook rewrite skipped"
+        clip["_ai_fallback_reason"] = reason
+        return reason
     if not _feature_on(settings, "ai_hook_rewrite"):
         # Deliberately off — nothing to explain, so no fallback
         # reason is stored (the note stays silent about it).
@@ -4451,6 +4698,114 @@ def _campaign_parsed(settings: dict) -> dict:
     disagree about what the brief said."""
     parsed = settings.get("campaign_parsed")
     return parsed if isinstance(parsed, dict) else {}
+
+
+# ---------------------------------------------------------------------------
+# Batch 19 — campaign-strict guard (user rule, 2026-11-29)
+# ---------------------------------------------------------------------------
+# A CAMPAIGN job follows its brief ONLY: the system adds nothing extra
+# on its own, nothing over-cheesy. A SELF job (no brief) gets every
+# enhancement freely. The guard normalises the settings at the top of
+# process_job AND process_rerender, so every downstream _feature_on /
+# settings read sees the forced-off values — no feature has to check
+# for campaigns itself. Neutral quality (stabilization, denoise/voice
+# cleanup, encoding/quality tiers, colour grading, face tracking /
+# auto-zoom as framing) and brief-mandated captions are NEVER touched
+# by the guard. The returned skipped list names only the extras the
+# guard actually turned off (an already-off toggle is not listed);
+# the job note leads with it, honestly.
+_CAMPAIGN_GUARD_LABELS = {
+    "ai_hook_rewrite": "AI hook rewrite",
+    "b_roll": "B-roll",
+    "pattern_interrupts": "pattern interrupts",
+    "loop_perfect": "loop-perfect",
+    "dynamic_headline": "dynamic headlines",
+    "emotion_emphasis": "emotion emphasis",
+    "scroll_stopper": "scroll-stopper first frame",
+}
+# The music-bed suppression reason (shared by _download_music_bed and
+# process_job so the skipped list stays honest about WHY no bed mixed).
+CAMPAIGN_MUSIC_BED_NOTE = (
+    "campaign job — brief does not ask for a music bed, so none was mixed")
+
+
+def _is_campaign_job(settings: dict) -> bool:
+    """A job counts as a campaign job when it has a campaign brief —
+    the brief text itself, or the backend's parse of it. job_type
+    alone is not enough: an old campaign job without a stored brief
+    has nothing to be strict about."""
+    brief = (settings.get("campaign_brief")
+             or settings.get("campaign_requirements") or "")
+    return bool(str(brief).strip()) or bool(_campaign_parsed(settings))
+
+
+def _brief_asks_broll(settings: dict) -> bool:
+    """Does the brief explicitly ask for B-roll / cutaway stock?
+    A mention counts only when no negation sits near it (\"no
+    B-roll\", \"B-roll is not allowed\", \"without B-roll\" do NOT
+    count)."""
+    brief = (settings.get("campaign_brief")
+             or settings.get("campaign_requirements") or "")
+    for line in str(brief).splitlines():
+        low = line.lower()
+        match = re.search(r"\bb[-\s]?roll\b", low)
+        if not match:
+            continue
+        window = low[max(0, match.start() - 25):match.end() + 25]
+        if re.search(r"\b(no|not|without|never|don't|doesn't|do not|avoid)\b", window):
+            continue
+        return True
+    return False
+
+
+def _brief_requires_music(settings: dict) -> bool:
+    """Does the brief explicitly REQUIRE background music? The
+    parser's music_allowed=False (\"background music NOT ALLOWED\")
+    is definitely NOT required; otherwise only an explicit
+    requirement phrase counts — a vague \"music\" mention does not."""
+    if _campaign_parsed(settings).get("music_allowed") is False:
+        return False
+    brief = (settings.get("campaign_brief")
+             or settings.get("campaign_requirements") or "")
+    low = str(brief).lower()
+    return bool(re.search(
+        r"(background music (required|must|needed)|add background music"
+        r"|include background music|music bed (required|must))", low))
+
+
+def apply_campaign_guard(settings: dict) -> tuple[dict, list[str]]:
+    """Normalise one job's settings for a campaign job. Returns
+    (guarded_settings, skipped_labels). A self job (no brief) comes
+    back unchanged with an empty list. Music bed is NOT in the list
+    here: the bed is a file, and only process_job knows whether one
+    existed — it appends \"music bed\" itself when the guard
+    suppressed a real bed (see CAMPAIGN_MUSIC_BED_NOTE)."""
+    if not _is_campaign_job(settings):
+        return dict(settings), []
+    guarded = dict(settings)
+    skipped: list[str] = []
+    # ON-by-default extras (a missing key means ON, like the worker
+    # treats them) + OFF-by-default ones (loop-perfect, B-roll).
+    defaults_on = {
+        "ai_hook_rewrite": True, "pattern_interrupts": True,
+        "dynamic_headline": True, "emotion_emphasis": True,
+        "scroll_stopper": True,
+    }
+    for key, label in _CAMPAIGN_GUARD_LABELS.items():
+        if key == "b_roll" and _brief_asks_broll(settings):
+            continue  # the brief explicitly asked for it
+        on = guarded.get(key, defaults_on.get(key, False))
+        if key in ("loop_perfect", "b_roll"):
+            on = bool(on)
+        else:
+            on = _feature_on(guarded, key)
+        if on:
+            skipped.append(label)
+        guarded[key] = False
+    if (settings.get("sfx") or "none").lower() != "none":
+        skipped.append("SFX")
+    guarded["sfx"] = "none"
+    return guarded, skipped
 
 
 def parse_required_hashtags(raw: str | None) -> list[str]:
@@ -7521,6 +7876,9 @@ def render_clip(source: Path, clip: dict, settings: dict,
     duration = end - start
     stats = {"silence_trimmed": 0.0, "fillers_cut": 0, "zoom_moments": 0,
              "face_tracked": False, "face_fallback": None, "cleaning_skipped": None,
+             # Batch 19: seconds removed by the transcript editor
+             # (0.0 when no edit was requested).
+             "transcript_cut_seconds": 0.0,
              # Batch 7: whole-clip on-screen text (see the OST block
              # below); the job note reads these, never the settings.
              "ost_persistent": False, "ost_animation": "none",
@@ -7598,41 +7956,58 @@ def render_clip(source: Path, clip: dict, settings: dict,
         _feature_on(settings, "silence_removal")
         or _feature_on(settings, "filler_removal")) \
         and not clip.get("_exact_window")
+    # Batch 19: transcript-editor cuts — the [start, end] source-time
+    # spans the user deleted in the editor. They merge into the
+    # cleaning cuts (so captions re-map through them too) but the
+    # duration gate below is SKIPPED for them: a transcript edit
+    # deliberately shortens the clip, and the caller validates
+    # against the new duration. They apply even for exact windows
+    # (manual/series re-renders) and even when silence/filler
+    # cleaning is off — the user asked for those words to go.
+    t_cuts = merge_cuts([
+        (float(s), float(e))
+        for s, e in (clip.get("_transcript_cuts") or [])])
+    if t_cuts:
+        stats["transcript_cut_seconds"] = round(
+            sum(e - s for s, e in t_cuts), 2)
+    cstats: dict = {}
     if do_clean:
         cuts, cstats = compute_clip_cuts(source, segments, start, end, settings)
-        if cuts:
-            cleaned_dur = duration - sum(e - s for s, e in cuts)
-            if not _cleaning_keeps_duration(cleaned_dur, settings):
-                stats["cleaning_skipped"] = (
-                    f"cleaning would leave {cleaned_dur:.1f}s "
-                    f"(target {float(settings.get('duration_seconds', 30)):.0f}s)")
-                log.info("Clip %.1f-%.1fs: %s; rendering uncleaned.",
-                         start, end, stats["cleaning_skipped"])
+    if t_cuts:
+        cuts = merge_cuts(cuts + t_cuts)
+    if cuts:
+        cleaned_dur = duration - sum(e - s for s, e in cuts)
+        if not t_cuts and not _cleaning_keeps_duration(cleaned_dur, settings):
+            stats["cleaning_skipped"] = (
+                f"cleaning would leave {cleaned_dur:.1f}s "
+                f"(target {float(settings.get('duration_seconds', 30)):.0f}s)")
+            log.info("Clip %.1f-%.1fs: %s; rendering uncleaned.",
+                     start, end, stats["cleaning_skipped"])
+            cuts = []
+        else:
+            try:
+                cleaned_path = job_dir / f"clip_{uuid.uuid4().hex}_cleaned.mp4"
+                clean_clip_segment(source, start, end, cuts, cleaned_path,
+                                   quality=settings.get("quality"))
+                render_source = cleaned_path
+                render_start, render_end = 0.0, cleaned_dur
+                render_duration = cleaned_dur
+                render_segments = remap_segments(segments, start, cuts)
+                stats["silence_trimmed"] = cstats.get("cut_seconds", 0.0)
+                stats["fillers_cut"] = cstats.get("fillers_cut", 0)
+                log.info("Clip %.1f-%.1fs: cleaned %.2fs -> %.2fs "
+                         "(trimmed %.2fs, %d filler(s) cut).",
+                         start, end, duration, cleaned_dur,
+                         stats["silence_trimmed"], stats["fillers_cut"])
+            except Exception as clean_exc:  # noqa: BLE001 - cleaning never fails the clip
+                log.warning("Clip %.1f-%.1fs: cleaning failed (%s); "
+                            "rendering the uncleaned window.",
+                            start, end, clean_exc)
+                stats["cleaning_skipped"] = f"cleaning failed ({clean_exc})"
                 cuts = []
-            else:
-                try:
-                    cleaned_path = job_dir / f"clip_{uuid.uuid4().hex}_cleaned.mp4"
-                    clean_clip_segment(source, start, end, cuts, cleaned_path,
-                                       quality=settings.get("quality"))
-                    render_source = cleaned_path
-                    render_start, render_end = 0.0, cleaned_dur
-                    render_duration = cleaned_dur
-                    render_segments = remap_segments(segments, start, cuts)
-                    stats["silence_trimmed"] = cstats.get("cut_seconds", 0.0)
-                    stats["fillers_cut"] = cstats.get("fillers_cut", 0)
-                    log.info("Clip %.1f-%.1fs: cleaned %.2fs -> %.2fs "
-                             "(trimmed %.2fs, %d filler(s) cut).",
-                             start, end, duration, cleaned_dur,
-                             stats["silence_trimmed"], stats["fillers_cut"])
-                except Exception as clean_exc:  # noqa: BLE001 - cleaning never fails the clip
-                    log.warning("Clip %.1f-%.1fs: cleaning failed (%s); "
-                                "rendering the uncleaned window.",
-                                start, end, clean_exc)
-                    stats["cleaning_skipped"] = f"cleaning failed ({clean_exc})"
-                    cuts = []
-                    render_source, render_start, render_end = source, start, end
-                    render_segments = segments
-                    render_duration = duration
+                render_source, render_start, render_end = source, start, end
+                render_segments = segments
+                render_duration = duration
 
     # The headline reads the clip window, so it gets a render-time view
     # of the clip (0-based on the cleaned timeline, source-time when
@@ -8720,6 +9095,285 @@ def download_brand_assets(api: "JobApi", brand_assets: dict | None,
     return assets
 
 
+# ---------------------------------------------------------------------------
+# Batch 19 — B-roll (free Pexels stock footage, default OFF)
+# ---------------------------------------------------------------------------
+# When the job toggle is on, the worker overlays real Pexels stock
+# footage full-frame over 1–2 short mid-clip segments (the hook stays
+# clean, the original audio continues untouched). The stock keyword
+# comes from the clip's own transcript; the Pexels key is the user's
+# own free key (env PEXELS_API_KEY, else the saved key fetched over
+# the muse stock-key endpoint — only when B-roll is on). No key, no
+# stock found, or any failure: the clip renders WITHOUT B-roll and
+# the job note says why. Never a placeholder, never colour bars
+# presented as footage, never a hardcoded key. PEXELS_API_URL
+# overrides the search base (tests + mock proofs only).
+_BROLL_STOPWORDS = frozenset({
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "is",
+    "it", "this", "that", "with", "for", "from", "by", "as", "are",
+    "was", "were", "be", "been", "i", "you", "he", "she", "we", "they",
+    "my", "your", "his", "her", "our", "their", "me", "him", "us",
+    "them", "so", "but", "if", "when", "where", "what", "which", "who",
+    "how", "there", "here", "just", "like", "get", "got", "really",
+    "yeah", "okay", "well", "now", "then", "very", "much", "more",
+})
+
+
+def _broll_segments(duration: float) -> list[tuple[float, float]]:
+    """The clip-relative spans to overlay stock on: 1 segment for a
+    short clip, 2 for a long one (>= 30s). Each 2–3s, inside the
+    middle of the clip — never the first 1.5s (the hook stays clean)
+    — and together at most 40% of the clip. [] when the clip is too
+    short (< 6s) for a cutaway to make sense."""
+    if duration < 6.0:
+        return []
+    seg_len = 3.0 if duration >= 12.0 else 2.0
+    mid = duration / 2.0
+    first = (max(1.5, mid - seg_len / 2.0), max(1.5, mid - seg_len / 2.0) + seg_len)
+    if duration < 30.0:
+        return [first]
+    second_start = min(duration - seg_len - 0.5, duration * 0.75)
+    second = (second_start, second_start + seg_len)
+    if second[0] <= first[1]:
+        return [first]
+    return [first, second]
+
+
+def _broll_keywords(clip: dict) -> list[str]:
+    """The clip's top content words (from its own transcript) as the
+    stock search query — up to 2 words, most frequent first. [] when
+    the clip has no usable words (then no search is attempted)."""
+    counts: dict[str, int] = {}
+    for raw in re.split(r"[^a-zA-Z]+", clip.get("text") or ""):
+        word = raw.lower()
+        if len(word) < 3 or word in _BROLL_STOPWORDS:
+            continue
+        counts[word] = counts.get(word, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [word for word, _ in ranked[:2]]
+
+
+def _pexels_search(key: str, query: str, orientation: str
+                   ) -> tuple[list[dict] | None, str | None]:
+    """One Pexels video search. Returns (videos, None) or
+    (None, reason). The key travels only in the Authorization header
+    and is never logged. PEXELS_API_URL overrides the search base
+    (mock proofs)."""
+    base = os.environ.get("PEXELS_API_URL", "https://api.pexels.com").rstrip("/")
+    params = urllib.parse.urlencode(
+        {"query": query, "orientation": orientation, "per_page": 5})
+    url = f"{base}/videos/search?{params}"
+    req = urllib.request.Request(url, headers={"Authorization": key,
+                                              "Accept": "application/json"},
+                                 method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return None, "Pexels rejected the saved key (401)"
+        return None, f"Pexels search failed (HTTP {exc.code})"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return None, f"Pexels search unreachable ({exc.__class__.__name__})"
+    except (ValueError, UnicodeDecodeError):
+        return None, "Pexels returned an unreadable response"
+    videos = data.get("videos") if isinstance(data, dict) else None
+    if not isinstance(videos, list):
+        return None, "Pexels returned an unexpected response"
+    return videos, None
+
+
+def _pick_stock_file(video: dict, target_h: int
+                     ) -> tuple[str | None, str | None]:
+    """The best downloadable MP4 file of one Pexels video: the
+    smallest file at least as tall as the target, else the tallest
+    available. Returns (file_url, page_url) or (None, None)."""
+    files = [f for f in (video.get("video_files") or [])
+             if isinstance(f, dict) and f.get("file_type") == "video/mp4"
+             and f.get("link")]
+    if not files:
+        return None, None
+    files.sort(key=lambda f: int(f.get("height") or 0))
+    tall_enough = [f for f in files if int(f.get("height") or 0) >= target_h]
+    chosen = tall_enough[0] if tall_enough else files[-1]
+    return chosen["link"], video.get("url")
+
+
+def _download_url(url: str, dest: Path, timeout: int = 120) -> Path:
+    """Download a URL to disk (stock footage file — no key needed).
+    Raises on failure; the caller treats it as 'no stock'."""
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest, "wb") as fh:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                fh.write(chunk)
+    if not dest.exists() or dest.stat().st_size == 0:
+        raise RuntimeError("Downloaded stock file is empty.")
+    return dest
+
+
+def _broll_context(api: "JobApi", job: dict, job_dir: Path) -> dict:
+    """The per-job B-roll state: the Pexels key (env first, else the
+    saved key over the muse endpoint) + a per-query stock cache.
+    {"key": str|None, "reason": str|None, "cache": {}} — reason is
+    set when no key is available, for the job note."""
+    ctx: dict = {"key": None, "reason": None, "cache": {}}
+    env_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    if env_key:
+        ctx["key"] = env_key
+        return ctx
+    configured, key = api.get_stock_key(job["id"])
+    if configured and key:
+        ctx["key"] = key
+    else:
+        ctx["reason"] = (
+            "no Pexels key configured — save a free key in "
+            "Settings → Stock footage")
+    return ctx
+
+
+def _fetch_stock(ctx: dict, keywords: list[str], ratio: str, job_dir: Path,
+                 target_h: int) -> tuple[dict | None, str | None]:
+    """Find + download stock footage for one clip's keywords.
+    Returns ({"path", "page_url", "file_url"}, None) or
+    (None, reason). One search per (query, orientation) per job —
+    the cache reuses the same stock across clips with the same
+    keywords. A first search with no results retries once with the
+    first keyword only (broader); a still-empty result is an honest
+    miss, never a generic fallback query."""
+    if not keywords:
+        return None, "no keywords in this clip's transcript"
+    orientation = "portrait" if ratio in ("9:16", "4:5") else (
+        "landscape" if ratio == "16:9" else "square")
+    query = " ".join(keywords[:2])
+    cache_key = (query, orientation)
+    if cache_key in ctx["cache"]:
+        return ctx["cache"][cache_key]
+    result: tuple[dict | None, str | None] = (None, "no stock footage found")
+    for attempt_query in (query, keywords[0]):
+        videos, error = _pexels_search(ctx["key"], attempt_query, orientation)
+        if error is not None:
+            result = (None, error)
+            break
+        for video in videos or []:
+            file_url, page_url = _pick_stock_file(video, target_h)
+            if not file_url:
+                continue
+            safe = re.sub(r"[^A-Za-z0-9_-]", "_",
+                          f"{video.get('id') or 'stock'}")[:40]
+            dest = job_dir / f"stock_{safe}.mp4"
+            try:
+                if not dest.exists():
+                    _download_url(file_url, dest)
+                info = _probe_video_info(dest)
+            except Exception as exc:  # noqa: BLE001 - one bad file never fails the job
+                log.warning("B-roll stock download failed (%s); trying the next video.",
+                            exc)
+                continue
+            if info is None or info["duration"] < 2.0:
+                continue
+            result = ({"path": dest, "page_url": page_url,
+                       "file_url": file_url}, None)
+            break
+        if result[0] is not None:
+            break
+        if attempt_query == keywords[0]:
+            break
+        log.info("B-roll: no stock for %r; retrying with %r.",
+                 attempt_query, keywords[0])
+    ctx["cache"][cache_key] = result
+    return result
+
+
+def _apply_broll_overlay(clip_path: Path, stock_path: Path,
+                         segments: list[tuple[float, float]], out_path: Path,
+                         settings: dict, clip_w: int, clip_h: int) -> Path:
+    """Overlay stock footage full-frame over the given clip-relative
+    segments (original audio continues untouched). The stock runs
+    sequentially across segments (segment 2 shows later stock than
+    segment 1). Raises on ffmpeg failure or a duration drift — the
+    caller falls back to the pre-B-roll file."""
+    total_stock = sum(e - s for s, e in segments)
+    info = _probe_video_info(stock_path)
+    if info is None or info["duration"] < total_stock:
+        raise RuntimeError("Stock footage is shorter than the B-roll segments.")
+    chains: list[str] = []
+    label = "[0:v]"
+    stock_offset = 0.0
+    for j, (s, e) in enumerate(segments):
+        dur = e - s
+        chains.append(
+            f"[1:v]trim={stock_offset:.3f}:{stock_offset + dur:.3f},"
+            f"setpts=PTS-STARTPTS,scale={clip_w}:{clip_h}:"
+            f"force_original_aspect_ratio=increase,crop={clip_w}:{clip_h}[ov{j}]")
+        chains.append(
+            f"{label}[ov{j}]overlay=enable='between(t,{s:.3f},{e:.3f})'[v{j}]")
+        label = f"[v{j}]"
+        stock_offset += dur
+    preset, crf = quality_encode_params(settings)
+    cmd = [FFMPEG, "-y", "-v", "error", "-i", str(clip_path),
+           "-i", str(stock_path),
+           "-filter_complex", ";".join(chains),
+           "-map", label, "-map", "0:a",
+           "-c:v", "libx264", "-preset", preset, "-crf", crf,
+           "-pix_fmt", "yuv420p", "-c:a", "copy",
+           "-movflags", "+faststart", str(out_path)]
+    proc = run(cmd, timeout=1800)
+    if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"B-roll overlay failed: {(proc.stderr or '').strip()[:300]}")
+    return out_path
+
+
+def _apply_broll_for_clip(ctx: dict, job_dir: Path, clip_path: Path,
+                          clip: dict, ratio_settings: dict,
+                          info: dict) -> Path | None:
+    """Apply B-roll to ONE rendered clip (process_job render loop).
+    Returns the new path, or None when no B-roll was applied. The
+    outcome is recorded on clip[\"_broll\"] for the upload + note:
+    {\"applied\": True, \"segments\", \"page_url\", \"file_url\"} or
+    {\"applied\": False, \"reason\"}. Never raises — a miss or a
+    failure leaves the clip as rendered, honestly reported."""
+    duration = float(info.get("duration") or 0)
+    segments = _broll_segments(duration)
+    if not segments:
+        clip["_broll"] = {"applied": False,
+                          "reason": "clip too short for a B-roll cutaway"}
+        return None
+    keywords = _broll_keywords(clip)
+    stock, reason = _fetch_stock(ctx, keywords,
+                                 ratio_settings.get("aspect_ratio", "9:16"),
+                                 job_dir, int(info.get("height") or 1080))
+    if stock is None:
+        clip["_broll"] = {"applied": False, "reason": reason or "no stock footage found"}
+        return None
+    try:
+        broll_path = job_dir / f"{clip_path.stem}_broll.mp4"
+        _apply_broll_overlay(clip_path, stock["path"], segments, broll_path,
+                             ratio_settings, int(info["width"]), int(info["height"]))
+        new_info = _probe_video_info(broll_path)
+        if new_info is None or abs(new_info["duration"] - duration) > DURATION_TOLERANCE:
+            raise RuntimeError("B-roll render drifted the clip duration.")
+    except Exception as exc:  # noqa: BLE001 - B-roll never fails the clip
+        log.warning("B-roll overlay failed for clip %.1f-%.1fs (%s); "
+                    "keeping the clip without B-roll.",
+                    clip["start"], clip["end"], exc)
+        clip["_broll"] = {"applied": False,
+                          "reason": f"B-roll overlay failed ({exc.__class__.__name__})"}
+        return None
+    clip["_broll"] = {"applied": True, "segments": segments,
+                      "page_url": stock.get("page_url"),
+                      "file_url": stock.get("file_url")}
+    log.info("B-roll applied to clip %.1f-%.1fs: %d segment(s) from %s.",
+             clip["start"], clip["end"], len(segments),
+             stock.get("page_url") or "stock footage")
+    return broll_path
+
+
 def _download_music_bed(api: "JobApi", job: dict, job_dir: Path
                         ) -> tuple[Path | None, str | None, str | None]:
     """Download a job's music bed once, for all its clips (Batch 9).
@@ -8745,6 +9399,14 @@ def _download_music_bed(api: "JobApi", job: dict, job_dir: Path
     if parsed.get("music_allowed") is False:
         return (None, job.get("music_bed_name"),
                 "brief forbids background music — no music bed mixed")
+    # Batch 19: a campaign job gets a music bed ONLY when the brief
+    # explicitly requires one — a bed the user uploaded for a self
+    # job is still an extra the brief never asked for. The reason
+    # reaches the job note through music_bed_note, and the guard's
+    # skipped list through CAMPAIGN_MUSIC_BED_NOTE (process_job).
+    _job_settings = job.get("settings") or {}
+    if _is_campaign_job(_job_settings) and not _brief_requires_music(_job_settings):
+        return (None, job.get("music_bed_name"), CAMPAIGN_MUSIC_BED_NOTE)
     url = job.get("music_bed_url")
     name = job.get("music_bed_name")
     if not url:
@@ -9282,6 +9944,9 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
         api.set_rerender_status(rerender_id, "processing")
         job = api.get_job(job_id)
         settings = dict(job.get("settings") or {})
+        # Batch 19: the campaign-strict guard (same as process_job —
+        # a campaign re-render follows its brief only).
+        settings, _campaign_skipped = apply_campaign_guard(settings)
         settings["caption_style"] = style
         # Batch 9: an A/B variant renders a NEW clip (Variant B) with
         # its own headline style when one was requested; a plain
@@ -9314,23 +9979,42 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
         # stored hook (no new Gemini call): the window is the same,
         # so the hook is the same. The job payload carries it (see
         # MuseJobController::toWorkerArray); a clip rendered before
-        # the batch simply has none, and renders as before.
-        for _orig in job.get("clips") or []:
-            if _orig.get("id") == clip_id and _orig.get("ai_hook"):
-                clip["_ai_rewrite"] = {
-                    "hook": _orig["ai_hook"],
-                    "title": _orig.get("title_suggestion"),
-                    "description": _orig.get("ai_description"),
-                    "model": _orig.get("ai_model"),
-                    "original_opening": _orig.get("ai_original_opening"),
-                }
-                break
+        # the batch simply has none, and renders as before. Batch 19:
+        # a campaign re-render never reuses a hook — the guard
+        # skipped it on the original render too.
+        _orig_clip = next(
+            (c for c in job.get("clips") or [] if c.get("id") == clip_id),
+            None)
+        if _orig_clip is not None and _orig_clip.get("ai_hook") \
+                and not _is_campaign_job(settings):
+            clip["_ai_rewrite"] = {
+                "hook": _orig_clip["ai_hook"],
+                "title": _orig_clip.get("title_suggestion"),
+                "description": _orig_clip.get("ai_description"),
+                "model": _orig_clip.get("ai_model"),
+                "original_opening": _orig_clip.get("ai_original_opening"),
+            }
+        if _is_campaign_job(settings):
+            clip["_ai_fallback_reason"] = (
+                "Campaign job — brief rules only, AI hook rewrite skipped")
         # Batch 18: a re-render of a manual / series clip keeps the
         # exact window (no cleaning cuts) and is validated against
         # its own length, not the job's duration target — the target
         # never applied to a picked window.
         if manual_windows(settings) or series_plan(settings) is not None:
             clip["_exact_window"] = True
+        # Batch 19: transcript-editor cuts — the user deleted words
+        # from this clip's transcript. The window is exact (the
+        # caller validates against the NEW duration) and the cuts
+        # ride into render_clip's cleaning pre-pass, which skips
+        # the duration gate for them.
+        _t_cuts = rerender.get("transcript_cuts") or []
+        if _t_cuts:
+            _t_cuts = [(float(s), float(e)) for s, e in _t_cuts]
+            _cut_seconds = sum(e - s for s, e in _t_cuts)
+            clip["_transcript_cuts"] = _t_cuts
+            clip["_exact_window"] = True
+            clip["duration"] = max(0.1, clip["duration"] - _cut_seconds)
         segments: list[dict] = []
         if source_info["has_audio"]:
             wav_path = job_dir / "audio_16k.wav"
@@ -9397,6 +10081,50 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
         else:
             rerender_expected = {"settings": settings}
         info = validate_clip(out_path, rerender_expected, source_info)
+        # Batch 19: a transcript edit that did not land (the cleaning
+        # pass failed and the clip rendered uncleaned) fails honestly
+        # instead of delivering an unedited clip as "edited".
+        if clip.get("_transcript_cuts"):
+            _applied_cut = (clip.get("_batch1_stats") or {}).get(
+                "transcript_cut_seconds", 0.0)
+            if _applied_cut <= 0:
+                raise RuntimeError(
+                    "Transcript edit could not be applied — the deleted "
+                    "words are still in the clip; try again.")
+        # Batch 19: B-roll re-application — a re-render of a clip
+        # that had stock footage re-applies the SAME overlay from
+        # the stored file URL (no Pexels key needed), when the job
+        # still has B-roll on. Skipped for transcript edits: the
+        # edit changed the clip timeline, so the old overlay
+        # positions no longer line up. A failure keeps the plain
+        # re-render, never fails it.
+        if (_orig_clip is not None and settings.get("b_roll")
+                and not clip.get("_transcript_cuts")
+                and _orig_clip.get("b_roll_segments")
+                and _orig_clip.get("b_roll_file_url")):
+            try:
+                _stock_path = job_dir / "broll_stock.mp4"
+                _download_url(_orig_clip["b_roll_file_url"], _stock_path)
+                _broll_segs = [(float(s), float(e))
+                               for s, e in _orig_clip["b_roll_segments"]]
+                _broll_segs = [(s, e) for s, e in _broll_segs
+                               if e <= info["duration"] + 0.05]
+                if _broll_segs:
+                    _broll_out = job_dir / "clip_broll.mp4"
+                    _apply_broll_overlay(out_path, _stock_path, _broll_segs,
+                                         _broll_out, settings,
+                                         int(info["width"]), int(info["height"]))
+                    _broll_info = _probe_video_info(_broll_out)
+                    if _broll_info is not None and abs(
+                            _broll_info["duration"] - info["duration"]) <= DURATION_TOLERANCE:
+                        info = probe_summary(_broll_out)
+                        out_path = _broll_out
+                        log.info("Re-render %s: B-roll re-applied (%d segment(s)).",
+                                 rerender_id, len(_broll_segs))
+            except Exception as broll_exc:  # noqa: BLE001 - B-roll never fails the re-render
+                log.warning("Re-render %s: B-roll re-application failed (%s); "
+                            "keeping the re-render without it.",
+                            rerender_id, broll_exc)
         rerender_intro_ok = False
         rerender_outro_ok = False
         if brand:
@@ -9567,6 +10295,16 @@ def _analyse_reference_video(api: "JobApi", job: dict, job_dir: Path,
 def process_job(api: JobApi, job: dict) -> None:
     job_id = job["id"]
     settings = job.get("settings") or {}
+    # Batch 19: the campaign-strict guard runs FIRST — a campaign job
+    # follows its brief only (extras off unless the brief asks for
+    # them). The guarded settings replace the job's own copy so every
+    # later read (music bed, selection, renders) sees them; the
+    # skipped list leads the job note.
+    settings, _campaign_skipped = apply_campaign_guard(settings)
+    job["settings"] = settings
+    if _is_campaign_job(settings):
+        log.info("Job %s is a campaign job; guard skipped: %s.",
+                 job_id, ", ".join(_campaign_skipped) or "nothing (all extras already off)")
     job_dir = WORK_DIR / f"job-{job_id}"
     job_dir.mkdir(parents=True, exist_ok=True)
     log.info("Processing job %s (platform=%s ratio=%s clips=%s mode=%s)",
@@ -9619,6 +10357,14 @@ def process_job(api: JobApi, job: dict) -> None:
         # (all clips share it); a failed download never fails the job.
         music_bed_path, music_bed_name, music_bed_note = _download_music_bed(
             api, job, job_dir)
+        # Batch 19: the guard's skipped list gains "music bed" only
+        # when a real bed existed and the guard suppressed it (the
+        # Batch 14 "brief forbids" case is reported by the Music bed
+        # line itself, not here).
+        if (music_bed_name and music_bed_path is None
+                and music_bed_note == CAMPAIGN_MUSIC_BED_NOTE
+                and "music bed" not in _campaign_skipped):
+            _campaign_skipped.append("music bed")
         # Batch 14: the brief's reference video is downloaded +
         # analysed ONCE (first link only), before the renders — its
         # measured pacing/aspect are surfaced in the job note. A
@@ -9676,6 +10422,19 @@ def process_job(api: JobApi, job: dict) -> None:
             if title_suggestion:
                 log.info("Job %s title suggestion: %r (%d hashtag(s)).",
                          job_id, title_suggestion, len(hashtag_list))
+            # Batch 19: the transcript rides to the backend for the
+            # transcript editor (best-effort — a failure here never
+            # fails the job; the editor then shows its honest empty
+            # state).
+            if segments:
+                try:
+                    api.upload_transcript(job_id, segments)
+                    log.info("Job %s transcript uploaded (%d segment(s)).",
+                             job_id, len(segments))
+                except Exception as exc:  # noqa: BLE001 - editor data only
+                    log.warning("Job %s: transcript upload failed (%s); "
+                                "the editor will show no transcript.",
+                                job_id, exc)
         else:
             segments, energy = [], []
             log.info("Source has no audio track; skipping transcription.")
@@ -9699,6 +10458,12 @@ def process_job(api: JobApi, job: dict) -> None:
         manual = manual_windows(settings)
         series = series_plan(settings)
         exact_window_mode = False
+        # Batch 19: the prompt moment search — a third "which
+        # moments" mode (the backend already enforces it against
+        # manual windows + series). A prompt that matches nothing
+        # falls back to auto-selection with an honest note line.
+        prompt_note = None
+        moment_prompt = (settings.get("moment_prompt") or "").strip()
         if manual:
             clips = build_manual_clips(
                 manual, segments, source_info["duration"])
@@ -9716,6 +10481,30 @@ def process_job(api: JobApi, job: dict) -> None:
             exact_window_mode = True
             log.info("Job %s: series — %d parts, no auto-selection.",
                      job_id, parts)
+        elif moment_prompt:
+            clips = select_prompt_clips(
+                segments, source_info["duration"],
+                dict(settings, clip_count=windows_requested))
+            if clips:
+                prompt_note = (
+                    f"Prompt “{moment_prompt}”: matched "
+                    f"{len(clips)} moment(s) at "
+                    f"{', '.join(_fmt_mmss(c['start']) for c in clips)}.")
+                log.info("Job %s: prompt %r matched %d moment(s).",
+                         job_id, moment_prompt, len(clips))
+            else:
+                clips = select_highlights(segments, source_info["duration"],
+                                          dict(settings, clip_count=windows_requested),
+                                          energy, face_prof)
+                prompt_note = (
+                    f"Prompt “{moment_prompt}” matched no moment — "
+                    f"auto-selected instead.")
+                log.info("Job %s: prompt %r matched nothing; auto-selected.",
+                         job_id, moment_prompt)
+                if len(clips) < windows_requested:
+                    log.warning("Job %s: only %d of %d requested clips could be "
+                                "selected from the source; proceeding with %d.",
+                                job_id, len(clips), windows_requested, len(clips))
         else:
             clips = select_highlights(segments, source_info["duration"],
                                       dict(settings, clip_count=windows_requested),
@@ -9887,6 +10676,19 @@ def process_job(api: JobApi, job: dict) -> None:
             for clip in clips:
                 rewrite_clip_hook(segments, clip, settings)
 
+        # Batch 19: B-roll — the Pexels key is fetched ONCE per job,
+        # only when the toggle is on (the campaign guard already
+        # forced it off for campaign jobs unless the brief asked
+        # for it). A missing key is reported in the note; the job
+        # still renders, without B-roll.
+        broll_ctx = None
+        broll_no_key_reason = None
+        if settings.get("b_roll"):
+            broll_ctx = _broll_context(api, job, job_dir)
+            if broll_ctx["key"] is None:
+                broll_no_key_reason = broll_ctx["reason"]
+                log.info("Job %s: B-roll on but %s.", job_id, broll_no_key_reason)
+
         api.set_status(job_id, "Processing", stage="rendering", progress=60)
         # Batch 3 multi-ratio: the SAME windows render once per ratio.
         # Each ratio gets its OWN clip row (own aspect_ratio, thumbnail
@@ -9923,6 +10725,18 @@ def process_job(api: JobApi, job: dict) -> None:
                     else:
                         expected = {"settings": ratio_settings}
                     info = validate_clip(out_path, expected, source_info)
+                    # Batch 19: B-roll — stock footage over 1-2
+                    # mid-clip segments, BEFORE branding so the
+                    # intro/outro wrap the finished clip. A miss or
+                    # a failure keeps the pre-B-roll file; the clip
+                    # dict records the honest outcome for the note.
+                    if broll_ctx is not None and broll_ctx["key"]:
+                        broll_path = _apply_broll_for_clip(
+                            broll_ctx, job_dir, out_path, clip_r,
+                            ratio_settings, info)
+                        if broll_path is not None:
+                            info = probe_summary(broll_path)
+                            out_path = broll_path
                     clip_intro_ok = False
                     clip_outro_ok = False
                     if brand:
@@ -10123,6 +10937,16 @@ def process_job(api: JobApi, job: dict) -> None:
             clip_fields["loop_ready"] = bool(
                 clip.get("_loop_matched")
                 and (clip_stats.get("loop_fades") or not info["has_audio"]))
+            # Batch 19 — B-roll as actually rendered (absent = the
+            # toggle was off, or the clip rendered before this batch).
+            _broll = clip.get("_broll") or {}
+            if _broll.get("applied"):
+                clip_fields["b_roll_applied"] = True
+                clip_fields["b_roll_segments"] = json.dumps(_broll["segments"])
+                if _broll.get("page_url"):
+                    clip_fields["b_roll_source_url"] = _broll["page_url"]
+                if _broll.get("file_url"):
+                    clip_fields["b_roll_file_url"] = _broll["file_url"]
             log.info("Job %s clip %d campaign: title=%r caption_source=%s "
                      "hashtags=%s ost_burned=%r applied=%s",
                      job_id, i, clip_title, campaign["caption_source"],
@@ -10173,6 +10997,16 @@ def process_job(api: JobApi, job: dict) -> None:
                 extra_notes.append(
                     f"Clip count capped at {windows_requested} windows per "
                     f"ratio (50-clip total limit).")
+        # Batch 19: the campaign guard line + the prompt line lead
+        # the note (like the Batch 18 mode line — they must survive
+        # the 1000-char truncation in set_status, and they define
+        # what the job did differently). The campaign line names
+        # only the extras the guard actually turned off.
+        campaign_note = None
+        if _is_campaign_job(settings) and _campaign_skipped:
+            campaign_note = (
+                "Campaign job — extras off per brief: "
+                + ", ".join(_campaign_skipped) + " skipped.")
         # Batch 18: manual windows / series — the mode line is built
         # here but NOT added to extra_notes: it must LEAD the final
         # note (see the set_status call below). extra_notes are
@@ -10208,6 +11042,31 @@ def process_job(api: JobApi, job: dict) -> None:
         # the other ratios repeat the same cuts, and counting them twice
         # would double-report the trimmed seconds.
         primary_rendered = [c for _, c, _, _, r, _, _ in rendered if r == ratios[0]]
+        # Batch 19: B-roll — stated from what actually happened on
+        # the primary ratio's renders, never from the toggle alone.
+        # Lives here (not in the extra_notes block above) because it
+        # needs primary_rendered, defined on the line above.
+        if settings.get("b_roll"):
+            if broll_no_key_reason:
+                extra_notes.append(f"B-roll: {broll_no_key_reason}.")
+            else:
+                _broll_n = sum(1 for c in primary_rendered
+                               if (c.get("_broll") or {}).get("applied"))
+                if _broll_n:
+                    extra_notes.append(
+                        f"B-roll: stock footage over {_broll_n} of "
+                        f"{len(primary_rendered)} clip(s) (Pexels).")
+                _broll_miss = next(
+                    ((c.get("_broll") or {}).get("reason")
+                     for c in primary_rendered
+                     if not (c.get("_broll") or {}).get("applied")
+                     and (c.get("_broll") or {}).get("reason")),
+                    None)
+                if _broll_miss and not _broll_n:
+                    extra_notes.append(f"B-roll: {_broll_miss} — clips rendered without it.")
+                elif _broll_miss:
+                    extra_notes.append(
+                        f"B-roll: {_broll_miss} on the other clip(s).")
         # Batch 15: pattern interrupts + loop-perfect — stated from
         # the renders' stats, never from the settings alone. Lives
         # here (not in the extra_notes block above) because it needs
@@ -10328,8 +11187,12 @@ def process_job(api: JobApi, job: dict) -> None:
         _base_note = _ready_note(clips, windows_requested, failed,
                                  rendered=primary_rendered,
                                  extra=extra_notes or None)
-        if mode_note:
-            note = f"{mode_note} {_base_note}" if _base_note else mode_note
+        # Batch 18/19: the lead lines (campaign guard, mode, prompt)
+        # go FIRST so they survive the 1000-char truncation.
+        _lead_parts = [p for p in (campaign_note, mode_note, prompt_note) if p]
+        lead_note = " ".join(_lead_parts) if _lead_parts else None
+        if lead_note:
+            note = f"{lead_note} {_base_note}" if _base_note else lead_note
         else:
             note = _base_note
         api.set_status(job_id, "Ready", stage="ready", progress=100,

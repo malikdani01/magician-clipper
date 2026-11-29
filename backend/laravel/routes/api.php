@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\V1\PlatformSettingsController;
 use App\Http\Controllers\Api\V1\ProjectController;
 use App\Http\Controllers\Api\V1\ScheduledPostController;
 use App\Http\Controllers\Api\V1\SettingsController;
+use App\Http\Controllers\Api\V1\StockFootageController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -95,6 +96,8 @@ Route::prefix('v1')->group(function () {
         Route::get('/jobs/{job}', [JobController::class, 'show']);
         Route::post('/jobs/{job}/cancel', [JobController::class, 'cancel']);
         Route::post('/jobs/{job}/retry', [JobController::class, 'retry']);
+        // Batch 19: the worker-uploaded transcript for the editor.
+        Route::get('/jobs/{job}/transcript', [JobController::class, 'transcript']);
         // Batch 12: tick the manual campaign brief checks.
         Route::patch('/jobs/{job}/campaign-checks', [JobController::class, 'updateCampaignChecks']);
 
@@ -127,6 +130,10 @@ Route::prefix('v1')->group(function () {
         Route::post('/clips/{clip}/variants', [ClipController::class, 'createVariant'])
             ->middleware('throttle:6,1');
         Route::get('/clips/{clip}/rerenders', [ClipController::class, 'rerenders']);
+        // Batch 19: text-based editing — delete words/phrases and
+        // the clip re-renders without them.
+        Route::post('/clips/{clip}/transcript-edit', [ClipController::class, 'transcriptEdit'])
+            ->middleware('throttle:6,1');
         // Batch 4: favourite toggle, thumbnail picker, candidate frames.
         Route::patch('/clips/{clip}/favourite', [ClipController::class, 'toggleFavourite']);
         Route::patch('/clips/{clip}/thumbnail', [ClipController::class, 'setThumbnail']);
@@ -170,6 +177,12 @@ Route::prefix('v1')->group(function () {
         Route::get('/cloud-storage', [CloudStorageController::class, 'show']);
         Route::patch('/cloud-storage', [CloudStorageController::class, 'update']);
         Route::post('/cloud-storage/test', [CloudStorageController::class, 'test'])
+            ->middleware('throttle:6,1');
+
+        // --- Stock footage (Batch 19: free Pexels API key for B-roll) ---
+        Route::get('/stock-footage', [StockFootageController::class, 'show']);
+        Route::patch('/stock-footage', [StockFootageController::class, 'update']);
+        Route::post('/stock-footage/test', [StockFootageController::class, 'test'])
             ->middleware('throttle:6,1');
 
         // --- Admin (role-gated) ---
@@ -245,6 +258,11 @@ Route::prefix('v1')->group(function () {
         // Batch 9: the worker downloads the job's music bed here
         // (404 when no bed was uploaded).
         Route::get('/jobs/{job}/music-bed', [MuseJobController::class, 'musicBed']);
+        // Batch 19: the worker fetches the job owner's Pexels key
+        // here (only when the job has B-roll on) and uploads the
+        // Whisper transcript here after transcription.
+        Route::get('/jobs/{job}/stock-key', [MuseJobController::class, 'stockKey']);
+        Route::post('/jobs/{job}/transcript', [MuseJobController::class, 'uploadTranscript']);
         Route::get('/brand-assets/{asset}/download', [MuseJobController::class, 'downloadBrandAsset']);
         Route::patch('/jobs/{job}/status', [MuseJobController::class, 'updateStatus']);
         Route::post('/jobs/{job}/clips', [MuseJobController::class, 'storeClip'])

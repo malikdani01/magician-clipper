@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -46,6 +46,8 @@ import {
   downloadClipAudio,
   getClipRerenders,
   getJob,
+  getJobTranscript,
+  requestTranscriptEdit,
   HEADLINE_STYLE_LABELS,
   LAYOUT_LABELS,
   OST_ANIMATION_LABELS,
@@ -69,6 +71,7 @@ import {
   type OstAnimation,
   type OstLanguage,
   type Sfx,
+  type TranscriptSegment,
   updateCampaignChecks,
 } from '../lib/jobs'
 import { useAuth } from '../state/auth'
@@ -172,6 +175,16 @@ function settingRows(job: Job): Array<[string, string]> {
     // the feature did NOT run on those renders (they predate the
     // batch), so absent shows Off — the Batch 16 honest pattern.
     ['AI hook rewrite', s.ai_hook_rewrite ? 'On' : 'Off'],
+    // Batch 19 (2026-11-29) — prompt moment search (the prompt, or
+    // Off when empty = auto-selection) + B-roll toggle (default
+    // OFF; the note says whether stock actually landed).
+    [
+      'Find a moment',
+      typeof s.moment_prompt === 'string' && s.moment_prompt.trim() !== ''
+        ? `“${s.moment_prompt.trim()}”`
+        : 'Off',
+    ],
+    ['B-roll', s.b_roll ? 'On' : 'Off'],
     // Batch 2 (2026-11-25) — absent on older jobs means the defaults
     // (bold bar, bottom), which is what the worker renders for them.
     [
@@ -816,6 +829,217 @@ function AiHookCard({ clip }: { clip: JobClip }) {
         <p className="mt-2 text-xs text-[var(--color-text-muted)]">
           AI hook rewrite skipped: <span className="font-medium text-white">{fallback}</span> — used standard text.
         </p>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Batch 19: transcript editor (text-based editing). The clip's words
+ * from the job's Whisper transcript render as clickable chips — tap
+ * a word to delete it (tap again to keep it). Saving queues a
+ * re-render of the SAME window minus the deleted spans (the clip
+ * gets shorter by exactly the deleted seconds). The original
+ * transcript stays visible: deleted words strike through in the
+ * preview, and words already cut by an earlier edit stay struck
+ * through and disabled. When the job has no transcript, the editor
+ * shows an honest empty state instead of fake text.
+ */
+function TranscriptEditor({
+  clip,
+  segments,
+  loaded,
+  onEdited,
+}: {
+  clip: JobClip
+  segments: TranscriptSegment[] | null
+  loaded: boolean
+  onEdited: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [deleted, setDeleted] = useState<ReadonlySet<number>>(new Set())
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [appliedCuts, setAppliedCuts] = useState<[number, number][]>([])
+  const [appliedLoaded, setAppliedLoaded] = useState(false)
+
+  const start = clip.start_seconds ?? 0
+  const end = clip.end_seconds ?? 0
+  // The clip's words, in order, from the job transcript (word timings
+  // are what the cuts are built from — a segment without words cannot
+  // be edited word by word).
+  const words = useMemo(() => {
+    if (!segments) return []
+    const out: { start: number; end: number; word: string }[] = []
+    for (const seg of segments) {
+      for (const w of seg.words ?? []) {
+        if (w.end > start + 0.05 && w.start < end - 0.05) {
+          out.push({ start: Math.max(w.start, start), end: Math.min(w.end, end), word: w.word })
+        }
+      }
+    }
+    return out.sort((a, b) => a.start - b.start)
+  }, [segments, start, end])
+
+  // Load the clip's re-render history when the editor opens, so words
+  // already cut by an earlier edit show struck through.
+  useEffect(() => {
+    if (!open || appliedLoaded) return
+    let cancelled = false
+    void getClipRerenders(clip.id).then((rows) => {
+      if (cancelled) return
+      const latest = rows.find((r) => Array.isArray(r.transcript_cuts) && r.transcript_cuts.length > 0)
+      setAppliedCuts(latest?.transcript_cuts ?? [])
+      setAppliedLoaded(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, appliedLoaded, clip.id])
+
+  const isAppliedCut = (wStart: number, wEnd: number) =>
+    appliedCuts.some(([s, e]) => wStart >= s - 0.05 && wEnd <= e + 0.05)
+
+  const toggleWord = (i: number) => {
+    if (isAppliedCut(words[i].start, words[i].end)) return
+    setDeleted((current) => {
+      const next = new Set(current)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      return next
+    })
+    setSaved(false)
+    setSaveError(null)
+  }
+
+  // Contiguous deleted runs become the cut spans (each padded to the
+  // 0.1s minimum the API requires, clamped inside the clip window).
+  const cuts: [number, number][] = useMemo(() => {
+    const spans: [number, number][] = []
+    let run: [number, number] | null = null
+    words.forEach((w, i) => {
+      if (!deleted.has(i)) return
+      if (run && w.start <= run[1] + 0.05) {
+        run[1] = Math.max(run[1], w.end)
+      } else {
+        if (run) spans.push(run)
+        run = [w.start, w.end]
+      }
+    })
+    if (run) spans.push(run)
+    return spans.map(([s, e]) => {
+      if (e - s >= 0.1) return [s, e] as [number, number]
+      const mid = (s + e) / 2
+      return [
+        Math.max(start, mid - 0.05),
+        Math.min(end, mid + 0.05),
+      ] as [number, number]
+    })
+  }, [words, deleted, start, end])
+
+  const editedText = words
+    .filter((_, i) => !deleted.has(i) && !isAppliedCut(words[i].start, words[i].end))
+    .map((w) => w.word)
+    .join(' ')
+
+  const saveEdit = async () => {
+    if (cuts.length === 0 || saving) return
+    setSaving(true)
+    setSaveError(null)
+    const result = await requestTranscriptEdit(clip.id, cuts, editedText)
+    setSaving(false)
+    if (!result.ok) {
+      setSaveError(result.error)
+      return
+    }
+    setSaved(true)
+    setDeleted(new Set())
+    setAppliedCuts(cuts)
+    onEdited()
+  }
+
+  return (
+    <div className="w-full rounded-xl border border-ink-border bg-ink-panel p-4">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between gap-2 text-left"
+        aria-expanded={open}
+      >
+        <h3 className="text-sm font-semibold text-white">Edit transcript</h3>
+        <span className="text-xs text-[var(--color-text-muted)]">{open ? 'Hide' : 'Edit'}</span>
+      </button>
+      {open ? (
+        <div className="mt-3">
+          {!loaded ? (
+            <p className="text-xs text-[var(--color-text-muted)]">Loading the transcript…</p>
+          ) : !segments || segments.length === 0 ? (
+            <p className="text-xs text-[var(--color-text-muted)]">
+              No transcript saved for this job — transcript editing needs a transcript, which is
+              saved for jobs created after this update.
+            </p>
+          ) : words.length === 0 ? (
+            <p className="text-xs text-[var(--color-text-muted)]">
+              This clip has no transcribed words in the job transcript — nothing to edit here.
+            </p>
+          ) : (
+            <>
+              <p className="text-xs text-[var(--color-text-muted)]">
+                Tap words to delete them — the clip re-renders without those parts. Struck-through
+                words were already cut by an earlier edit.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {words.map((w, i) => {
+                  const cut = deleted.has(i)
+                  const applied = isAppliedCut(w.start, w.end)
+                  return (
+                    <button
+                      key={`${w.start}-${i}`}
+                      type="button"
+                      disabled={applied}
+                      onClick={() => toggleWord(i)}
+                      aria-pressed={cut}
+                      title={`${formatDuration(w.start)}–${formatDuration(w.end)}`}
+                      className={
+                        applied
+                          ? 'cursor-not-allowed rounded-md border border-ink-border bg-ink-panel2 px-2 py-1 text-xs text-[var(--color-text-muted)] line-through opacity-60'
+                          : cut
+                            ? 'rounded-md border border-red-500/50 bg-red-500/15 px-2 py-1 text-xs text-red-200 line-through'
+                            : 'rounded-md border border-ink-border bg-ink-panel2 px-2 py-1 text-xs text-white hover:border-brand'
+                      }
+                    >
+                      {w.word}
+                    </button>
+                  )
+                })}
+              </div>
+              {cuts.length > 0 ? (
+                <p className="mt-3 text-xs text-white">
+                  Edited transcript:{' '}
+                  <span className="text-[var(--color-text-muted)]">{editedText || '(everything deleted — keep at least 20% of the clip)'}</span>
+                </p>
+              ) : null}
+              {saveError ? (
+                <p role="alert" className="mt-2 text-xs text-red-300">{saveError}</p>
+              ) : null}
+              {saved ? (
+                <p className="mt-2 text-xs text-emerald-300">
+                  Edit queued — the clip is re-rendering without the deleted words. It replaces the
+                  file when it is ready.
+                </p>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void saveEdit()}
+                disabled={cuts.length === 0 || saving || editedText.trim() === ''}
+                className="mt-3 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {saving ? 'Saving edit…' : 'Save edit & re-render'}
+              </button>
+            </>
+          )}
+        </div>
       ) : null}
     </div>
   )
@@ -1659,6 +1883,11 @@ export function JobDetailPage() {
   // per-clip "Schedule post" forms below (one fetch per job, not
   // per clip — each form filters by its own clip id).
   const [jobSchedules, setJobSchedules] = useState<ScheduledPost[]>([])
+  // Batch 19: the job's transcript for the transcript editor — one
+  // fetch per job, loaded when the job is Ready (the worker uploads
+  // it during processing). null = loaded but the job has none.
+  const [transcript, setTranscript] = useState<TranscriptSegment[] | null>(null)
+  const [transcriptLoaded, setTranscriptLoaded] = useState(false)
   const fetchJobSchedules = useCallback(async () => {
     if (!Number.isInteger(jobId) || jobId <= 0) return
     setJobSchedules(await listScheduledPosts({ jobId }))
@@ -1695,9 +1924,27 @@ export function JobDetailPage() {
     setJob(null)
     setError(null)
     setLoading(true)
+    setTranscript(null)
+    setTranscriptLoaded(false)
     void fetchJob()
     void fetchJobSchedules()
   }, [fetchJob, fetchJobSchedules])
+
+  // Batch 19: load the transcript once the job is Ready (it is
+  // uploaded while the job processes; a Ready job without one
+  // predates this batch or its upload failed — the editor says so).
+  useEffect(() => {
+    if (!job || job.status !== 'ready' || transcriptLoaded) return
+    let cancelled = false
+    void getJobTranscript(job.id).then((segments) => {
+      if (cancelled) return
+      setTranscript(segments)
+      setTranscriptLoaded(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [job?.id, job?.status, transcriptLoaded])
 
   // Poll every 5s while the job is still running; stop on terminal states.
   useEffect(() => {
@@ -2265,6 +2512,34 @@ export function JobDetailPage() {
                         Gemini-written hook + description, next to
                         the clip's own original opening line. */}
                     <AiHookCard clip={clip} />
+                    {/* Batch 19: B-roll chip — only when stock footage
+                        actually landed in this clip's render. */}
+                    {clip.b_roll_applied ? (
+                      <p className="mt-1 w-full text-xs text-[var(--color-text-muted)]">
+                        B-roll: stock footage applied
+                        {clip.b_roll_source_url ? (
+                          <>
+                            {' — '}
+                            <a
+                              href={clip.b_roll_source_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline hover:text-white"
+                            >
+                              Pexels source
+                            </a>
+                          </>
+                        ) : null}
+                      </p>
+                    ) : null}
+                    {/* Batch 19: transcript editor — word-level cuts,
+                        re-rendered through the existing path. */}
+                    <TranscriptEditor
+                      clip={clip}
+                      segments={transcript}
+                      loaded={transcriptLoaded}
+                      onEdited={() => void fetchJob()}
+                    />
                     {/* Batch 15: user-entered posted results. */}
                     <PostedResultsForm clip={clip} onSaved={() => void fetchJob()} />
                     {/* Batch 18: schedule this Ready clip for

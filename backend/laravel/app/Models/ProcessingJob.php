@@ -152,6 +152,10 @@ class ProcessingJob extends Model
         // checks (ticked by hand on the job page).
         'campaign_checklist',
         'campaign_manual_checks',
+        // Batch 19: the Whisper transcript the worker uploads
+        // after transcription (null on silent jobs / jobs made
+        // before this batch).
+        'transcript_segments',
     ];
 
     protected function casts(): array
@@ -164,6 +168,8 @@ class ProcessingJob extends Model
             'outro_applied' => 'boolean',
             'campaign_checklist' => 'array',
             'campaign_manual_checks' => 'array',
+            // Batch 19: the worker-uploaded transcript segments.
+            'transcript_segments' => 'array',
             'started_at' => 'datetime',
             'finished_at' => 'datetime',
         ];
@@ -322,6 +328,13 @@ class ProcessingJob extends Model
                 'ai_model' => $clip->ai_model,
                 'ai_original_opening' => $clip->ai_original_opening,
                 'ai_fallback_reason' => $clip->ai_fallback_reason,
+                // Batch 19 — B-roll: whether stock footage was
+                // actually overlaid, the clip-relative spans, and
+                // the Pexels page URL of the stock video used.
+                // Null/false on clips rendered before this batch.
+                'b_roll_applied' => (bool) $clip->b_roll_applied,
+                'b_roll_segments' => $clip->b_roll_segments,
+                'b_roll_source_url' => $clip->b_roll_source_url,
                 'performance' => $performance ? [
                     'id' => $performance->id,
                     'platform' => $performance->platform,

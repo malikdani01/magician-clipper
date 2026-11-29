@@ -107,6 +107,8 @@ class JobController extends Controller
                   'emotion_emphasis', 'dynamic_headline', 'scroll_stopper',
                   'stabilization', 'denoise_cleanup', 'speed_ramps',
                   'ai_hook_rewrite',
+                  // Batch 19: B-roll toggle (default OFF).
+                  'b_roll',
                   'campaign_caption_required',
                   'campaign_hashtags_required',
                   'campaign_ost_required'] as $boolField) {
@@ -513,6 +515,18 @@ class JobController extends Controller
                 'message' => 'Pick either manual windows or a series, not both.',
             ], 422);
         }
+        // Batch 19: a prompt moment search is a third "which
+        // moments" mode — it excludes manual windows and series
+        // the same way they exclude each other. The worker picks
+        // moments by the prompt words; a picked window or a series
+        // part leaves no room for a prompt.
+        $prompt = trim((string) ($validated['moment_prompt'] ?? ''));
+        if ($prompt !== '' && (! empty($windows) || ! empty($parts))) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Pick either a moment prompt, manual windows, or a series — not more than one.',
+            ], 422);
+        }
         if (! empty($windows)) {
             if (count($windows) > (int) ($validated['clip_count'] ?? 0)) {
                 return response()->json([
@@ -743,6 +757,15 @@ class JobController extends Controller
             // explicitly off (the worker treats a missing key as
             // ON too — Step 2 toggle, default ON).
             'ai_hook_rewrite' => $validated['ai_hook_rewrite'] ?? true,
+            // Batch 19 — prompt moment search (optional; empty =
+            // normal auto-selection) + B-roll (per-job toggle,
+            // default OFF — stock footage only when the user
+            // turns it on for that video).
+            'moment_prompt' => isset($validated['moment_prompt'])
+                && trim((string) $validated['moment_prompt']) !== ''
+                ? trim((string) $validated['moment_prompt'])
+                : null,
+            'b_roll' => $validated['b_roll'] ?? false,
             'layout' => $validated['layout'] ?? 'center_crop',
             'content_type' => $validated['content_type'] ?? 'general',
             'quality' => $validated['quality'] ?? 'standard',
@@ -870,6 +893,23 @@ class JobController extends Controller
         $arr['queue'] = QueueEstimate::forJob($job);
 
         return response()->json(['job' => $arr]);
+    }
+
+    /**
+     * Batch 19 — GET /api/v1/jobs/{job}/transcript
+     * The Whisper transcript the worker uploaded after
+     * transcription, for the transcript editor. `segments` is null
+     * when the job has no transcript yet (silent source, or made
+     * before this batch) — the editor shows an honest empty state
+     * for those instead of fake text.
+     */
+    public function transcript(Request $request, ProcessingJob $job)
+    {
+        $this->authorize('view', $job->project);
+
+        return response()->json([
+            'segments' => $job->transcript_segments,
+        ]);
     }
 
     /**

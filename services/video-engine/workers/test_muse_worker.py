@@ -11,11 +11,13 @@ Covers the Stronger Clipper round (2026-11-23):
   * per-clip failure isolation in process_job (one bad clip no longer
     fails the whole job; the job ends Ready with a note).
 """
+import http.server
 import json
 import os
 import re
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -5083,14 +5085,36 @@ class Batch14CampaignParsedTests(unittest.TestCase):
         self.assertEqual(name, "bed.mp3")
         self.assertIn("brief forbids background music", note)
 
-    def test_music_bed_attempted_when_brief_does_not_forbid_it(self):
+    def test_music_bed_suppressed_when_brief_does_not_require_it(self):
+        # Batch 19 campaign-strict guard (supersedes the old Batch 14
+        # "attempt unless forbidden" rule): a campaign job skips the
+        # music bed unless the brief EXPLICITLY requires it. "Allowed"
+        # is not "required" — the download must NEVER be attempted.
+        class _Api:
+            def download_brand_asset(self, url, dest):
+                raise AssertionError("must not download when the brief does not require a bed")
+
+        job = {"id": 1, "music_bed_url": "http://x/bed",
+               "music_bed_name": "bed.mp3",
+               "settings": {"campaign_parsed": {"music_allowed": True}}}
+        path, name, note = muse_worker._download_music_bed(
+            _Api(), job, Path("/tmp"))
+        self.assertIsNone(path)
+        self.assertEqual(name, "bed.mp3")
+        self.assertIn("does not ask for a music bed", note)
+
+    def test_music_bed_attempted_when_brief_requires_it(self):
+        # The guard's exception: an explicit "background music
+        # required" in the brief means the download IS attempted
+        # (and a failed download is reported honestly).
         class _Api:
             def download_brand_asset(self, url, dest):
                 raise RuntimeError("HTTP 404")
 
         job = {"id": 1, "music_bed_url": "http://x/bed",
                "music_bed_name": "bed.mp3",
-               "settings": {"campaign_parsed": {"music_allowed": True}}}
+               "settings": {"campaign_parsed": {"music_allowed": True},
+                            "campaign_brief": "Use the official sound. Background music required."}}
         path, name, note = muse_worker._download_music_bed(
             _Api(), job, Path("/tmp"))
         self.assertIsNone(path)
@@ -5266,7 +5290,9 @@ class Batch15ViralIntelligenceTests(unittest.TestCase):
 
     def test_match_loop_end_picks_closest_luma_in_bounds(self):
         # Fake luma peaks at t=5.2 (far from the start frame's luma
-        # at t=0); the closest in-bounds candidate is 4.4.
+        # at t=0); the closest in-bounds candidate is 4.65 — the
+        # exact-mode edge (target − 0.35s: 0.6s tolerance less the
+        # 0.25s render margin, job 117).
         with mock.patch.object(
                 muse_worker, "_frame_luma",
                 side_effect=lambda _s, t, _d: 100 - abs(t - 5.2) * 10):
@@ -5274,7 +5300,7 @@ class Batch15ViralIntelligenceTests(unittest.TestCase):
                 Path("clip.mp4"), 0.0, 5.0,
                 _settings(duration_mode="exact", duration_seconds=5),
                 10.0, Path("/tmp"))
-        self.assertEqual((end, matched), (4.4, True))
+        self.assertEqual((end, matched), (4.65, True))
 
     def test_match_loop_end_returns_end_when_frames_unreadable(self):
         with mock.patch.object(muse_worker, "_frame_luma",
@@ -5287,7 +5313,10 @@ class Batch15ViralIntelligenceTests(unittest.TestCase):
 
     def test_match_loop_end_never_leaves_mode_bounds(self):
         # Fake luma pulls hardest at t=9.9 — far outside the exact
-        # ±0.6s search range — so the match must stop at the edge.
+        # search range — so the match must stop at the edge. The
+        # edge is target ± (0.6s tolerance − 0.25s render margin):
+        # stopping at the full tolerance let a 19.44s window render
+        # as 19.31s and fail validate_clip (job 117).
         with mock.patch.object(
                 muse_worker, "_frame_luma",
                 side_effect=lambda _s, t, _d: abs(t - 9.9)):
@@ -5296,8 +5325,24 @@ class Batch15ViralIntelligenceTests(unittest.TestCase):
                 _settings(duration_mode="exact", duration_seconds=5),
                 10.0, Path("/tmp"))
         self.assertTrue(matched)
-        self.assertGreaterEqual(end, 4.4)
-        self.assertLessEqual(end, 5.6)
+        self.assertGreaterEqual(end, 4.65)
+        self.assertLessEqual(end, 5.35)
+
+    def test_match_loop_end_reserves_render_margin_below_target(self):
+        # Fake luma pulls hardest at t=0 — below the window — so the
+        # match wants the shortest end allowed. It must stop at
+        # target − 0.35s (4.65), never at the old target − 0.6s
+        # (4.4): a 4.4s window renders shorter still and fails
+        # validate_clip (job 117).
+        with mock.patch.object(
+                muse_worker, "_frame_luma",
+                side_effect=lambda _s, t, _d: abs(t - 0.0)):
+            end, matched = muse_worker.match_loop_end(
+                Path("clip.mp4"), 0.0, 5.0,
+                _settings(duration_mode="exact", duration_seconds=5),
+                10.0, Path("/tmp"))
+        self.assertTrue(matched)
+        self.assertEqual(end, 4.65)
 
     # --- Render integration (real ffmpeg) ---
 
@@ -6713,6 +6758,363 @@ class AiHookRewriteTests(unittest.TestCase):
         clip = {"start": 0.0, "end": 10.0, "_batch1_stats": {}}
         note = muse_worker._ready_note([clip], 1, [], rendered=[clip])
         self.assertNotIn("AI hook rewrite", note or "")
+
+
+class Batch19Tests(unittest.TestCase):
+    """Batch 19 (2026-11-29): prompt moment search, B-roll, transcript
+    editor, campaign-strict guard. The worker side pins the
+    deterministic prompt scoring, the guard's on/off table, the
+    transcript-cut render (duration really shrinks), and the B-roll
+    overlay (stock frames really appear — verified by pixel colour)
+    against a local mock Pexels server (no key, no network)."""
+
+    def _seg(self, start, end, text):
+        words = text.split()
+        span = (end - start) / max(1, len(words))
+        ws = [{"start": start + i * span, "end": start + (i + 1) * span,
+               "word": w} for i, w in enumerate(words)]
+        return {"start": start, "end": end, "text": text, "words": ws}
+
+    def _make_video(self, path, duration=12, colour="green", freq=440):
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c={colour}:s=640x360:d={duration}:r=30",
+               "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={duration}",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(Path(path).exists())
+
+    def _frame_mean_rgb(self, video, at_seconds):
+        """Mean (R, G, B) of one frame, via a PPM pipe — pure-python
+        parse, no Pillow/OpenCV needed."""
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-ss", str(at_seconds), "-i", str(video),
+               "-vframes", "1", "-f", "image2pipe", "-pix_fmt", "rgb24",
+               "-vcodec", "ppm", "-"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = proc.stdout
+        # P6 header: magic, width, height, maxval, then raw bytes.
+        tokens = []
+        pos = 0
+        while len(tokens) < 4:
+            end = data.index(b"\n", pos)
+            line = data[pos:end].strip()
+            pos = end + 1
+            if line.startswith(b"#") or not line:
+                continue
+            tokens.extend(line.split())
+        width, height = int(tokens[1]), int(tokens[2])
+        raw = data[pos:pos + width * height * 3]
+        self.assertEqual(len(raw), width * height * 3)
+        n = width * height
+        return (sum(raw[0::3]) / n, sum(raw[1::3]) / n, sum(raw[2::3]) / n)
+
+    # -- prompt keywords + scoring -----------------------------------
+
+    def test_prompt_keywords_stem_and_drop_stopwords(self):
+        self.assertEqual(muse_worker._prompt_keywords("the funny part"),
+                         ["funny"])
+        self.assertEqual(muse_worker._prompt_keywords("tower climb"),
+                         ["tower", "climb"])
+        self.assertEqual(muse_worker._prompt_keywords("climbing towers"),
+                         ["climb", "tower"])
+        self.assertEqual(muse_worker._prompt_keywords("the"), [])
+
+    def test_segment_prompt_score_phrase_bonus(self):
+        keywords = ["tower", "climb"]
+        full = muse_worker._segment_prompt_score(
+            "Now the tower climb begins here.", keywords, "tower climb")
+        self.assertEqual(full, 1.0)
+        partial = muse_worker._segment_prompt_score(
+            "The tower is very tall today.", keywords, "tower climb")
+        self.assertEqual(partial, 0.5)
+        none = muse_worker._segment_prompt_score(
+            "Cooking rice at home tonight.", keywords, "tower climb")
+        self.assertEqual(none, 0.0)
+
+    def test_select_prompt_clips_around_best_match(self):
+        segments = [
+            self._seg(0.0, 10.0, "Welcome back to the channel today we talk about cooking rice at home."),
+            self._seg(10.0, 20.0, "Now the tower climb begins watch how he climbs the tall tower slowly."),
+            self._seg(20.0, 30.0, "And that is the end of the video thanks for watching."),
+        ]
+        settings = _settings(duration_mode="exact", duration_seconds=10,
+                             clip_count=1, moment_prompt="tower climb")
+        clips = muse_worker.select_prompt_clips(segments, 30.0, settings)
+        self.assertEqual(len(clips), 1)
+        clip = clips[0]
+        self.assertEqual(clip["score"], 1.0)
+        self.assertIn("prompt_match", clip["signals"])
+        self.assertIn("tower climb", clip["reason"])
+        # The window sits on the matching unit (10-20s), not elsewhere.
+        self.assertLess(clip["start"], 12.0)
+        self.assertGreater(clip["end"], 18.0)
+        self.assertAlmostEqual(clip["duration"], 10.0, delta=0.6)
+
+    def test_select_prompt_clips_no_match_returns_empty(self):
+        segments = [self._seg(0.0, 10.0, "Cooking rice at home tonight.")]
+        settings = _settings(duration_mode="exact", duration_seconds=10,
+                             clip_count=1, moment_prompt="quantum physics")
+        self.assertEqual(muse_worker.select_prompt_clips(segments, 30.0, settings), [])
+        # A prompt of stopwords only has nothing to match on.
+        settings = _settings(moment_prompt="the")
+        self.assertEqual(muse_worker.select_prompt_clips(segments, 30.0, settings), [])
+
+    # -- campaign-strict guard ----------------------------------------
+
+    def _campaign_settings(self, brief, **overrides):
+        base = {"job_type": "campaign", "campaign_brief": brief,
+                "ai_hook_rewrite": True, "b_roll": True,
+                "pattern_interrupts": True, "loop_perfect": True,
+                "dynamic_headline": True, "emotion_emphasis": True,
+                "scroll_stopper": True, "sfx": "whoosh",
+                "stabilization": True, "denoise_cleanup": True,
+                "speed_ramps": True, "colour_grade": "auto",
+                "face_tracking": True, "auto_zoom": True}
+        base.update(overrides)
+        return base
+
+    def test_campaign_guard_turns_extras_off(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings("Make a 30s video. Use the official sound."))
+        for key in ("ai_hook_rewrite", "b_roll", "pattern_interrupts",
+                    "loop_perfect", "dynamic_headline", "emotion_emphasis",
+                    "scroll_stopper"):
+            self.assertFalse(guarded[key], key)
+        self.assertEqual(guarded["sfx"], "none")
+        for label in ("AI hook rewrite", "B-roll", "pattern interrupts",
+                      "loop-perfect", "dynamic headlines", "emotion emphasis",
+                      "scroll-stopper first frame", "SFX"):
+            self.assertIn(label, skipped)
+        # Neutral quality + framing are untouched by the guard.
+        for key in ("stabilization", "denoise_cleanup", "speed_ramps",
+                    "face_tracking", "auto_zoom"):
+            self.assertTrue(guarded[key], key)
+        self.assertEqual(guarded["colour_grade"], "auto")
+
+    def test_campaign_guard_self_job_unchanged(self):
+        settings = self._campaign_settings("")
+        settings["job_type"] = "myself"
+        guarded, skipped = muse_worker.apply_campaign_guard(settings)
+        self.assertEqual(guarded, settings)
+        self.assertEqual(skipped, [])
+
+    def test_campaign_guard_brief_asking_broll_keeps_it_on(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings("Add B-roll of the city skyline."))
+        self.assertTrue(guarded["b_roll"])
+        self.assertNotIn("B-roll", skipped)
+        self.assertIn("AI hook rewrite", skipped)
+
+    def test_campaign_guard_negated_broll_stays_off(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings("Do not add any B-roll to this video."))
+        self.assertFalse(guarded["b_roll"])
+        self.assertIn("B-roll", skipped)
+
+    def test_campaign_guard_already_off_extras_not_listed(self):
+        guarded, skipped = muse_worker.apply_campaign_guard(
+            self._campaign_settings("Make a video.", loop_perfect=False,
+                                    b_roll=False, sfx="none"))
+        self.assertNotIn("loop-perfect", skipped)
+        self.assertNotIn("B-roll", skipped)
+        self.assertNotIn("SFX", skipped)
+        self.assertIn("AI hook rewrite", skipped)
+
+    def test_brief_requires_music_markers(self):
+        self.assertFalse(muse_worker._brief_requires_music(
+            {"campaign_parsed": {"music_allowed": False}}))
+        self.assertTrue(muse_worker._brief_requires_music(
+            {"campaign_brief": "Background music required for this edit."}))
+        self.assertFalse(muse_worker._brief_requires_music(
+            {"campaign_brief": "The music in the video is nice."}))
+
+    def test_music_bed_suppressed_for_campaign_without_requirement(self):
+        job = {"id": 1, "settings": self._campaign_settings("Make a video."),
+               "music_bed_url": "http://example.invalid/bed.mp3",
+               "music_bed_name": "bed.mp3"}
+        path, name, note = muse_worker._download_music_bed(None, job, Path("/tmp"))
+        self.assertIsNone(path)
+        self.assertEqual(name, "bed.mp3")
+        self.assertEqual(note, muse_worker.CAMPAIGN_MUSIC_BED_NOTE)
+
+    def test_rewrite_clip_hook_campaign_sets_fallback_without_calling_gemini(self):
+        clip: dict = {}
+        settings = self._campaign_settings("Make a video.")
+        with mock.patch.object(
+                muse_worker, "gemini_rewrite_hook",
+                side_effect=AssertionError("Gemini must not be called")):
+            reason = muse_worker.rewrite_clip_hook(
+                [self._seg(0.0, 5.0, "Hello world today.")], clip, settings)
+        self.assertEqual(
+            reason, "Campaign job — brief rules only, AI hook rewrite skipped")
+        self.assertEqual(clip["_ai_fallback_reason"], reason)
+
+    # -- B-roll segments + keywords ------------------------------------
+
+    def test_broll_segments_shape(self):
+        self.assertEqual(muse_worker._broll_segments(5.0), [])
+        one = muse_worker._broll_segments(10.0)
+        self.assertEqual(len(one), 1)
+        self.assertGreaterEqual(one[0][0], 1.5)
+        self.assertAlmostEqual(one[0][1] - one[0][0], 2.0, delta=0.01)
+        two = muse_worker._broll_segments(40.0)
+        self.assertEqual(len(two), 2)
+        total = sum(e - s for s, e in two)
+        self.assertLessEqual(total, 0.4 * 40.0)
+        self.assertLess(two[0][1], two[1][0])
+
+    def test_broll_keywords_from_clip_text(self):
+        clip = {"text": "The tower climb was amazing the tower was tall and the climb was hard"}
+        self.assertEqual(muse_worker._broll_keywords(clip), ["climb", "tower"])
+
+    # -- transcript cuts render -----------------------------------------
+
+    def test_transcript_cuts_render_shortens_clip(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            src = tmp / "src.mp4"
+            self._make_video(src, duration=12)
+            info = muse_worker.probe_summary(src)
+            segments = [self._seg(0.0, 12.0,
+                                   "one two three four five six seven eight")]
+            clip = {"start": 0.0, "end": 12.0, "duration": 12.0,
+                    "_transcript_cuts": [(5.0, 7.0)]}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_mode="exact", duration_seconds=12,
+                                 clip_count=1, layout="center_crop",
+                                 captions_enabled=False, auto_zoom=False,
+                                 silence_removal=False, filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, segments,
+                                    out, info, tmp)
+            self.assertTrue(out.exists())
+            rendered = muse_worker.probe_summary(out)
+            self.assertAlmostEqual(rendered["duration"], 10.0, delta=0.6)
+            self.assertEqual(
+                clip["_batch1_stats"]["transcript_cut_seconds"], 2.0)
+
+    # -- B-roll overlay + mock Pexels ------------------------------------
+
+    def test_broll_overlay_shows_stock_frames(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip_path = tmp / "clip.mp4"
+            stock_path = tmp / "stock.mp4"
+            self._make_video(clip_path, duration=10, colour="green")
+            self._make_video(stock_path, duration=5, colour="red")
+            out = tmp / "broll.mp4"
+            muse_worker._apply_broll_overlay(
+                clip_path, stock_path, [(4.0, 7.0)], out,
+                _settings(), 640, 360)
+            self.assertTrue(out.exists())
+            # Before the overlay: green. Inside it: red.
+            r0, g0, _b0 = self._frame_mean_rgb(out, 2.0)
+            self.assertGreater(g0, r0)
+            r1, g1, _b1 = self._frame_mean_rgb(out, 5.0)
+            self.assertGreater(r1, g1)
+            self.assertGreater(r1, 100)
+
+    def _start_mock_pexels(self, stock_bytes):
+        """A local Pexels stand-in: /videos/search returns one video
+        whose file link points back at this server's /stock.mp4."""
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                if self.path.startswith("/videos/search"):
+                    link = (f"http://127.0.0.1:{self.server.server_port}"
+                            f"/stock.mp4")
+                    payload = {"total_results": 1, "videos": [{
+                        "id": 123,
+                        "url": "https://www.pexels.com/video/test-123/",
+                        "video_files": [
+                            {"id": 1, "quality": "hd",
+                             "file_type": "video/mp4",
+                             "width": 720, "height": 1280, "link": link},
+                        ]}]}
+                    body = json.dumps(payload).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/stock.mp4":
+                    body = self.server.stock_bytes
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *args):  # noqa: D102 - silence
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.stock_bytes = stock_bytes
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def test_pexels_search_and_download_via_mock(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            stock_path = tmp / "stock.mp4"
+            self._make_video(stock_path, duration=5, colour="red")
+            server = self._start_mock_pexels(stock_path.read_bytes())
+            try:
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                with mock.patch.dict(os.environ, {"PEXELS_API_URL": base}):
+                    ctx = {"key": "fake-key", "cache": {}}
+                    stock, reason = muse_worker._fetch_stock(
+                        ctx, ["tower"], "9:16", tmp, 1080)
+                self.assertIsNone(reason)
+                self.assertIsNotNone(stock)
+                assert stock is not None
+                self.assertTrue(stock["path"].exists())
+                self.assertEqual(stock["page_url"],
+                                 "https://www.pexels.com/video/test-123/")
+                self.assertTrue(stock["file_url"].endswith("/stock.mp4"))
+                info = muse_worker._probe_video_info(stock["path"])
+                self.assertIsNotNone(info)
+                assert info is not None
+                self.assertGreater(info["duration"], 2.0)
+                # The second fetch for the same query reuses the cache.
+                with mock.patch.dict(os.environ, {"PEXELS_API_URL": base}):
+                    stock2, _ = muse_worker._fetch_stock(
+                        ctx, ["tower"], "9:16", tmp, 1080)
+                self.assertEqual(stock2["path"], stock["path"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_pexels_search_401_is_honest_reason(self):
+        class Handler401(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                self.send_response(401)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):  # noqa: D102 - silence
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler401)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            with mock.patch.dict(os.environ, {"PEXELS_API_URL": base}):
+                videos, reason = muse_worker._pexels_search(
+                    "bad-key", "tower", "portrait")
+            self.assertIsNone(videos)
+            self.assertIn("401", reason or "")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

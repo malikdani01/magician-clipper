@@ -9,6 +9,7 @@ use App\Models\ClipRerender;
 use App\Models\Notification;
 use App\Models\ProcessingJob;
 use App\Models\Project;
+use App\Models\StockFootageSetting;
 use App\Models\UserSetting;
 use App\Support\CampaignChecklist;
 use App\Support\MediaStorage;
@@ -143,6 +144,54 @@ class MuseJobController extends Controller
         );
     }
 
+    /**
+     * Batch 19 — GET /api/v1/muse/jobs/{job}/stock-key
+     * The job owner's saved Pexels API key, for the worker, and
+     * ONLY when this job has B-roll on. The worker calls this
+     * lazily (never on jobs without B-roll) and never logs the key.
+     * {configured: false} when no key is saved — the worker then
+     * falls back to no B-roll with an honest note line.
+     */
+    public function stockKey(ProcessingJob $job)
+    {
+        $settings = StockFootageSetting::where('user_id', $job->user_id)->first();
+        if ($settings === null || empty($settings->api_key) || ! $settings->enabled) {
+            return response()->json(['configured' => false, 'api_key' => null]);
+        }
+
+        return response()->json(['configured' => true, 'api_key' => $settings->api_key]);
+    }
+
+    /**
+     * Batch 19 — POST /api/v1/muse/jobs/{job}/transcript
+     * The worker uploads the Whisper transcript after
+     * transcription so the transcript editor can show it. The
+     * segments are stored verbatim (start/end/text/words) with a
+     * 5000-segment cap; a malformed segment is a 422, never a
+     * stored guess. Best-effort from the worker's side — a
+     * failure here never fails the job.
+     */
+    public function uploadTranscript(Request $request, ProcessingJob $job)
+    {
+        $validated = $request->validate([
+            'segments' => ['required', 'array', 'max:5000'],
+            'segments.*.start' => ['required', 'numeric', 'min:0'],
+            'segments.*.end' => ['required', 'numeric', 'min:0'],
+            'segments.*.text' => ['required', 'string', 'max:5000'],
+            'segments.*.words' => ['sometimes', 'array', 'max:500'],
+            'segments.*.words.*.start' => ['required_with:segments.*.words', 'numeric', 'min:0'],
+            'segments.*.words.*.end' => ['required_with:segments.*.words', 'numeric', 'min:0'],
+            'segments.*.words.*.word' => ['required_with:segments.*.words', 'string', 'max:100'],
+        ]);
+
+        $job->update(['transcript_segments' => $validated['segments']]);
+
+        return response()->json([
+            'ok' => true,
+            'segments' => count($validated['segments']),
+        ]);
+    }
+
     /** Full job representation for the worker (settings + source included). */
     private function toWorkerArray(ProcessingJob $job): array
     {
@@ -207,6 +256,12 @@ class MuseJobController extends Controller
                 'ai_description' => $clip->ai_description,
                 'ai_model' => $clip->ai_model,
                 'ai_original_opening' => $clip->ai_original_opening,
+                // Batch 19: the B-roll spans + stock source URL, so
+                // a re-render re-applies the same stock overlay
+                // (the stored file URL needs no key to download).
+                'b_roll_segments' => $clip->b_roll_segments,
+                'b_roll_source_url' => $clip->b_roll_source_url,
+                'b_roll_file_url' => $clip->b_roll_file_url,
             ])->all(),
             'error_code' => $job->error_code,
             'error_message' => $job->error_message,
@@ -559,6 +614,13 @@ class MuseJobController extends Controller
                     ?? $request->input('loop_ready'),
             ]);
         }
+        // Batch 19: same normalisation for the B-roll flag.
+        if ($request->has('b_roll_applied') && is_string($request->input('b_roll_applied'))) {
+            $request->merge([
+                'b_roll_applied' => filter_var($request->input('b_roll_applied'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE)
+                    ?? $request->input('b_roll_applied'),
+            ]);
+        }
 
         $validated = $request->validate([
             'file' => ['required', 'file', 'mimes:mp4', 'max:2097152'],
@@ -631,6 +693,14 @@ class MuseJobController extends Controller
             'ai_model' => ['sometimes', 'nullable', 'string', 'max:50'],
             'ai_original_opening' => ['sometimes', 'nullable', 'string', 'max:255'],
             'ai_fallback_reason' => ['sometimes', 'nullable', 'string', 'max:255'],
+            // Batch 19 — B-roll as reported by the worker: whether
+            // stock footage was actually overlaid, the
+            // clip-relative [start, end] spans (JSON-encoded), and
+            // the Pexels page URL of the stock video used.
+            'b_roll_applied' => ['sometimes', 'boolean'],
+            'b_roll_segments' => ['sometimes', 'nullable', 'string'],
+            'b_roll_source_url' => ['sometimes', 'nullable', 'string', 'max:500'],
+            'b_roll_file_url' => ['sometimes', 'nullable', 'string', 'max:500'],
         ]);
 
         $variantOf = null;
@@ -738,6 +808,38 @@ class MuseJobController extends Controller
                 ], 422);
             }
             $retentionCurve = $decoded;
+        }
+
+        // Batch 19: decode the B-roll spans with the same
+        // shape-checking as the retention curve — a JSON array of
+        // [start, end] number pairs (at most 10 spans). Malformed
+        // input is a 422, never a stored guess.
+        $bRollSegments = null;
+        if ($request->filled('b_roll_segments')) {
+            $decoded = json_decode($request->input('b_roll_segments'), true);
+            $valid = is_array($decoded) && array_is_list($decoded)
+                && json_last_error() === JSON_ERROR_NONE
+                && count($decoded) <= 10;
+            if ($valid) {
+                foreach ($decoded as $pair) {
+                    if (! is_array($pair) || count($pair) !== 2
+                        || ! is_numeric($pair[0]) || ! is_numeric($pair[1])
+                        || (float) $pair[0] < 0 || (float) $pair[1] <= (float) $pair[0]) {
+                        $valid = false;
+                        break;
+                    }
+                }
+            }
+            if (! $valid) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => 'b_roll_segments must be a JSON array of [start, end] second pairs.',
+                ], 422);
+            }
+            $bRollSegments = array_map(
+                fn ($pair) => [(float) $pair[0], (float) $pair[1]],
+                $decoded
+            );
         }
 
         $file = $request->file('file');
@@ -852,6 +954,11 @@ class MuseJobController extends Controller
             'ai_model' => $validated['ai_model'] ?? null,
             'ai_original_opening' => $validated['ai_original_opening'] ?? null,
             'ai_fallback_reason' => $validated['ai_fallback_reason'] ?? null,
+            // Batch 19 — B-roll as reported by the worker.
+            'b_roll_applied' => $validated['b_roll_applied'] ?? false,
+            'b_roll_segments' => $bRollSegments,
+            'b_roll_source_url' => $validated['b_roll_source_url'] ?? null,
+            'b_roll_file_url' => $validated['b_roll_file_url'] ?? null,
         ]);
 
         // Batch 11: one rendered clip against the job owner's

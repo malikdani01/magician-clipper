@@ -394,6 +394,9 @@ export function ClipperPage() {
   // so every read below uses ?? fallbacks.
   const [manualOpen, setManualOpen] = useState(false)
   const [seriesOpen, setSeriesOpen] = useState(false)
+  // Batch 19: prompt moment search dropdown (collapsed by default,
+  // like manual windows + series).
+  const [promptOpen, setPromptOpen] = useState(false)
   const [windowTexts, setWindowTexts] = useState<{ start: string; end: string }[]>([])
   const [manualError, setManualError] = useState<string | null>(null)
   // The caption style lives on ClipSpec now (a REAL style id) — the
@@ -722,6 +725,13 @@ export function ClipperPage() {
     if (typeof s.loop_perfect === 'boolean') patch.loopPerfect = s.loop_perfect
     // AI hook rewrite (List #2 item 8): Step 2 toggle, default ON.
     if (typeof s.ai_hook_rewrite === 'boolean') patch.aiHookRewrite = s.ai_hook_rewrite
+    // Batch 19: prompt moment search + B-roll — a cloned job can
+    // carry them (a preset stores them too: they are not tied to
+    // one source the way manual windows are).
+    if (typeof s.moment_prompt === 'string') {
+      patch.momentPrompt = s.moment_prompt.slice(0, 200)
+    }
+    if (typeof s.b_roll === 'boolean') patch.bRoll = s.b_roll
     // Batch 18: manual windows + series — only a CLONED job can
     // carry them (a preset never stores them: they name moments
     // in one specific source). A valid set also sets the clip
@@ -743,6 +753,8 @@ export function ClipperPage() {
       patch.manualWindows = storedWindows
       patch.seriesParts = null
       patch.seriesTitle = ''
+      // Batch 19: a picked window excludes the prompt, like the series.
+      patch.momentPrompt = ''
       patch.clipCount = storedWindows.length
       setClipCountText(String(storedWindows.length))
       setClipCountError(null)
@@ -763,6 +775,8 @@ export function ClipperPage() {
       patch.seriesTitle =
         typeof s.series_title === 'string' ? s.series_title.slice(0, 100) : ''
       patch.manualWindows = []
+      // Batch 19: a series excludes the prompt, like manual windows.
+      patch.momentPrompt = ''
       patch.clipCount = s.series_parts
       setClipCountText(String(s.series_parts))
       setClipCountError(null)
@@ -976,6 +990,10 @@ export function ClipperPage() {
     loop_perfect: spec.loopPerfect ?? false,
     // AI hook rewrite (List #2 item 8): Step 2 toggle, default ON.
     ai_hook_rewrite: spec.aiHookRewrite ?? true,
+    // Batch 19: prompt + B-roll ARE in the preset snapshot — unlike
+    // manual windows they are not tied to one specific source.
+    moment_prompt: (spec.momentPrompt ?? '').trim() || null,
+    b_roll: spec.bRoll ?? false,
     // Batch 18: manual windows + series are deliberately NOT in
     // the preset snapshot — they name moments in ONE specific
     // source, and a preset is meant to be reused across sources.
@@ -1093,6 +1111,10 @@ export function ClipperPage() {
       patternInterrupts: true,
       loopPerfect: spec.loopPerfect ?? false,
       aiHookRewrite: spec.aiHookRewrite ?? true,
+      // Batch 19: prompt moment search (empty = auto-select) +
+      // B-roll toggle (default OFF).
+      momentPrompt: (spec.momentPrompt ?? '').trim(),
+      bRoll: spec.bRoll ?? false,
       // Batch 18: manual windows (one clip per picked window, in
       // the order given) or a series (one clip per part). Empty /
       // null = auto-select, unchanged behaviour.
@@ -1207,8 +1229,32 @@ export function ClipperPage() {
       manualWindows: parsed,
       seriesParts: null,
       seriesTitle: '',
+      // Batch 19: picked windows exclude the prompt, like the series.
+      momentPrompt: '',
       clipCount: parsed.length,
     })
+  }
+
+  /**
+   * Batch 19 (2026-11-29): prompt moment search. Typing a prompt
+   * clears any manual windows + series (mutual exclusion — the
+   * backend enforces the same rule); clearing the prompt restores
+   * plain auto-selection.
+   */
+  const applyMomentPrompt = (value: string) => {
+    const next = value.slice(0, 200)
+    if (next.trim() !== '') {
+      setWindowTexts([])
+      setManualError(null)
+      updateSpec({
+        momentPrompt: next,
+        manualWindows: [],
+        seriesParts: null,
+        seriesTitle: '',
+      })
+    } else {
+      updateSpec({ momentPrompt: '' })
+    }
   }
 
   /**
@@ -1225,7 +1271,8 @@ export function ClipperPage() {
     setManualError(null)
     setClipCountText(String(parts))
     setClipCountError(null)
-    updateSpec({ seriesParts: parts, manualWindows: [], clipCount: parts })
+    // Batch 19: a series excludes the prompt, like manual windows.
+    updateSpec({ seriesParts: parts, manualWindows: [], momentPrompt: '', clipCount: parts })
   }
 
   const applyClipCount = (n: number) => {
@@ -2773,6 +2820,34 @@ export function ClipperPage() {
                       AI hook rewrite — Gemini rewrites the opening hook, title + description for each clip
                     </span>
                   </div>
+                  {/* Batch 19: B-roll — free Pexels stock footage over
+                      parts of the clip. Default OFF — only on when
+                      the user turns it on for this video. Needs a
+                      free Pexels key in Settings → Stock footage;
+                      without one the job renders without B-roll and
+                      the job note says so. */}
+                  <div className="flex items-center gap-3">
+                    <Toggle
+                      checked={spec.bRoll ?? false}
+                      onChange={(v) => updateSpec({ bRoll: v })}
+                      label="B-roll on or off"
+                    />
+                    <span className="text-sm text-[var(--color-text-muted)]">
+                      B-roll — free stock footage over parts of the clip (needs a free Pexels key in Settings → Stock footage)
+                    </span>
+                  </div>
+                  {/* Batch 19: campaign-strict note — shown when a
+                      campaign brief is pasted, next to the
+                      enhancement controls (the controls stay visible;
+                      the behaviour is honest, not hidden). */}
+                  {spec.jobType === 'campaign' && spec.campaignRequirements.trim() !== '' ? (
+                    <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      Campaign job — extras stay off unless the brief asks for them: AI hook rewrite,
+                      B-roll, pattern interrupts, loop-perfect, dynamic headlines, emotion emphasis,
+                      scroll-stopper, music bed and SFX are skipped. Quality, framing and
+                      brief-required captions still apply.
+                    </p>
+                  ) : null}
                 </div>
               </div>
 
@@ -2945,6 +3020,53 @@ export function ClipperPage() {
                         ? ` — ${spec.seriesTitle.trim()}`
                         : ''}
                       .
+                    </p>
+                  ) : null}
+                </PickerDropdown>
+              </div>
+
+              {/* Batch 19 (2026-11-29): prompt moment search —
+                  a collapsible field (collapsed by default, like
+                  manual windows + series). Describe a moment and
+                  the worker builds clips around the best-matching
+                  parts of the transcript. Empty = normal
+                  auto-selection. Filling it clears manual windows
+                  + series (the three "which moments" modes exclude
+                  each other). */}
+              <div className="mt-3">
+                <PickerDropdown
+                  label="Find a moment"
+                  open={promptOpen}
+                  onToggle={() => setPromptOpen((o) => !o)}
+                  header={
+                    <span className="text-sm font-medium text-white">
+                      Find a moment
+                      <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                        {(spec.momentPrompt ?? '').trim() !== ''
+                          ? `“${(spec.momentPrompt ?? '').trim().slice(0, 40)}${(spec.momentPrompt ?? '').trim().length > 40 ? '…' : ''}”`
+                          : 'auto-select'}
+                      </span>
+                    </span>
+                  }
+                >
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Describe a moment — e.g. “funny part” or “the hook” — and the Clipper finds it
+                    in the transcript and builds clips around it. Leave it empty for auto-select.
+                  </p>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    placeholder="Find a moment — describe it (optional)"
+                    aria-label="Find a moment — describe it (optional)"
+                    value={spec.momentPrompt ?? ''}
+                    onChange={(e) => applyMomentPrompt(e.target.value)}
+                    className="mt-2 w-full rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                  />
+                  {(spec.momentPrompt ?? '').trim() !== '' ? (
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                      Manual windows and series are off while a prompt is set — one “which moments”
+                      mode at a time. The job note will say which moments matched, or honestly that
+                      none did and auto-selection was used instead.
                     </p>
                   ) : null}
                 </PickerDropdown>

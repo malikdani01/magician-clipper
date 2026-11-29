@@ -61,6 +61,13 @@ export interface ClipSpec {
   manualWindows: { start: number; end: number }[]
   seriesParts: number | null
   seriesTitle: string
+  /** Batch 19 (2026-11-29): prompt moment search — an optional
+   * free-text moment description (empty = normal auto-selection);
+   * mutually exclusive with manual windows + series (turning one
+   * on clears the others). B-roll — per-job stock-footage toggle,
+   * default OFF. */
+  momentPrompt: string
+  bRoll: boolean
   /** Batch 2 headline look + caption position (2026-11-25); defaults
    * bold_bar / bottom (the pre-Batch-2 behaviour). */
   headlineStyle: 'bold_bar' | 'lower_third' | 'big_centre'
@@ -161,6 +168,8 @@ export function defaultClipSpec(): ClipSpec {
     manualWindows: [],
     seriesParts: null,
     seriesTitle: '',
+    momentPrompt: '',
+    bRoll: false,
     headlineStyle: 'bold_bar',
     captionPosition: 'bottom',
     ostPosition: 'top',

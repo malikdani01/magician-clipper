@@ -237,6 +237,17 @@ class JobSettingsRules
             // the API fails. The worker treats a missing key as
             // ON too.
             'ai_hook_rewrite' => ['sometimes', 'boolean'],
+            // Batch 19 (2026-11-29): prompt moment search
+            // (ClipAnything-style) + B-roll. moment_prompt is an
+            // OPTIONAL free-text moment description (max 200
+            // chars) — empty means normal auto-selection, and it
+            // is mutually exclusive with manual_windows +
+            // series_parts (see JobController::checkSharedRules).
+            // b_roll is a per-job toggle, default OFF (a stock
+            // overlay must never surprise the user); the worker
+            // falls back honestly when no Pexels key is saved.
+            'moment_prompt' => ['sometimes', 'nullable', 'string', 'max:200'],
+            'b_roll' => ['sometimes', 'boolean'],
             'layout' => ['sometimes', 'string', Rule::in(['center_crop', 'split', 'pip_facecam', 'blur_fill', 'streamer_full', 'gradient_fill', 'stacked', 'letterbox', 'face_closeup', 'framed'])],
             'content_type' => ['sometimes', 'string', Rule::in(Project::CONTENT_TYPES)],
             'quality' => ['sometimes', 'string', Rule::in(['draft', 'standard', 'high'])],

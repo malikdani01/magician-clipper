@@ -347,6 +347,11 @@ export interface JobSettings {
    * description per clip. Default ON (Step 2 toggle); absent on
    * older jobs, where the worker treats it as ON. */
   ai_hook_rewrite?: boolean
+  /** Batch 19 (2026-11-29): prompt moment search (null/empty =
+   * auto-selection) + B-roll toggle (default OFF). Absent on older
+   * jobs, where the worker treats them as off. */
+  moment_prompt?: string | null
+  b_roll?: boolean
   /** Batch 2 headline look + caption position (2026-11-25); absent on
    * older jobs, where the worker uses bold_bar / bottom. */
   headline_style?: string
@@ -489,6 +494,13 @@ export interface JobClip {
   ai_model?: string | null
   ai_original_opening?: string | null
   ai_fallback_reason?: string | null
+  /** Batch 19 (2026-11-29): B-roll — whether stock footage was
+   * actually overlaid on this clip, the clip-relative spans, and
+   * the Pexels page URL of the stock video used. Null/false on
+   * clips rendered before this batch. */
+  b_roll_applied?: boolean
+  b_roll_segments?: [number, number][] | null
+  b_roll_source_url?: string | null
   /** Batch 15: the latest user-entered posted results for this
    * clip (null = none yet — never fabricated). */
   performance?: ClipPerformance | null
@@ -642,6 +654,12 @@ export interface CreateJobInput {
    * 2026-11-29): Gemini rewrites the opening hook + title +
    * description per clip (Step 2 toggle, default ON). */
   aiHookRewrite: boolean
+  /** Batch 19 (2026-11-29): prompt moment search — an optional
+   * moment description (empty = normal auto-selection); mutually
+   * exclusive with manual windows + series. B-roll — per-job
+   * stock-footage toggle, default OFF. */
+  momentPrompt?: string
+  bRoll?: boolean
   /** Batch 18 (2026-11-28): manual windows — the exact moments to
    * clip, in the order given (start/end in seconds). Empty =
    * auto-select. Series — split the source into N sequential
@@ -836,6 +854,12 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   form.append('pattern_interrupts', String(input.patternInterrupts ?? true))
   form.append('loop_perfect', String(input.loopPerfect))
   form.append('ai_hook_rewrite', String(input.aiHookRewrite ?? true))
+  // Batch 19: prompt moment search (only when filled — empty means
+  // normal auto-selection) + B-roll toggle (default OFF).
+  if (input.momentPrompt && input.momentPrompt.trim()) {
+    form.append('moment_prompt', input.momentPrompt.trim().slice(0, 200))
+  }
+  form.append('b_roll', String(input.bRoll ?? false))
   // Batch 18: manual windows ride as nested form fields
   // (manual_windows[0][start]=…) so Laravel reads them as the
   // same array the JSON path sends; a series rides as two fields.
@@ -1416,6 +1440,9 @@ export interface ClipRerender {
    * instead of replacing the original file in place. */
   is_variant?: boolean
   variant_headline_style?: string | null
+  /** Batch 19: the transcript-editor cuts this re-render applies
+   * ([start, end] source-time pairs); null = a style-only row. */
+  transcript_cuts?: [number, number][] | null
   status: 'queued' | 'processing' | 'ready' | 'failed'
   error_message: string | null
   created_at: string
@@ -1598,10 +1625,111 @@ export async function getClipRerenders(clipId: number): Promise<ClipRerender[]> 
       signal,
     })
     if (!res.ok) return []
-    const body = (await res.json()) as { rerenders?: ClipRerender[] }
-    return Array.isArray(body.rerenders) ? body.rerenders : []
+    const body = (await res.json().catch(() => null)) as {
+      rerenders?: ClipRerender[]
+    } | null
+    return Array.isArray(body?.rerenders) ? body.rerenders : []
   } catch {
     return []
+  } finally {
+    cancel()
+  }
+}
+
+/** Batch 19: one Whisper word + one transcript segment, as the
+ * worker uploaded them (words carry the timings the editor cuts by). */
+export interface TranscriptWord {
+  start: number
+  end: number
+  word: string
+}
+
+export interface TranscriptSegment {
+  start: number
+  end: number
+  text: string
+  words?: TranscriptWord[]
+}
+
+/**
+ * GET /api/v1/jobs/{id}/transcript — the worker-uploaded transcript
+ * for the editor. Returns null when the job has no transcript
+ * (silent source, or made before this batch) — the editor shows an
+ * honest empty state for those instead of fake text.
+ */
+export async function getJobTranscript(jobId: number): Promise<TranscriptSegment[] | null> {
+  if (!getToken()) return null
+  const { signal, cancel } = timeoutSignal(15000)
+  try {
+    const res = await fetch(`${API_URL}/jobs/${jobId}/transcript`, {
+      headers: authHeaders(),
+      signal,
+    })
+    if (!res.ok) return null
+    const body = (await res.json().catch(() => null)) as {
+      segments?: TranscriptSegment[] | null
+    } | null
+    if (!body || !Array.isArray(body.segments)) return null
+    return body.segments.filter(
+      (s): s is TranscriptSegment =>
+        typeof s === 'object' && s !== null
+        && typeof s.start === 'number' && typeof s.end === 'number'
+        && typeof s.text === 'string',
+    )
+  } catch {
+    return null
+  } finally {
+    cancel()
+  }
+}
+
+/**
+ * POST /api/v1/clips/{id}/transcript-edit — queue a re-render of one
+ * clip with words/phrases cut out of its transcript. The worker
+ * re-renders the SAME window minus the cut spans and replaces the
+ * file in place; the job page polls getClipRerenders.
+ */
+export async function requestTranscriptEdit(
+  clipId: number,
+  transcriptCuts: [number, number][],
+  editedText: string,
+): Promise<RerenderResult> {
+  if (!getToken()) {
+    return { ok: false, error: 'Sign in to edit the transcript.' }
+  }
+  const { signal, cancel } = timeoutSignal(15000)
+  try {
+    const res = await fetch(`${API_URL}/clips/${clipId}/transcript-edit`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        transcript_cuts: transcriptCuts,
+        edited_text: editedText,
+      }),
+      signal,
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: serverMessage(body, `Could not queue the transcript edit (HTTP ${res.status})`),
+        status: res.status,
+      }
+    }
+    const rerender = (body as { rerender?: ClipRerender }).rerender
+    if (!rerender || typeof rerender.id !== 'number') {
+      return { ok: false, error: 'The server did not return the queued re-render.' }
+    }
+    return { ok: true, rerender }
+  } catch (err) {
+    return {
+      ok: false,
+      error: isUnreachable(err)
+        ? 'Backend is not reachable.'
+        : err instanceof Error
+          ? err.message
+          : 'Could not queue the transcript edit.',
+    }
   } finally {
     cancel()
   }

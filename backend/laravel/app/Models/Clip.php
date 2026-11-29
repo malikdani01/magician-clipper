@@ -85,6 +85,16 @@ class Clip extends Model
         'ai_model',
         'ai_original_opening',
         'ai_fallback_reason',
+        // Batch 19 — B-roll: whether stock footage was actually
+        // overlaid on this clip, the clip-relative spans that
+        // were overlaid, and the Pexels page URL of the stock
+        // video used (null when none was applied).
+        'b_roll_applied',
+        'b_roll_segments',
+        'b_roll_source_url',
+        // Batch 19: the direct stock file URL (worker-only — a
+        // re-render re-downloads the same footage from it).
+        'b_roll_file_url',
     ];
 
     protected function casts(): array
@@ -107,6 +117,9 @@ class Clip extends Model
             'retention_curve' => 'array',
             'hook_score' => 'integer',
             'loop_ready' => 'boolean',
+            // Batch 19: B-roll segments (array of [start, end] pairs).
+            'b_roll_segments' => 'array',
+            'b_roll_applied' => 'boolean',
         ];
     }
 

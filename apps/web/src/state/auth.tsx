@@ -137,6 +137,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (verified) {
         setUser(verified)
         storeSession(storedToken, verified)
+      } else if (me === undefined) {
+        // Batch 19: /me timed out, the network failed, or the backend
+        // errored — that is NOT proof the token is invalid, so the
+        // stored session stays (the user keeps working with the
+        // stored account until the backend answers for real).
       } else {
         clearStoredSession()
         setTokenState(null)
@@ -184,8 +189,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const me = await laravelMe()
     const authUser = normalizeUser(me)
     if (!authUser) {
+      // Batch 19: the token was just set for verification and there
+      // was no session to keep — clear it, but report the real cause:
+      // an unreachable server is not an unusable account.
       setToken(null)
-      return { ok: false as const, error: 'Google sign-in succeeded but the server returned an unusable account.' }
+      return {
+        ok: false as const,
+        error:
+          me === undefined
+            ? 'Google sign-in succeeded but the server could not be reached to verify it. Try again.'
+            : 'Google sign-in succeeded but the server returned an unusable account.',
+      }
     }
     storeSession(token, authUser)
     setTokenState(token)

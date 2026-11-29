@@ -132,6 +132,7 @@ export type TranslationKey =
   | 'tabStorage'
   | 'tabBilling'
   | 'tabCloudStorage'
+  | 'tabStockFootage'
   | 'appearance'
   | 'themeLabel'
   | 'languageLabel'
@@ -282,6 +283,7 @@ const EN: Record<TranslationKey, string> = {
   tabStorage: 'Storage',
   tabBilling: 'Billing',
   tabCloudStorage: 'Cloud Storage',
+  tabStockFootage: 'Stock Footage',
   appearance: 'Appearance',
   themeLabel: 'Theme',
   languageLabel: 'Language',
@@ -435,6 +437,7 @@ const UR: Partial<Record<TranslationKey, string>> = {
   tabStorage: 'Storage',
   tabBilling: 'Billing',
   tabCloudStorage: 'Cloud Storage',
+  tabStockFootage: 'Stock Footage',
   appearance: 'Shakal',
   themeLabel: 'Theme',
   languageLabel: 'Zubaan',

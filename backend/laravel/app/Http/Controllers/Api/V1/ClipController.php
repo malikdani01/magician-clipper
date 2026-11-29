@@ -391,6 +391,116 @@ class ClipController extends Controller
     }
 
     /**
+     * Batch 19 — POST /api/v1/clips/{clip}/transcript-edit
+     * Text-based editing: the user deleted words/phrases from the
+     * clip's transcript in the editor, and the clip re-renders
+     * without those parts (a new ClipRerender row, same worker
+     * path as a style re-render). The cuts are [start, end]
+     * source-time pairs; each must be inside the clip window, at
+     * least 0.1s long, and together under 80% of the clip — a cut
+     * that would gut the clip is a 422, never a silent empty
+     * render. The clip keeps its own caption style (the edit
+     * changes the words, not the look). A re-render already in
+     * flight is a 409, like render().
+     */
+    public function transcriptEdit(Request $request, Clip $clip)
+    {
+        $this->authorize('render', $clip);
+
+        if (! PlatformSettings::feature('clip_rerender')) {
+            return PlatformGate::featureDenied('clip_rerender', 'Clip re-render is disabled by the admin.');
+        }
+
+        $validated = $request->validate([
+            'transcript_cuts' => ['required', 'array', 'min:1', 'max:200'],
+            'transcript_cuts.*' => ['array', 'size:2'],
+            'transcript_cuts.*.0' => ['required', 'numeric', 'min:0'],
+            'transcript_cuts.*.1' => ['required', 'numeric', 'min:0'],
+            'edited_text' => ['sometimes', 'nullable', 'string', 'max:5000'],
+        ]);
+
+        if ($clip->output_path === null) {
+            return response()->json([
+                'error' => 'invalid_state',
+                'message' => 'This clip has no rendered file yet — there is nothing to re-render.',
+            ], 422);
+        }
+
+        $start = (float) ($clip->start_seconds ?? 0);
+        $end = (float) ($clip->end_seconds ?? 0);
+        $duration = $end - $start;
+        if ($duration <= 0) {
+            return response()->json([
+                'error' => 'invalid_state',
+                'message' => 'This clip has no usable window to edit.',
+            ], 422);
+        }
+
+        // Normalise + merge overlapping cuts, then validate them
+        // against the clip window (the editor only ever sends cuts
+        // inside it, but the API must not trust the client).
+        $cuts = array_map(
+            fn ($pair) => [(float) $pair[0], (float) $pair[1]],
+            $validated['transcript_cuts']
+        );
+        usort($cuts, fn ($a, $b) => $a[0] <=> $b[0]);
+        $merged = [];
+        foreach ($cuts as [$s, $e]) {
+            if ($e <= $s) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => 'Each transcript cut needs a start before its end.',
+                ], 422);
+            }
+            if ($e - $s < 0.1) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => 'Each transcript cut must be at least 0.1 seconds long.',
+                ], 422);
+            }
+            if ($s < $start - 0.05 || $e > $end + 0.05) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => 'Transcript cuts must be inside the clip window.',
+                ], 422);
+            }
+            if ($merged !== [] && $s <= $merged[count($merged) - 1][1] + 0.05) {
+                $merged[count($merged) - 1][1] = max($merged[count($merged) - 1][1], $e);
+            } else {
+                $merged[] = [$s, $e];
+            }
+        }
+        $cutSeconds = array_sum(array_map(fn ($pair) => $pair[1] - $pair[0], $merged));
+        if ($cutSeconds >= 0.8 * $duration) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Transcript cuts would remove 80% or more of the clip — keep at least 20% of it.',
+            ], 422);
+        }
+
+        $inFlight = ClipRerender::where('clip_id', $clip->id)
+            ->whereIn('status', [ClipRerender::STATUS_QUEUED, ClipRerender::STATUS_PROCESSING])
+            ->exists();
+        if ($inFlight) {
+            return response()->json([
+                'error' => 'conflict',
+                'message' => 'A re-render for this clip is already queued or processing.',
+            ], 409);
+        }
+
+        $rerender = ClipRerender::create([
+            'clip_id' => $clip->id,
+            'user_id' => $request->user()->id,
+            'caption_style' => $clip->caption_style
+                ?? ($clip->job?->settings['caption_style'] ?? 'punchy'),
+            'transcript_cuts' => $merged,
+            'status' => ClipRerender::STATUS_QUEUED,
+        ]);
+
+        return response()->json(['rerender' => $rerender->toUserArray()], 202);
+    }
+
+    /**
      * POST /api/v1/clips/bulk-rerender — queue a re-render of several
      * clips with one caption style. Same ownership checks as the
      * single re-render (zip() pattern): every id must exist and belong

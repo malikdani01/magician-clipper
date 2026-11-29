@@ -524,16 +524,29 @@ export async function laravelLogout(): Promise<void> {
   }
 }
 
-export async function laravelMe(): Promise<unknown | null> {
+/**
+ * Batch 19 (2026-11-29): /me timeout fix. The return is three-way:
+ * - a user object: the token is valid.
+ * - null: the backend REJECTED the token (401/403) — the caller may
+ *   wipe the session.
+ * - undefined: the request timed out, the network failed, or the
+ *   backend answered with a non-auth error (5xx / unparseable body)
+ *   — the caller must KEEP the stored session; only the token being
+ *   rejected is proof it is invalid. (The old code returned null for
+ *   every failure, so a slow /me — Render free wakes slowly — wiped
+ *   the session and signed the user out.)
+ */
+export async function laravelMe(): Promise<unknown | null | undefined> {
   if (!getToken()) return null
   const { signal, cancel } = timeoutSignal(10000)
   try {
     const res = await fetch(`${API_URL}/me`, { headers: laravelHeaders(), signal })
-    if (!res.ok) return null
+    if (res.status === 401 || res.status === 403) return null
+    if (!res.ok) return undefined
     const body = (await res.json()) as { user?: unknown }
-    return body.user ?? null
+    return body.user ?? undefined
   } catch {
-    return null
+    return undefined
   } finally {
     cancel()
   }
