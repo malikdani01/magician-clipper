@@ -14,6 +14,7 @@ import { HelpPage } from './pages/Help'
 import { JobDetailPage } from './pages/JobDetail'
 import { JobsPage } from './pages/Jobs'
 import { LibraryPage } from './pages/Library'
+import { InstallPrompt } from './components/InstallPrompt'
 import { LoginPage } from './pages/Login'
 import { NotFoundPage } from './pages/NotFound'
 import { PlansPage } from './pages/Plans'
@@ -120,6 +121,9 @@ export function App() {
 
           <Route path="*" element={<NotFoundPage />} />
             </Routes>
+            {/* PWA (2026-11-29): floating install prompt on every page,
+                including the auth pages — hidden once installed. */}
+            <InstallPrompt />
           </PreferencesProvider>
         </AuthProvider>
       </ProjectProvider>
