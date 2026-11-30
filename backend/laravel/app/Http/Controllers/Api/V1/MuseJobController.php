@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Avatar;
+use App\Models\AvatarProviderSetting;
 use App\Models\BrandAsset;
 use App\Models\Clip;
 use App\Models\ClipRerender;
@@ -182,6 +184,48 @@ class MuseJobController extends Controller
         }
 
         return response()->json(['configured' => true, 'api_key' => $settings->api_key]);
+    }
+
+    /**
+     * Batch 23 — GET /api/v1/muse/jobs/{job}/avatar
+     * The job's avatar (when the job has an avatar_id set) + whether
+     * the owner's avatar-provider key is configured. The worker
+     * calls this lazily (never on jobs without an avatar) and never
+     * logs the key. {configured: false, avatar: null} when the job
+     * has no avatar, the avatar does not exist, or no key is saved —
+     * the worker then renders normally with an honest note line.
+     * An env key (AVATAR_PROVIDER_API_KEY) outranks the saved key
+     * worker-side, so the worker checks env first and only calls
+     * here otherwise.
+     */
+    public function avatar(ProcessingJob $job)
+    {
+        $avatarId = trim((string) (($job->settings['avatar_id'] ?? '')));
+        if ($avatarId === '') {
+            return response()->json(['configured' => false, 'avatar' => null, 'api_key' => null]);
+        }
+
+        $avatar = Avatar::where('id', $avatarId)
+            ->where('user_id', $job->user_id)
+            ->first();
+        if ($avatar === null) {
+            return response()->json(['configured' => false, 'avatar' => null, 'api_key' => null]);
+        }
+
+        $settings = AvatarProviderSetting::where('user_id', $job->user_id)->first();
+        if ($settings === null || empty($settings->api_key)) {
+            return response()->json([
+                'configured' => false,
+                'avatar' => $avatar->toUserArray(),
+                'api_key' => null,
+            ]);
+        }
+
+        return response()->json([
+            'configured' => true,
+            'avatar' => $avatar->toUserArray(),
+            'api_key' => $settings->api_key,
+        ]);
     }
 
     /**
@@ -762,6 +806,11 @@ class MuseJobController extends Controller
             'b_roll_segments' => ['sometimes', 'nullable', 'string'],
             'b_roll_source_url' => ['sometimes', 'nullable', 'string', 'max:500'],
             'b_roll_file_url' => ['sometimes', 'nullable', 'string', 'max:500'],
+            // Batch 23 — eye contact / gaze as measured by the
+            // worker (0–100, null = no face found / not measured)
+            // + how many sampled frames actually had a face.
+            'gaze_score' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:100'],
+            'gaze_faces' => ['sometimes', 'nullable', 'integer', 'min:0'],
         ]);
 
         $variantOf = null;
@@ -1020,6 +1069,9 @@ class MuseJobController extends Controller
             'b_roll_segments' => $bRollSegments,
             'b_roll_source_url' => $validated['b_roll_source_url'] ?? null,
             'b_roll_file_url' => $validated['b_roll_file_url'] ?? null,
+            // Batch 23 — gaze score as measured by the worker.
+            'gaze_score' => $validated['gaze_score'] ?? null,
+            'gaze_faces' => $validated['gaze_faces'] ?? null,
         ]);
 
         // Batch 11: one rendered clip against the job owner's

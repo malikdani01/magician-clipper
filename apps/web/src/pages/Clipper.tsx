@@ -65,6 +65,9 @@ import { usePlatform } from '../lib/platform'
 import { createPreset, getPreset, listPresets, type JobPreset, type PresetSettings } from '../lib/presets'
 import { getSavedMusic, type SavedMusicTrack } from '../lib/mediaLibrary'
 import { listTtsOptions, listVoices, type ClonedVoice, type TtsVoiceOption } from '../lib/voices'
+import { getCapabilities, type Capabilities } from '../lib/capabilities'
+import { listAvatars, type Avatar } from '../lib/avatars'
+import { getStockFootage } from '../lib/stockFootage'
 import { VoiceClonePicker, VoicePicker } from '../components/VoicePicker'
 import { useAuth } from '../state/auth'
 import {
@@ -431,6 +434,68 @@ export function ClipperPage() {
   const [clonesError, setClonesError] = useState<string | null>(null)
   const voicesLoadedRef = useRef(false)
 
+  // Batch 23 (2026-11-30): export & AI extras — wizard-local
+  // state, NOT on ClipSpec (same pattern as the Batch 22 voice
+  // state above: these ride only on the create call). All default
+  // OFF/null. Capabilities (4K / upscaling / eye-contact
+  // correction) load once on mount, next to the plan cap — a
+  // failed load leaves every gated control disabled with the
+  // honest reason, never a working-looking option that fails.
+  const [extrasOpen, setExtrasOpen] = useState(false)
+  const [capabilities, setCapabilities] = useState<Capabilities | null>(null)
+  const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null)
+  const [aiUpscale, setAiUpscale] = useState(false)
+  const [faceless, setFaceless] = useState(false)
+  const [facelessScript, setFacelessScript] = useState('')
+  const [eyeContact, setEyeContact] = useState(false)
+  const [avatarId, setAvatarId] = useState('')
+  // Avatars for the picker + whether a Pexels key is saved (the
+  // faceless note needs it) — loaded lazily the first time the
+  // section opens, like the voice lists above.
+  const [avatars, setAvatars] = useState<Avatar[]>([])
+  const [avatarsLoading, setAvatarsLoading] = useState(false)
+  const [avatarsError, setAvatarsError] = useState<string | null>(null)
+  const [pexelsKeySaved, setPexelsKeySaved] = useState<boolean | null>(null)
+  const extrasLoadedRef = useRef(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void getCapabilities()
+      .then((caps) => {
+        if (!cancelled) setCapabilities(caps)
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          setCapabilitiesError(
+            e instanceof Error ? e.message : 'Capabilities could not be loaded.',
+          )
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!extrasOpen || extrasLoadedRef.current) return
+    extrasLoadedRef.current = true
+    setAvatarsLoading(true)
+    void listAvatars()
+      .then((rows) => setAvatars(rows))
+      .catch((e: unknown) =>
+        setAvatarsError(e instanceof Error ? e.message : 'Avatars could not be loaded.'),
+      )
+      .finally(() => {
+        setAvatarsLoading(false)
+      })
+    void getStockFootage()
+      .then((settings) => setPexelsKeySaved(settings?.api_key_saved ?? false))
+      .catch(() => {
+        // Unknown is not "no key" — the note says so instead of lying.
+        setPexelsKeySaved(null)
+      })
+  }, [extrasOpen])
+
   // Batch 22: load the voice lists the first time the Voice &
   // background section opens. A failed load shows an honest error
   // inside the section — the toggles stay usable, and a job
@@ -747,6 +812,46 @@ export function ClipperPage() {
     ]
       .filter((p): p is string => p !== null)
       .join(' · ') || 'off'
+  // Batch 23: 4K is offered only when the server says it can do
+  // it AND the plan allows it (a plan cap of 2160). While
+  // capabilities are still loading or failed, 4K stays locked —
+  // never a working-looking option that fails at submit.
+  const planAllows4k = maxExportHeight !== null && maxExportHeight >= 2160
+  const fourKAvailable = capabilities?.export_4k === true && planAllows4k
+  const fourKReason =
+    capabilities === null
+      ? (capabilitiesError ?? 'Checking whether 4K export is available on this server…')
+      : !capabilities.export_4k
+        ? (capabilities.export_4k_reason ?? '4K export is unavailable on this server.')
+        : !planAllows4k
+          ? '4K needs a plan that allows it.'
+          : null
+  // Gated values at submit — a stale 4K pick (e.g. from a cloned
+  // job) falls back to the best the plan allows instead of
+  // failing; an unavailable upscale / eye-contact correction
+  // never goes out as enabled.
+  const gatedExportResolution: '720p' | '1080p' | '2160p' =
+    (spec.exportQuality ?? '720p') === '2160p'
+      ? fourKAvailable
+        ? '2160p'
+        : maxExportHeight !== null && maxExportHeight >= 1080
+          ? '1080p'
+          : '720p'
+      : (spec.exportQuality ?? '720p')
+  const gatedAiUpscale = capabilities?.ai_upscale === true ? aiUpscale : false
+  const gatedEyeContact =
+    capabilities?.eye_contact_correction === true ? eyeContact : false
+  // Batch 23: header summary for the collapsed extras section.
+  const extrasSummary =
+    [
+      gatedExportResolution === '2160p' ? '4K' : null,
+      aiUpscale ? 'upscaling' : null,
+      faceless ? 'faceless' : null,
+      eyeContact ? 'eye contact' : null,
+      avatarId !== '' ? 'avatar' : null,
+    ]
+      .filter((p): p is string => p !== null)
+      .join(' · ') || 'off'
   const specValid =
     clipCountError === null &&
     durationError === null &&
@@ -951,6 +1056,18 @@ export function ClipperPage() {
     ) {
       setBackgroundColor(voice.background_color)
     }
+    // Batch 23: export & AI extras — only a CLONED job can carry
+    // them (a preset never stores them, like the voice fields
+    // above — except the resolution, which the preset snapshot
+    // does carry via export_resolution). Values are validated
+    // the same way as the rest of this function.
+    if (typeof voice.ai_upscale === 'boolean') setAiUpscale(voice.ai_upscale)
+    if (typeof voice.faceless === 'boolean') setFaceless(voice.faceless)
+    if (typeof voice.faceless_script === 'string') {
+      setFacelessScript(voice.faceless_script.slice(0, 2000))
+    }
+    if (typeof voice.eye_contact === 'boolean') setEyeContact(voice.eye_contact)
+    if (typeof voice.avatar_id === 'string') setAvatarId(voice.avatar_id)
     // Batch 18: manual windows + series — only a CLONED job can
     // carry them (a preset never stores them: they name moments
     // in one specific source). A valid set also sets the clip
@@ -1114,6 +1231,17 @@ export function ClipperPage() {
     if (s.export_quality === '720p' || s.export_quality === '1080p') {
       patch.exportQuality = s.export_quality
     }
+    // Batch 23 (2026-11-30): export resolution wins over the old
+    // tier when present ('2160p' = 4K). The wizard still gates it
+    // at submit — a 4K pick on a server/plan that cannot do it
+    // falls back instead of failing.
+    if (
+      s.export_resolution === '720p' ||
+      s.export_resolution === '1080p' ||
+      s.export_resolution === '2160p'
+    ) {
+      patch.exportQuality = s.export_resolution
+    }
     // Batch 9: captions language (which language the speech is in).
     // Batch 21: the full Whisper set — any id in the shared list
     // validates (legacy words + ISO codes); anything else keeps
@@ -1186,7 +1314,13 @@ export function ClipperPage() {
   }
 
   /** Snapshot the current Step 2 spec for saving as a preset. */
-  const snapshotSettings = (): PresetSettings => ({
+  const snapshotSettings = (): PresetSettings => {
+    // Batch 23: the legacy preset tier knows only 720p/1080p,
+    // so a 4K pick rides as 1080p there — the real value rides
+    // in export_resolution below, which applySettings prefers.
+    const resolution = spec.exportQuality ?? '720p'
+    const legacyTier: '720p' | '1080p' = resolution === '2160p' ? '1080p' : resolution
+    return {
     platform: spec.platform,
     aspect_ratio: spec.aspect,
     clip_count: spec.clipCount,
@@ -1233,7 +1367,9 @@ export function ClipperPage() {
     export_ratios: exportRatiosForAspect(spec.aspect),
     // Batch 11: export tier (the server caps it from the plan —
     // a Free user asking for 1080p gets a 422 + upgrade hint).
-    export_quality: spec.exportQuality ?? '720p',
+    export_quality: legacyTier,
+    // Batch 23: the resolution rides too, so a preset keeps a 4K pick.
+    export_resolution: resolution,
     logo_overlay: spec.logoOverlay ?? false,
     caption_safe_zone: spec.captionSafeZone ?? true,
     ost_persistent: spec.ostPersistent ?? false,
@@ -1258,7 +1394,8 @@ export function ClipperPage() {
     layout: spec.layout,
     content_type: spec.contentType,
     quality: spec.quality,
-  })
+    }
+  }
 
   /**
    * Link import: validate the URL, then keep it as this wizard's
@@ -1354,6 +1491,17 @@ export function ClipperPage() {
       backgroundRemoval,
       backgroundMode,
       backgroundColor,
+      // Batch 23: export & AI extras — gated values (a 4K pick
+      // the server/plan cannot do falls back; an unavailable
+      // upscale / eye-contact correction never goes out as on).
+      // Faceless + avatar ride as picked; an empty faceless
+      // script means narrate the hook/title.
+      exportResolution: gatedExportResolution,
+      aiUpscale: gatedAiUpscale,
+      faceless,
+      facelessScript: facelessScript.trim() || null,
+      eyeContact: gatedEyeContact,
+      avatarId: avatarId || null,
       // Batch 21: a picked stock clip (Stock Library) as the
       // B-roll source + a saved library track as the music bed.
       // Both are opt-in per job, never auto-added; the backend
@@ -3147,7 +3295,8 @@ export function ClipperPage() {
                     <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                       Campaign job — extras stay off unless the brief asks for them: AI hook rewrite,
                       B-roll, pattern interrupts, loop-perfect, dynamic headlines, emotion emphasis,
-                      scroll-stopper, music bed and SFX are skipped. Quality, framing and
+                      scroll-stopper, music bed, SFX, AI upscaling, faceless video, eye-contact
+                      correction and avatar are skipped. Quality, framing and
                       brief-required captions still apply.
                     </p>
                   ) : null}
@@ -3594,6 +3743,208 @@ export function ClipperPage() {
                 </PickerDropdown>
               </div>
 
+              {/* Batch 23 (2026-11-30): Export & AI extras — a
+                  collapsible section (collapsed by default, like
+                  Voice & background). All five default OFF / none.
+                  Upscaling and eye-contact correction are gated on
+                  what the server can actually do (GET
+                  /api/v1/capabilities) — when the server cannot do
+                  one, its toggle is disabled with the server's
+                  honest reason, never a working-looking control
+                  that fails. */}
+              <div className="mt-3">
+                <PickerDropdown
+                  label={t('exportAiExtras')}
+                  open={extrasOpen}
+                  onToggle={() => setExtrasOpen((o) => !o)}
+                  header={
+                    <span className="text-sm font-medium text-white">
+                      {t('exportAiExtras')}
+                      <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                        {extrasSummary}
+                      </span>
+                    </span>
+                  }
+                >
+                  <div className="space-y-4">
+                    {/* AI upscaling — needs a GPU/VPS; the server
+                        says whether it has one. */}
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <Toggle
+                          checked={aiUpscale}
+                          onChange={setAiUpscale}
+                          label="AI upscaling on or off"
+                          disabled={capabilities?.ai_upscale !== true}
+                        />
+                        <span className="text-sm text-[var(--color-text-muted)]">
+                          AI upscaling — sharpen the clips beyond the source
+                        </span>
+                      </div>
+                      {capabilities?.ai_upscale === true ? (
+                        <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                          Upscaling sharpens — it cannot invent detail the source never had. The
+                          source is still the ceiling.
+                        </p>
+                      ) : (
+                        <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          {capabilities === null
+                            ? (capabilitiesError ??
+                              'Checking whether AI upscaling is available on this server…')
+                            : (capabilities.ai_upscale_reason ??
+                              'AI upscaling is unavailable on this server — needs GPU/VPS.')}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Faceless video — built from stock footage +
+                        TTS narration; needs the saved Pexels key. */}
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <Toggle
+                          checked={faceless}
+                          onChange={setFaceless}
+                          label="Faceless video on or off"
+                        />
+                        <span className="text-sm text-[var(--color-text-muted)]">
+                          Faceless video — stock footage + narration, no camera needed
+                        </span>
+                      </div>
+                      {faceless ? (
+                        <div className="mt-2 space-y-2">
+                          <textarea
+                            maxLength={2000}
+                            rows={3}
+                            placeholder="Script (optional) — leave empty to narrate the hook / title"
+                            aria-label="Faceless video script (optional, max 2000 characters)"
+                            value={facelessScript}
+                            onChange={(e) => setFacelessScript(e.target.value.slice(0, 2000))}
+                            className="w-full rounded-lg border border-ink-border bg-ink-panel px-2 py-1.5 text-sm text-white"
+                          />
+                          <p className="text-xs text-[var(--color-text-muted)]">
+                            {facelessScript.length}/2000
+                          </p>
+                        </div>
+                      ) : null}
+                      <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                        Builds from stock footage with TTS narration. It needs the saved Pexels
+                        key —{' '}
+                        {pexelsKeySaved === true ? (
+                          'a Pexels key is saved.'
+                        ) : pexelsKeySaved === false ? (
+                          <>
+                            no Pexels key is saved yet, so the job notes it honestly.{' '}
+                            <button
+                              type="button"
+                              onClick={() => navigate('/stock-library')}
+                              className="font-medium text-brand-light hover:underline"
+                            >
+                              Add one in the Stock Library
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            the Pexels key could not be checked.{' '}
+                            <button
+                              type="button"
+                              onClick={() => navigate('/stock-library')}
+                              className="font-medium text-brand-light hover:underline"
+                            >
+                              Check it in the Stock Library
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    </div>
+
+                    {/* Eye contact — scoring is shown per clip; the
+                        correction itself only runs when the server
+                        can do it. */}
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <Toggle
+                          checked={eyeContact}
+                          onChange={setEyeContact}
+                          label="Eye-contact correction on or off"
+                          disabled={capabilities?.eye_contact_correction !== true}
+                        />
+                        <span className="text-sm text-[var(--color-text-muted)]">
+                          Eye-contact correction — keep the speaker looking at the camera
+                        </span>
+                      </div>
+                      {capabilities?.eye_contact_correction === true ? (
+                        <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                          Each clip shows its gaze score (0–100) on the job page; a low score means
+                          the speaker looked away a lot. Correction is applied to the render.
+                        </p>
+                      ) : (
+                        <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          {capabilities === null
+                            ? (capabilitiesError ??
+                              'Checking whether eye-contact correction is available on this server…')
+                            : (capabilities.eye_contact_correction_reason ??
+                              'Eye-contact correction is unavailable on this server.')}
+                        </p>
+                      )}
+                      <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                        Gaze scoring is shown per clip on the job page whether correction is on or
+                        off — a clip with no score says “not measured”, never a made-up number.
+                      </p>
+                    </div>
+
+                    {/* Avatar — an AI presenter for the clips. */}
+                    <div>
+                      <span className="text-sm font-medium text-white">Avatar</span>
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        Present the clips with an AI avatar instead of the source footage.
+                      </p>
+                      <div className="mt-2">
+                        {avatarsLoading ? (
+                          <p className="text-xs text-[var(--color-text-muted)]">Loading avatars…</p>
+                        ) : avatarsError ? (
+                          <p role="alert" className="text-xs text-red-400">{avatarsError}</p>
+                        ) : avatars.length === 0 ? (
+                          <p className="text-xs text-[var(--color-text-muted)]">
+                            No avatars yet —{' '}
+                            <button
+                              type="button"
+                              onClick={() => navigate('/avatars')}
+                              className="font-medium text-brand-light hover:underline"
+                            >
+                              create one on the Avatars page
+                            </button>
+                            .
+                          </p>
+                        ) : (
+                          <Dropdown
+                            value={avatarId}
+                            ariaLabel="Avatar for this job"
+                            options={[
+                              { value: '', label: 'No avatar' },
+                              ...avatars.map((a) => ({
+                                value: String(a.id),
+                                label: `${a.name} (${a.provider})`,
+                              })),
+                            ]}
+                            onChange={setAvatarId}
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Batch 23: campaign-strict note — same honest
+                        style as the Batch 19/22 notes above. */}
+                    {spec.jobType === 'campaign' && spec.campaignRequirements.trim() !== '' ? (
+                      <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                        Campaign job — upscaling, faceless video, eye-contact correction and avatar
+                        are skipped unless the brief asks for them. The controls stay here; the
+                        worker follows the brief.
+                      </p>
+                    ) : null}
+                  </div>
+                </PickerDropdown>
+              </div>
+
               <div className="mt-3 block">
                 <span className="text-sm font-medium text-white">Content type</span>
                   <Dropdown
@@ -3634,10 +3985,13 @@ export function ClipperPage() {
               </div>
 
               {/* Batch 11: export tier — 720p (Free) or 1080p (paid
-                  plan). The tier caps resolution + bitrate only; the
-                  render quality above is separate. 1080p is locked
-                  while the plan cap is 720p; the server enforces the
-                  same rule at submit. */}
+                  plan). Batch 23: 4K (2160p) joins it — only when
+                  the server capabilities say 4K is available AND
+                  the plan allows it; otherwise the option is shown
+                  disabled with the honest reason, never a
+                  working-looking 4K that fails. The tier caps
+                  resolution + bitrate only; the render quality
+                  above is separate. */}
               <div className="block">
                 <span className="text-sm font-medium text-white">Export quality</span>
                 <Dropdown
@@ -3650,11 +4004,23 @@ export function ClipperPage() {
                       label: `1080p${maxExportHeight !== null && maxExportHeight < 1080 ? ' — locked' : ''}`,
                       disabled: maxExportHeight !== null && maxExportHeight < 1080,
                     },
+                    {
+                      value: '2160p',
+                      label: `4K (2160p)${fourKAvailable ? '' : ' — unavailable'}`,
+                      disabled: !fourKAvailable,
+                    },
                   ]}
                   onChange={(v) => updateSpec({ exportQuality: v as ClipSpec['exportQuality'] })}
                 />
                 <span className="mt-2 block text-xs text-[var(--color-text-muted)]">
-                  {maxExportHeight !== null && maxExportHeight < 1080 ? (
+                  {spec.exportQuality === '2160p' ? (
+                    <>
+                      4K is CPU-rendered and slow — and the source is the ceiling: a 360p source
+                      never becomes true 4K.
+                    </>
+                  ) : !fourKAvailable ? (
+                    <>{fourKReason}</>
+                  ) : maxExportHeight !== null && maxExportHeight < 1080 ? (
                     <>
                       1080p needs a paid plan.{' '}
                       <button
@@ -3666,9 +4032,12 @@ export function ClipperPage() {
                       </button>
                     </>
                   ) : (
-                    'Free exports are capped at 720p; paid plans go to 1080p.'
+                    'Free exports are capped at 720p; paid plans go to 1080p. 4K is available on this server when your plan allows it.'
                   )}
                 </span>
+                {capabilitiesError ? (
+                  <span className="mt-1 block text-xs text-red-400">{capabilitiesError}</span>
+                ) : null}
               </div>
 
               <fieldset className="md:col-span-2">

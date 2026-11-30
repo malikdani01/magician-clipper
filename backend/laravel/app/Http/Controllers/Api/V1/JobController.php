@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Avatar;
 use App\Models\LibraryMusic;
 use App\Models\MediaAsset;
 use App\Models\Plan;
@@ -31,7 +32,21 @@ class JobController extends Controller
      */
     public function index(Request $request)
     {
-        $jobs = $request->user()->processingJobs()
+        // Batch 23: my jobs (owned) PLUS jobs in any project of a
+        // workspace I am a member of. Jobs in other users' personal
+        // workspaces never appear.
+        $user = $request->user();
+        $workspaceIds = $user->memberWorkspaceIds();
+
+        $jobs = ProcessingJob::query()
+            ->where(function ($q) use ($user, $workspaceIds) {
+                $q->where('user_id', $user->id);
+                if ($workspaceIds !== []) {
+                    $q->orWhereHas('project', function ($pq) use ($workspaceIds) {
+                        $pq->whereIn('workspace_id', $workspaceIds);
+                    });
+                }
+            })
             ->with('clips')
             ->when($request->filled('status'), function ($query) use ($request) {
                 $status = strtolower($request->input('status'));
@@ -169,6 +184,11 @@ class JobController extends Controller
             return $sharedError;
         }
 
+        // Batch 23: an avatar_id must be an Avatar the user owns.
+        if (($avatarError = $this->checkAvatarOwnership($user, $validated)) !== null) {
+            return $avatarError;
+        }
+
         if (($bedError = $this->checkMusicBed($request)) !== null) {
             return $bedError;
         }
@@ -191,15 +211,19 @@ class JobController extends Controller
         if (($clipsError = PlatformGate::totalClips($user, $expectedRows)) !== null) {
             return $clipsError;
         }
-        if (($tierError = PlatformGate::exportTier($user, $validated['export_quality'] ?? null)) !== null) {
+        if (($tierError = PlatformGate::exportTier($user, $validated['export_resolution'] ?? $validated['export_quality'] ?? null)) !== null) {
             return $tierError;
         }
 
         $project = null;
         if (! empty($validated['project_id'])) {
             $project = Project::findOrFail($validated['project_id']);
-            if (! $user->isAdmin() && $project->user_id !== $user->id) {
-                return response()->json(['error' => 'forbidden', 'message' => 'You do not own this project.'], 403);
+            // Batch 23: the project must be one the user may edit —
+            // their own, or in a workspace where they are owner /
+            // editor. A viewer (or a non-member) gets 403, never a
+            // job in someone else's workspace.
+            if (! $project->userCanEdit($user)) {
+                return response()->json(['error' => 'forbidden', 'message' => 'You cannot create jobs in this project.'], 403);
             }
         }
 
@@ -367,6 +391,11 @@ class JobController extends Controller
             return $sharedError;
         }
 
+        // Batch 23: an avatar_id must be an Avatar the user owns.
+        if (($avatarError = $this->checkAvatarOwnership($user, $validated)) !== null) {
+            return $avatarError;
+        }
+
         if (($bedError = $this->checkMusicBed($request)) !== null) {
             return $bedError;
         }
@@ -392,15 +421,17 @@ class JobController extends Controller
         if (($clipsError = PlatformGate::totalClips($user, $expectedRows)) !== null) {
             return $clipsError;
         }
-        if (($tierError = PlatformGate::exportTier($user, $validated['export_quality'] ?? null)) !== null) {
+        if (($tierError = PlatformGate::exportTier($user, $validated['export_resolution'] ?? $validated['export_quality'] ?? null)) !== null) {
             return $tierError;
         }
 
         $project = null;
         if (! empty($validated['project_id'])) {
             $project = Project::findOrFail($validated['project_id']);
-            if (! $user->isAdmin() && $project->user_id !== $user->id) {
-                return response()->json(['error' => 'forbidden', 'message' => 'You do not own this project.'], 403);
+            // Batch 23: same edit check as single-job creation (see
+            // store()).
+            if (! $project->userCanEdit($user)) {
+                return response()->json(['error' => 'forbidden', 'message' => 'You cannot create jobs in this project.'], 403);
             }
         }
 
@@ -833,6 +864,33 @@ class JobController extends Controller
                 && trim((string) $validated['background_color']) !== ''
                 ? trim((string) $validated['background_color'])
                 : null,
+            // Batch 23: 4K export + AI upscaling + faceless video +
+            // eye contact + AI avatars. (export_resolution lives
+            // with the Batch 11 tier block below — same resolved
+            // value, kept in sync with export_quality.) ai_upscale
+            // is a request only: no GPU exists on this server, so
+            // the worker honestly no-ops with a note line (never
+            // fake upscaled output). faceless builds the clip from
+            // stock footage + TTS narration (no face on camera);
+            // faceless_script null = narrate the hook/title.
+            // eye_contact requests a CORRECTION; gaze scoring
+            // itself is computed always and stored on the clip —
+            // the correction is honestly unavailable on this
+            // CPU-only server. avatar_id is our Avatar row id (as
+            // a string); the worker looks the avatar + provider key
+            // up and renders normally with an honest note when no
+            // provider is configured.
+            'ai_upscale' => $validated['ai_upscale'] ?? false,
+            'faceless' => $validated['faceless'] ?? false,
+            'faceless_script' => isset($validated['faceless_script'])
+                && trim((string) $validated['faceless_script']) !== ''
+                ? trim((string) $validated['faceless_script'])
+                : null,
+            'eye_contact' => $validated['eye_contact'] ?? false,
+            'avatar_id' => isset($validated['avatar_id'])
+                && trim((string) $validated['avatar_id']) !== ''
+                ? trim((string) $validated['avatar_id'])
+                : null,
             'layout' => $validated['layout'] ?? 'center_crop',
             'content_type' => $validated['content_type'] ?? 'general',
             'quality' => $validated['quality'] ?? 'standard',
@@ -843,18 +901,65 @@ class JobController extends Controller
             // (min of requested and cap), never trusted from the
             // client. The tier caps resolution + bitrate only; the
             // Batch 2 base quality (CRF 18 etc.) is unchanged.
-            'export_quality' => $validated['export_quality']
-                ?? (PlanService::effectiveMaxExportHeight($user) >= 1080 ? '1080p' : '720p'),
+            // Batch 23: export_resolution is the same resolved value
+            // (see resolvedExportResolution) — export_quality is
+            // kept in sync for old clients and the worker.
+            'export_quality' => $this->resolvedExportResolution($validated, $user),
+            'export_resolution' => $this->resolvedExportResolution($validated, $user),
             'max_export_height' => min(
-                isset($validated['export_quality'])
-                    ? (Plan::TIER_HEIGHTS[$validated['export_quality']] ?? 720)
-                    : PHP_INT_MAX,
+                Plan::TIER_HEIGHTS[$this->resolvedExportResolution($validated, $user)] ?? 720,
                 PlanService::effectiveMaxExportHeight($user),
             ),
             'source_type' => $sourceType,
             'source_url' => $sourceUrl,
             'source_path' => $sourcePath,
         ];
+    }
+
+    /**
+     * Batch 23: the job's resolved export resolution — the
+     * REQUEST (export_resolution wins, export_quality is the old
+     * name) capped at the user's effective tier, so a stored job
+     * can never ask the worker for more than the plan allows.
+     * Omitted = the user's effective tier. The gate in store() /
+     * storeBulk() already 422s an above-tier request; this is the
+     * belt-and-braces server-side cap for the stored settings.
+     */
+    private function resolvedExportResolution(array $validated, User $user): string
+    {
+        $cap = PlanService::effectiveMaxExportHeight($user);
+        $capLabel = $cap >= 2160 ? '2160p' : ($cap >= 1080 ? '1080p' : '720p');
+        $requested = $validated['export_resolution'] ?? $validated['export_quality'] ?? null;
+        if ($requested === null) {
+            return $capLabel;
+        }
+        $requestedHeight = Plan::TIER_HEIGHTS[$requested] ?? 720;
+
+        return $requestedHeight >= $cap ? $capLabel : $requested;
+    }
+
+    /**
+     * Batch 23: an avatar_id must be an Avatar the user owns —
+     * another user's id is a 422, never a leak (same posture as
+     * the project-ownership check in store()).
+     */
+    private function checkAvatarOwnership(User $user, array $validated): ?\Illuminate\Http\JsonResponse
+    {
+        $avatarId = trim((string) ($validated['avatar_id'] ?? ''));
+        if ($avatarId === '') {
+            return null;
+        }
+        $exists = Avatar::where('id', $avatarId)
+            ->where('user_id', $user->id)
+            ->exists();
+        if (! $exists) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'avatar_id must be an avatar you own.',
+            ], 422);
+        }
+
+        return null;
     }
 
     /**

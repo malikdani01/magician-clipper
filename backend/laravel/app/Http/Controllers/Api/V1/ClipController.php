@@ -103,7 +103,9 @@ class ClipController extends Controller
             ], 404);
         }
         foreach ($clips as $clip) {
-            if (! $request->user()->isAdmin() && $clip->project->user_id !== $request->user()->id) {
+            // Batch 23: view access goes through the project's
+            // workspace (any member may view; outsiders get 404).
+            if (! $request->user()->can('view', $clip->project)) {
                 return response()->json([
                     'error' => 'not_found',
                     'message' => 'One or more of the requested clips could not be found.',
@@ -534,7 +536,9 @@ class ClipController extends Controller
             ], 404);
         }
         foreach ($clips as $clip) {
-            if (! $request->user()->isAdmin() && $clip->project->user_id !== $request->user()->id) {
+            // Batch 23: view access goes through the project's
+            // workspace (any member may view; outsiders get 404).
+            if (! $request->user()->can('view', $clip->project)) {
                 return response()->json([
                     'error' => 'not_found',
                     'message' => 'One or more of the requested clips could not be found.',

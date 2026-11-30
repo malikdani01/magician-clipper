@@ -146,6 +146,20 @@ RATIO_TARGETS = {
     "4:5": (1080, 1350),
 }
 
+# Batch 23 (2026-11-30): 4K export targets — the full frame for
+# each ratio at 2160p (short side 2160). Aspect-correct: 9:16 is
+# 2160x3840, 16:9 is 3840x2160, 1:1 is 2160x2160, 4:5 is
+# 2160x2700. The render uses Lanczos (SCALE_FLAGS) at a higher
+# bitrate (see export_maxrate); the SOURCE is still the ceiling —
+# a 720p source upscaled to 2160p gains no detail, it just stops
+# the player from upscaling it badly.
+RATIO_TARGETS_4K = {
+    "9:16": (2160, 3840),
+    "16:9": (3840, 2160),
+    "1:1": (2160, 2160),
+    "4:5": (2160, 2700),
+}
+
 # Batch 13 (2026-11-25): which layouts render on which canvas.
 # The six canvas-agnostic layouts adapt to any target size — their
 # chains are written in terms of tw/th, never a hardcoded 9:16 frame.
@@ -225,7 +239,23 @@ def windows_per_ratio(requested: int, ratios: list[str]) -> int:
 # settings["max_export_height"], set SERVER-SIDE from the user's
 # plan — never trusted from the client. A job without the setting
 # (made before Batch 11) renders at full size, unchanged.
+# Batch 23: paid tiers can also request 2160p (4K) — the full
+# target then comes from RATIO_TARGETS_4K, not RATIO_TARGETS.
 FULL_MAX_EXPORT_HEIGHT = 1080
+
+
+def full_target_size(ratio: str, max_export_height) -> tuple[int, int]:
+    """The FULL (uncapped) render target for a ratio at the job's
+    requested tier: the 2160p targets when the cap is >= 2160, else
+    the 1080p targets. capped_target_size() scales DOWN from here
+    when the plan cap is smaller than the tier's short side."""
+    try:
+        cap = FULL_MAX_EXPORT_HEIGHT if max_export_height is None else int(max_export_height)
+    except (TypeError, ValueError):
+        cap = FULL_MAX_EXPORT_HEIGHT
+    if cap >= 2160:
+        return RATIO_TARGETS_4K.get(ratio, (2160, 3840))
+    return RATIO_TARGETS.get(ratio, (1080, 1920))
 
 
 def capped_target_size(ratio: str, max_export_height) -> tuple[int, int]:
@@ -236,7 +266,7 @@ def capped_target_size(ratio: str, max_export_height) -> tuple[int, int]:
     target's short side (or a missing/invalid cap) leaves the full
     target untouched.
     """
-    tw, th = RATIO_TARGETS.get(ratio, (1080, 1920))
+    tw, th = full_target_size(ratio, max_export_height)
     try:
         cap = FULL_MAX_EXPORT_HEIGHT if max_export_height is None else int(max_export_height)
     except (TypeError, ValueError):
@@ -250,13 +280,16 @@ def capped_target_size(ratio: str, max_export_height) -> tuple[int, int]:
 
 
 def export_maxrate(max_export_height) -> tuple[str, str]:
-    """Video bitrate ceiling for the tier: 16 Mbps at 1080p (Batch 2),
-    8 Mbps at 720p. The tier caps resolution + bitrate only — CRF 18
-    and the rest of the Batch 2 pipeline are unchanged."""
+    """Video bitrate ceiling for the tier: 32 Mbps at 2160p (Batch
+    23), 16 Mbps at 1080p (Batch 2), 8 Mbps at 720p. The tier caps
+    resolution + bitrate only — CRF 18 and the rest of the Batch 2
+    pipeline are unchanged."""
     try:
         cap = FULL_MAX_EXPORT_HEIGHT if max_export_height is None else int(max_export_height)
     except (TypeError, ValueError):
         cap = FULL_MAX_EXPORT_HEIGHT
+    if cap >= 2160:
+        return ("32000k", "64000k")
     return ("16000k", "32000k") if cap >= 1080 else ("8000k", "16000k")
 
 
@@ -1039,6 +1072,210 @@ def face_box_profile(source: Path, start: float, duration: float,
         shutil.rmtree(frames_dir, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# Batch 23 — eye-contact / gaze scoring (CPU only, honest)
+# ---------------------------------------------------------------------------
+# Genuine gaze SCORING on CPU: Haar face cascade + Haar eye
+# cascade, then the pupil estimated as the darkest blob inside
+# each eye box — the pupil is the darkest thing in an eye, so the
+# centroid of the darkest pixels is a real (if rough) pupil
+# position. The score is how close the pupils sit to the centre
+# of their eyes: dead centre = looking at the camera (100),
+# pushed to the edge = looking away (0). It is a MEASUREMENT,
+# stored on the clip and in the job note — never a claim of
+# precision, and never a correction.
+#
+# Gaze CORRECTION (moving the eyes to look at the camera, Descript
+# Eye Contact-style) has NO genuine CPU method: it needs a
+# gaze-redirection model (a GPU neural net that re-renders the
+# eyes). So the correction path is an honest "unavailable on this
+# server" state — see EYE_CONTACT_CORRECTION_NOTE — and eye_contact
+# the setting only ever requests it, never fakes it.
+EYE_CONTACT_CORRECTION_NOTE = (
+    "Eye-contact correction requested but unavailable on this "
+    "server — no gaze-correction model runs on CPU; gaze scored "
+    "only, eyes not moved.")
+GAZE_SAMPLE_STEP_SECONDS = 1.0
+GAZE_MAX_SAMPLES = 10
+# Normalised pupil offset at which the eye counts as fully "away":
+# |dx| <= 0.25 is dead-on (100), |dx| >= 0.75 is fully away (0),
+# linear between. A pupil 25% off-centre is still looking at the
+# lens in practice; past 75% it is clearly looking elsewhere.
+GAZE_OFFSET_FULL = 0.25
+GAZE_OFFSET_NONE = 0.75
+
+
+def _load_eye_cascade():
+    """Load a Haar eye cascade (cv2.data ships one). Returns the
+    classifier or None. Never raises."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
+    if not path.exists():
+        return None
+    clf = cv2.CascadeClassifier(str(path))
+    return None if clf.empty() else clf
+
+
+def gaze_score_from_offsets(offsets: list[float]) -> int | None:
+    """0–100 gaze score from normalised pupil offsets (|dx| per
+    eye, 0 = centred, 1 = at the eye's edge). None when there are
+    no offsets to score. Pure math — unit-tested directly."""
+    if not offsets:
+        return None
+    per_eye: list[float] = []
+    for off in offsets:
+        o = min(1.0, abs(float(off)))
+        if o <= GAZE_OFFSET_FULL:
+            per_eye.append(100.0)
+        elif o >= GAZE_OFFSET_NONE:
+            per_eye.append(0.0)
+        else:
+            per_eye.append(
+                100.0 * (GAZE_OFFSET_NONE - o)
+                / (GAZE_OFFSET_NONE - GAZE_OFFSET_FULL))
+    return int(round(sum(per_eye) / len(per_eye)))
+
+
+def pupil_offset_in_eye(gray_eye) -> float | None:
+    """Normalised horizontal pupil offset in one eye image: -1
+    (far left) .. 0 (centred) .. +1 (far right). The pupil is the
+    darkest blob: threshold to the darkest 20% of pixels, take the
+    largest dark contour's centroid. None when no dark blob is
+    found (eye closed / no contrast). Pure OpenCV — unit-tested
+    on synthetic eye images."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    if gray_eye is None or gray_eye.size == 0:
+        return None
+    h, w = gray_eye.shape[:2]
+    if w < 8 or h < 4:
+        return None
+    blurred = cv2.GaussianBlur(gray_eye, (3, 3), 0)
+    # The pupil is the darkest thing in the eye: threshold relative
+    # to THIS eye's own brightness range (a percentile fails when
+    # the pupil covers few pixels — the 20th percentile of a mostly
+    # white eye is white). A flat eye (no contrast at all) has no
+    # measurable pupil.
+    lo, hi = float(blurred.min()), float(blurred.max())
+    if hi - lo < 20.0:
+        return None
+    thresh_val = lo + 0.35 * (hi - lo)
+    _, binary = cv2.threshold(
+        blurred, thresh_val, 255, cv2.THRESH_BINARY_INV)
+    contours, _ = cv2.findContours(
+        binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    biggest = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(biggest) < 2.0:
+        return None
+    moments = cv2.moments(biggest)
+    if moments["m00"] == 0:
+        return None
+    cx = moments["m10"] / moments["m00"]
+    return float((cx - w / 2.0) / (w / 2.0))
+
+
+def gaze_score_for_clip(source: Path, start: float, end: float,
+                        job_dir: Path, step: float = GAZE_SAMPLE_STEP_SECONDS
+                        ) -> dict:
+    """Score one clip's eye contact: {"score": int|None, "faces":
+    int, "samples": int, "reason": str|None}.
+
+    Samples up to GAZE_MAX_SAMPLES frames across the clip, finds
+    the largest face per frame (same 3%–35% size guard as the
+    face-aware captions, so UI noise is not a "face"), finds eyes
+    in the face's upper half, and scores the pupils' offset from
+    eye centre. score is None when no sampled frame had a face
+    (reason says so) — a faceless clip scores nothing, never 0.
+    Never raises: any failure returns score None + a reason.
+    """
+    result: dict = {"score": None, "faces": 0, "samples": 0,
+                    "reason": None}
+    duration = end - start
+    if duration <= 0:
+        result["reason"] = "empty clip window"
+        return result
+    try:
+        import cv2
+    except ImportError:
+        result["reason"] = "OpenCV not available on this server"
+        return result
+    face_cascade, _ = _load_face_cascade()
+    eye_cascade = _load_eye_cascade()
+    if face_cascade is None:
+        result["reason"] = "face cascade not available on this server"
+        return result
+    if eye_cascade is None:
+        result["reason"] = "eye cascade not available on this server"
+        return result
+    step = max(step, duration / GAZE_MAX_SAMPLES)
+    frames_dir = job_dir / f"gaze_{uuid.uuid4().hex}"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = run([FFMPEG, "-y", "-v", "error",
+                    "-ss", str(start), "-i", str(source),
+                    "-t", str(duration),
+                    "-vf", f"fps=1/{step:.6f},scale=640:-1",
+                    str(frames_dir / "f_%04d.jpg")], timeout=300)
+        if proc.returncode != 0:
+            result["reason"] = "frame extraction failed"
+            return result
+        frames = sorted(frames_dir.glob("f_*.jpg"))
+        frame_scores: list[int] = []
+        for frame_path in frames:
+            result["samples"] += 1
+            img = cv2.imread(str(frame_path))
+            if img is None:
+                continue
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            faces = face_cascade.detectMultiScale(
+                gray, 1.1, 5, minSize=(30, 30))
+            fw_px, fh_px = img.shape[1], img.shape[0]
+            best = None
+            for (x, y, w, h) in faces:
+                if 0.03 <= w / fw_px <= 0.35 and 0.03 <= h / fh_px <= 0.5:
+                    if best is None or w * h > best[0] * best[1]:
+                        best = (x, y, w, h)
+            if best is None:
+                continue
+            result["faces"] += 1
+            fx, fy, fw, fh = best
+            # Eyes live in the face's upper half.
+            roi = gray[fy:fy + int(fh * 0.5), fx:fx + fw]
+            if roi.size == 0:
+                continue
+            eyes = eye_cascade.detectMultiScale(
+                roi, 1.1, 5, minSize=(12, 12))
+            offsets: list[float] = []
+            for (ex, ey, ew, eh) in sorted(eyes, key=lambda e: e[0])[:2]:
+                off = pupil_offset_in_eye(roi[ey:ey + eh, ex:ex + ew])
+                if off is not None:
+                    offsets.append(off)
+            score = gaze_score_from_offsets(offsets)
+            if score is not None:
+                frame_scores.append(score)
+        if result["faces"] == 0:
+            result["reason"] = "no face detected in the sampled frames"
+            return result
+        if not frame_scores:
+            result["reason"] = "faces found but no pupils measurable"
+            return result
+        result["score"] = int(round(sum(frame_scores) / len(frame_scores)))
+        return result
+    except Exception as exc:  # noqa: BLE001 - gaze never fails a clip
+        result["reason"] = f"gaze scoring failed ({exc})"
+        result["score"] = None
+        return result
+    finally:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+
+
 def _output_face_y(fy: float, layout: str, sw: int | None, sh: int | None,
                    tw: int, th: int) -> float:
     """Source-frame face-centre Y fraction -> output-frame fraction.
@@ -1629,6 +1866,27 @@ class JobApi:
         if not data.get("configured"):
             return False, ""
         return True, (data.get("api_key") or "")
+
+    def get_avatar(self, job_id) -> dict:
+        """Batch 23: the job's avatar + the owner's avatar-provider
+        key (or not-configured). Called lazily, only when the job
+        has an avatar_id set. A non-200 (e.g. an old backend
+        without the route) is "not configured", never an error —
+        the job renders normally with an honest note. The key value
+        is never logged. Returns {"avatar": dict|None,
+        "configured": bool, "api_key": str}."""
+        try:
+            resp = self._request("GET", f"/muse/jobs/{job_id}/avatar")
+        except Exception:  # noqa: BLE001 - unreachable backend = no avatar
+            return {"avatar": None, "configured": False, "api_key": ""}
+        if resp.status_code != 200:
+            return {"avatar": None, "configured": False, "api_key": ""}
+        data = resp.json()
+        return {
+            "avatar": data.get("avatar"),
+            "configured": bool(data.get("configured")),
+            "api_key": data.get("api_key") or "",
+        }
 
     def get_voice_clone_key(self, job_id) -> tuple[bool, str]:
         """Batch 22: the job owner's voice-clone API key (or
@@ -5042,8 +5300,22 @@ _CAMPAIGN_GUARD_LABELS = {
     "voiceover": "voiceover",
     "dubbing": "dubbing",
     "background_removal": "background removal",
+    # Batch 23: AI upscaling / faceless video / eye-contact
+    # correction are OFF-by-default creative extras too — a
+    # campaign job that turned one on gets it skipped unless the
+    # brief explicitly asks for it (see the _brief_asks_* helpers
+    # below). The avatar is not a boolean flag, so it is guarded
+    # separately in apply_campaign_guard (label below). 4K export
+    # is NOT here: it is a neutral quality choice like the tier
+    # cap, and it stays on campaign jobs.
+    "ai_upscale": "AI upscaling",
+    "faceless": "faceless video generation",
+    "eye_contact": "eye-contact correction",
 }
 CAMPAIGN_VOICE_CLONE_LABEL = "voice clone / overdub"
+# Batch 23: same treatment as the voice clone — a set avatar_id is
+# skipped unless the brief explicitly asks for an avatar.
+CAMPAIGN_AVATAR_LABEL = "AI avatar"
 # The music-bed suppression reason (shared by _download_music_bed and
 # process_job so the skipped list stays honest about WHY no bed mixed).
 CAMPAIGN_MUSIC_BED_NOTE = (
@@ -5114,6 +5386,37 @@ def _brief_asks_overdub(settings: dict) -> bool:
         r"clone(d)? (my|the|your|his|her) voice|in my (own )?voice")
 
 
+def _brief_asks_ai_upscale(settings: dict) -> bool:
+    """Does the brief explicitly ask for AI upscaling / an
+    AI-enhanced resolution?"""
+    return _brief_mentions(settings, r"ai upscal(e|ing)|upscal(e|ing)")
+
+
+def _brief_asks_faceless(settings: dict) -> bool:
+    """Does the brief explicitly ask for a faceless video (stock
+    footage + narration, no face on camera)?"""
+    return _brief_mentions(
+        settings,
+        r"faceless|no face on camera|without (a )?face|"
+        r"stock(-| )footage video|narration(-| )only|voiceover(-| )only")
+
+
+def _brief_asks_eye_contact(settings: dict) -> bool:
+    """Does the brief explicitly ask for eye-contact correction /
+    the speaker looking at the camera?"""
+    return _brief_mentions(
+        settings,
+        r"eye[- ]contact|look (at|into) (the )?camera|"
+        r"gaze (at|into) (the )?camera")
+
+
+def _brief_asks_avatar(settings: dict) -> bool:
+    """Does the brief explicitly ask for an AI avatar / digital
+    twin presenter?"""
+    return _brief_mentions(
+        settings, r"avatar|digital twin|talking head|ai presenter")
+
+
 def _brief_requires_music(settings: dict) -> bool:
     """Does the brief explicitly REQUIRE background music? The
     parser's music_allowed=False (\"background music NOT ALLOWED\")
@@ -5155,13 +5458,17 @@ def apply_campaign_guard(settings: dict) -> tuple[dict, list[str]]:
         "voiceover": _brief_asks_voiceover,
         "dubbing": _brief_asks_dubbing,
         "background_removal": _brief_asks_background_removal,
+        "ai_upscale": _brief_asks_ai_upscale,
+        "faceless": _brief_asks_faceless,
+        "eye_contact": _brief_asks_eye_contact,
     }
     for key, label in _CAMPAIGN_GUARD_LABELS.items():
         if _brief_ok.get(key, lambda s: False)(settings):
             continue  # the brief explicitly asked for it
         on = guarded.get(key, defaults_on.get(key, False))
         if key in ("loop_perfect", "b_roll", "voiceover", "dubbing",
-                   "background_removal"):
+                   "background_removal", "ai_upscale", "faceless",
+                   "eye_contact"):
             on = bool(on)
         else:
             on = _feature_on(guarded, key)
@@ -5175,6 +5482,11 @@ def apply_campaign_guard(settings: dict) -> tuple[dict, list[str]]:
         skipped.append(CAMPAIGN_VOICE_CLONE_LABEL)
         guarded["voice_clone_id"] = None
         guarded["overdub_text"] = None
+    # Batch 23: same for the avatar — a set avatar_id is skipped
+    # (with its line) unless the brief explicitly asks for one.
+    if guarded.get("avatar_id") and not _brief_asks_avatar(settings):
+        skipped.append(CAMPAIGN_AVATAR_LABEL)
+        guarded["avatar_id"] = None
     if (settings.get("sfx") or "none").lower() != "none":
         skipped.append("SFX")
     guarded["sfx"] = "none"
@@ -8260,9 +8572,13 @@ def render_clip(source: Path, clip: dict, settings: dict,
              "progress_bar": False,
              # Batch 11: export tier actually rendered (the job note
             # reads these, never the settings) — the rendered frame
-            # size and whether the plan cap shrank it.
+            # size and whether the plan cap shrank it. Batch 23:
+            # "capped" compares against the FULL target for the
+            # requested tier (2160p targets when the job asked for
+            # 4K) — a 2160p render is NOT capped just because it is
+            # bigger than the old 1080p target.
             "export_size": f"{tw}x{th}",
-            "export_capped": capped_target_size(ratio, settings.get("max_export_height")) != RATIO_TARGETS.get(ratio, (1080, 1920)),
+            "export_capped": capped_target_size(ratio, settings.get("max_export_height")) != full_target_size(ratio, settings.get("max_export_height")),
             # Batch 9: colour grade applied ("none" when ungraded);
              # the job note reads this, never the settings. Batch 13:
              # the reason the auto picker gave (None for a manual
@@ -10949,6 +11265,289 @@ def _ready_note(clips: list[dict], requested: int, failed: list[str],
     return " ".join(notes) if notes else None
 
 
+# ---------------------------------------------------------------------------
+# Batch 23 — 4K gate, AI upscaling (honest no-op), AI avatars,
+# faceless video generation
+# ---------------------------------------------------------------------------
+# 4K export is a real render path (see capped_target_size /
+# RATIO_TARGETS_4K), but this server cannot run it reliably:
+# the Batch 23 proof (2026-11-30) showed a bare 15s 2160p encode
+# needs ~2.6 GB RAM and ~6 minutes, and the full pipeline
+# (vidstab + denoise + zoompan + captions) ran out of memory and
+# the job FAILED (job 140). So the default is OFF — any 2160p
+# request caps down to 1080p with an honest note, instead of
+# shipping a broken path. A bigger server enables it with
+# CLIPPER_EXPORT_4K_ENABLED=1.
+EXPORT_4K_DISABLED_NOTE = (
+    "4K export is disabled on this server — this CPU-only box "
+    "ran out of memory on a 2160p render; rendered at 1080p "
+    "instead.")
+# AI upscaling: true AI upscaling needs a GPU, which does not
+# exist here (no VPS yet). The setting is accepted and honestly
+# no-ops — never fake upscaled output, never relabel Lanczos as
+# "AI upscaling".
+AI_UPSCALE_UNAVAILABLE_NOTE = (
+    "AI upscaling unavailable on this server — needs GPU/VPS.")
+# Avatars: no avatar provider is wired up yet, so even a
+# configured key cannot render a presenter today. The note says
+# exactly that.
+AVATAR_NOT_IMPLEMENTED_NOTE = (
+    "Avatar presenter video is not implemented yet — rendered "
+    "without a presenter.")
+
+
+def export_4k_enabled() -> bool:
+    """Whether this server renders 4K. Default OFF — the Batch 23
+    proof showed the 2160p pipeline OOMs on this CPU-only box.
+    Opt IN per server with CLIPPER_EXPORT_4K_ENABLED=1/true."""
+    value = os.environ.get("CLIPPER_EXPORT_4K_ENABLED", "").strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def apply_export_4k_gate(settings: dict) -> tuple[dict, str | None]:
+    """Cap a 2160p request to 1080p when 4K is disabled on this
+    server. Returns (settings, note|None). A 4K-enabled server
+    (or a non-4K request) comes back unchanged."""
+    height = settings.get("max_export_height")
+    try:
+        height_int = int(height) if height is not None else 0
+    except (TypeError, ValueError):
+        height_int = 0
+    if height_int < 2160 or export_4k_enabled():
+        return dict(settings), None
+    gated = dict(settings)
+    gated["max_export_height"] = 1080
+    gated["export_resolution"] = "1080p"
+    gated["export_quality"] = "1080p"
+    return gated, EXPORT_4K_DISABLED_NOTE
+
+
+def ai_upscale_note(settings: dict) -> str | None:
+    """The honest AI-upscaling line for the job note, or None when
+    the setting is off. The worker never upscales anything."""
+    if settings.get("ai_upscale"):
+        return AI_UPSCALE_UNAVAILABLE_NOTE
+    return None
+
+
+def _avatar_context(api: "JobApi", job: dict) -> dict:
+    """The per-job avatar state: {"avatar": dict|None,
+    "configured": bool, "reason": str|None}. The avatar row comes
+    from the muse endpoint; an env key (AVATAR_PROVIDER_API_KEY)
+    outranks the saved key, same env-first pattern as Pexels /
+    voice clone. `configured` means a key EXISTS — it does not
+    mean a presenter can render (no provider is wired up yet)."""
+    ctx: dict = {"avatar": None, "configured": False, "reason": None}
+    env_key = os.environ.get("AVATAR_PROVIDER_API_KEY", "").strip()
+    if env_key:
+        ctx["configured"] = True
+    fetched = api.get_avatar(job["id"])
+    if fetched.get("avatar") is not None:
+        ctx["avatar"] = fetched["avatar"]
+    if not env_key:
+        if fetched.get("configured") and fetched.get("api_key"):
+            ctx["configured"] = True
+        elif ctx["avatar"] is not None:
+            ctx["reason"] = "no avatar provider key configured"
+    return ctx
+
+
+def avatar_note_for_job(settings: dict, ctx: dict | None) -> str | None:
+    """The honest avatar line for the job note, or None when no
+    avatar was requested. Rendered normally in every case — the
+    avatar never blocks a render."""
+    if not settings.get("avatar_id"):
+        return None
+    if ctx is None:
+        return "Avatar skipped — avatar lookup failed."
+    avatar = ctx.get("avatar") or {}
+    name = avatar.get("name") or str(settings.get("avatar_id"))
+    provider = avatar.get("provider") or "avatar"
+    if avatar == {}:
+        return f"Avatar '{settings.get('avatar_id')}' not found — rendered without a presenter."
+    if not ctx.get("configured"):
+        return (f"Avatar '{name}' ({provider}) skipped — "
+                "no avatar provider key configured.")
+    return (f"Avatar '{name}' ({provider}): "
+            + AVATAR_NOT_IMPLEMENTED_NOTE)
+
+
+# --- Faceless video generation -------------------------------------------
+# The smallest REAL version: the clip is built from stock footage
+# (Pexels, via the saved key — same pattern as B-roll) + Batch 22
+# TTS narration + captions of the narration. No face on camera is
+# required, because there is no camera: the visuals are stock.
+# The narration text is faceless_script, or the job title when the
+# script is empty. A missing Pexels key FAILS the job honestly
+# (a faceless video with no footage would be fake footage) — it
+# never renders a placeholder. A failed TTS call still renders
+# the stock clip, with captions off and the note saying the
+# narration was skipped (the visuals are real either way).
+FACELESS_NO_KEY_ERROR = (
+    "Faceless video needs stock footage — no Pexels key configured "
+    "(save a free key on the Stock Library page).")
+
+
+def _faceless_keywords(script: str | None, title: str | None) -> list[str]:
+    """The stock search query for a faceless job: the script's top
+    content words (same stopword list as B-roll), else the job
+    title's words, else a neutral fallback. Never empty."""
+    text = (script or "").strip() or (title or "").strip()
+    counts: dict[str, int] = {}
+    for raw in re.split(r"[^a-zA-Z]+", text):
+        word = raw.lower()
+        if len(word) < 3 or word in _BROLL_STOPWORDS:
+            continue
+        counts[word] = counts.get(word, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    keywords = [word for word, _ in ranked[:2]]
+    return keywords or ["nature"]
+
+
+def _narration_segments(text: str, start: float, end: float) -> list[dict]:
+    """Caption segments for the narration text: chunked into
+    ~8-word segments with even word timings, so the caption
+    builders burn the narration exactly as spoken. [] when the
+    text is empty."""
+    words = (text or "").split()
+    if not words or end <= start:
+        return []
+    chunk_size = 8
+    chunks = [words[i:i + chunk_size]
+              for i in range(0, len(words), chunk_size)]
+    span = end - start
+    segments: list[dict] = []
+    pos = start
+    for chunk in chunks:
+        chunk_span = span * len(chunk) / len(words)
+        chunk_end = min(end, pos + chunk_span)
+        word_timings = _even_word_timings(" ".join(chunk), pos, chunk_end)
+        segments.append({
+            "start": round(pos, 3),
+            "end": round(chunk_end, 3),
+            "text": " ".join(chunk),
+            "words": word_timings,
+        })
+        pos = chunk_end
+    return segments
+
+
+def _build_faceless_source(api: "JobApi", job: dict, job_dir: Path,
+                           settings: dict) -> dict:
+    """Build the faceless source video + narration for one job.
+    Returns {"source": Path, "segments": [...], "narration":
+    {"applied": bool, "reason": str|None, "text": str|None},
+    "stock": {"page_url": str|None, "file_url": str|None},
+    "note": str|None}.
+
+    Raises RuntimeError when no stock footage can be fetched (no
+    key, search failure, bad download) — the job then fails with
+    that honest reason instead of rendering fake footage. Never
+    raises for a failed TTS call: the narration is skipped and
+    the note says so.
+    """
+    duration = float(settings.get("duration_seconds") or 15)
+    duration = max(5.0, min(180.0, duration))
+    ratio = settings.get("aspect_ratio") or "9:16"
+    orientation = "portrait" if ratio in ("9:16", "4:5") else "landscape"
+    script = (settings.get("faceless_script") or "").strip()
+    title = (job.get("title") or settings.get("title") or "").strip()
+    narration_text = script or title or ""
+    broll_ctx = _broll_context(api, job, job_dir)
+    if broll_ctx["key"] is None and not broll_ctx.get("picked_url"):
+        raise RuntimeError(
+            broll_ctx.get("reason") or FACELESS_NO_KEY_ERROR)
+    keywords = _faceless_keywords(script, title)
+    if broll_ctx.get("picked_url"):
+        # Batch 21: a user-picked stock clip needs no Pexels key.
+        stock, reason = _fetch_picked_stock(broll_ctx, job_dir, 1080)
+    else:
+        stock, reason = _fetch_stock(
+            broll_ctx, keywords, ratio, job_dir, 1080)
+    if stock is None:
+        raise RuntimeError(
+            f"Faceless video needs stock footage — {reason or 'Pexels search found nothing'}.")
+    stock_path = stock["path"]
+    info = _probe_video_info(stock_path)
+    if info is None or info["duration"] < 1.0:
+        raise RuntimeError(
+            "Faceless video needs stock footage — the downloaded stock clip is unusable.")
+    # Loop / trim the stock to the target duration (a short stock
+    # clip loops seamlessly enough for a faceless cut; a long one
+    # is trimmed). Audio is kept — the narration ducks under it.
+    looped = job_dir / "faceless_source.mp4"
+    loops = max(0, int(duration // max(1.0, info["duration"])))
+    proc = run([FFMPEG, "-y", "-v", "error",
+                "-stream_loop", str(loops), "-i", str(stock_path),
+                "-t", str(duration),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-c:a", "aac", "-b:a", "128k",
+                str(looped)], timeout=600)
+    if proc.returncode != 0 or not looped.exists():
+        raise RuntimeError(
+            "Faceless video failed — the stock clip could not be cut to length.")
+    narration: dict = {"applied": False, "reason": None,
+                       "text": narration_text or None}
+    segments: list[dict] = []
+    source = looped
+    note_bits: list[str] = []
+    if narration_text:
+        tts = synthesize_tts(
+            narration_text, settings.get("voiceover_voice"), None,
+            job_dir / "faceless_narration.wav")
+        if tts.get("path") is not None:
+            mixed = job_dir / "faceless_source_narrated.mp4"
+            looped_info = _probe_video_info(looped)
+            if looped_info and looped_info.get("has_audio"):
+                filt = ("[0:a]volume=0.35[a0];[1:a]volume=1.0[a1];"
+                        "[a0][a1]amix=inputs=2:duration=first:"
+                        "dropout_transition=0[a]")
+                cmd = [FFMPEG, "-y", "-v", "error",
+                       "-i", str(looped), "-i", str(tts["path"]),
+                       "-filter_complex", filt,
+                       "-map", "0:v", "-map", "[a]",
+                       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                       "-shortest", str(mixed)]
+            else:
+                cmd = [FFMPEG, "-y", "-v", "error",
+                       "-i", str(looped), "-i", str(tts["path"]),
+                       "-map", "0:v", "-map", "1:a",
+                       "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                       "-shortest", str(mixed)]
+            mproc = run(cmd, timeout=300)
+            if mproc.returncode == 0 and mixed.exists():
+                source = mixed
+                narration["applied"] = True
+                segments = _narration_segments(
+                    narration_text, 0.0, duration)
+                note_bits.append(
+                    f"Faceless video: stock footage (Pexels) + narration "
+                    f"({tts.get('voice') or 'Gemini TTS'}).")
+            else:
+                narration["reason"] = (
+                    "narration could not be mixed — stock clip rendered "
+                    "without it")
+                note_bits.append(
+                    "Faceless video: stock footage (Pexels); "
+                    "narration could not be mixed.")
+        else:
+            narration["reason"] = tts.get("reason") or "TTS failed"
+            note_bits.append(
+                "Faceless video: stock footage (Pexels); narration "
+                f"skipped — {narration['reason']}.")
+    else:
+        note_bits.append(
+            "Faceless video: stock footage (Pexels); no narration text given.")
+    return {
+        "source": source,
+        "segments": segments,
+        "narration": narration,
+        "stock": {"page_url": stock.get("page_url"),
+                  "file_url": stock.get("file_url")},
+        "note": " ".join(note_bits) if note_bits else None,
+    }
+
+
 def process_rerender(api: JobApi, rerender: dict) -> None:
     """Re-render one clip with a different caption style.
 
@@ -10974,6 +11573,9 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
         # a campaign re-render follows its brief only).
         settings, _campaign_skipped = apply_campaign_guard(settings)
         settings["caption_style"] = style
+        # Batch 23: the 4K gate (same as process_job — a 2160p
+        # request on a server with 4K disabled re-renders at 1080p).
+        settings, _ = apply_export_4k_gate(settings)
         # Batch 9: an A/B variant renders a NEW clip (Variant B) with
         # its own headline style when one was requested; a plain
         # re-render keeps the job's headline style and replaces the
@@ -11328,6 +11930,12 @@ def process_job(api: JobApi, job: dict) -> None:
     # skipped list leads the job note.
     settings, _campaign_skipped = apply_campaign_guard(settings)
     job["settings"] = settings
+    # Batch 23: the 4K gate — a 2160p request on a server with 4K
+    # disabled renders at 1080p with an honest note, never a
+    # broken 4K attempt. The gated settings replace the job's copy
+    # so every later read sees them.
+    settings, _export4k_note = apply_export_4k_gate(settings)
+    job["settings"] = settings
     if _is_campaign_job(settings):
         log.info("Job %s is a campaign job; guard skipped: %s.",
                  job_id, ", ".join(_campaign_skipped) or "nothing (all extras already off)")
@@ -11370,6 +11978,22 @@ def process_job(api: JobApi, job: dict) -> None:
                  source_info["duration"], source_info["width"],
                  source_info["height"], source_info["video_codec"],
                  source_info["has_audio"])
+        # Batch 23: faceless mode — the source video is replaced by
+        # stock footage + narration built from the script (the job
+        # still needed a source at creation — the backend requires
+        # exactly one — but the render uses the faceless source).
+        # A missing Pexels key raises here: the job fails honestly
+        # instead of rendering fake footage.
+        faceless_mode = bool(settings.get("faceless"))
+        faceless_result = None
+        faceless_note = None
+        if faceless_mode:
+            faceless_result = _build_faceless_source(
+                api, job, job_dir, settings)
+            source = faceless_result["source"]
+            source_info = probe_summary(source)
+            faceless_note = faceless_result["note"]
+            log.info("Faceless source for job %s: %s", job_id, faceless_note)
         # Brand assets (intro/outro) come with the job payload; absent
         # on an old backend. A failed download never fails the job —
         # download_brand_assets logs and skips.
@@ -11411,7 +12035,31 @@ def process_job(api: JobApi, job: dict) -> None:
         # has no audio to derive them from).
         title_suggestion: str | None = None
         hashtag_list: list[str] = []
-        if source_info["has_audio"]:
+        # Batch 23: a faceless job has no source speech to
+        # transcribe — its transcript IS the narration (the script
+        # the TTS actually spoke, with even word timings), so the
+        # captions burn the narration. No Whisper run: transcribing
+        # the stock audio would replace the narration with whatever
+        # the stock clip happens to say.
+        if faceless_mode:
+            assert faceless_result is not None
+            segments = faceless_result["segments"]
+            energy = []
+            lang_note = None
+            title_suggestion, hashtag_list = derive_title_hashtags(
+                segments, source_info["duration"])
+            chapters = derive_chapters(
+                segments, source_info["duration"]) if segments else []
+            if segments:
+                try:
+                    api.upload_transcript(job_id, segments)
+                    log.info("Job %s transcript uploaded (%d segment(s)).",
+                             job_id, len(segments))
+                except Exception as exc:  # noqa: BLE001 - editor data only
+                    log.warning("Job %s: transcript upload failed (%s); "
+                                "the editor will show no transcript.",
+                                job_id, exc)
+        elif source_info["has_audio"]:
             extract_audio(source, wav_path)
             # The extracted WAV must span the video timeline (gap-filled
             # with silence); if it is much shorter, transcript timestamps
@@ -11512,7 +12160,23 @@ def process_job(api: JobApi, job: dict) -> None:
         # falls back to auto-selection with an honest note line.
         prompt_note = None
         moment_prompt = (settings.get("moment_prompt") or "").strip()
-        if manual:
+        if faceless_mode:
+            # Batch 23: one clip — the whole faceless cut (stock +
+            # narration), exactly the target duration. No
+            # auto-selection: there is no source speech to score.
+            assert faceless_result is not None
+            _fdur = source_info["duration"]
+            clips = [_exact_window_clip(
+                0.0, _fdur,
+                "Faceless video — stock footage + narration "
+                "(no face on camera).",
+                "faceless", faceless_result["segments"])]
+            windows_requested = 1
+            capped_for_ratios = False
+            exact_window_mode = True
+            log.info("Job %s: faceless — one clip from stock + narration.",
+                     job_id)
+        elif manual:
             clips = build_manual_clips(
                 manual, segments, source_info["duration"])
             windows_requested = len(clips)
@@ -11659,6 +12323,29 @@ def process_job(api: JobApi, job: dict) -> None:
                      job_id, clip["start"], clip["end"],
                      hook_score, hook_reason)
 
+        # Batch 23: gaze scoring — computed ALWAYS, even for
+        # campaign jobs (it is a measurement like the hook score,
+        # not a creative extra). Only the CORRECTION is guarded.
+        # The score rides on the clip dict into the upload, and the
+        # job note summarises it. A faceless / no-face clip scores
+        # nothing (None), never 0.
+        for clip in clips:
+            gaze = gaze_score_for_clip(
+                source, clip["start"], clip["end"], job_dir)
+            clip["gaze_score"] = gaze["score"]
+            clip["gaze_faces"] = gaze["faces"]
+            clip["gaze_samples"] = gaze["samples"]
+            clip["gaze_reason"] = gaze["reason"]
+            if gaze["score"] is not None:
+                log.info("Job %s: clip %.1f-%.1fs gaze %d/100 (face in "
+                         "%d of %d sampled frame(s)).",
+                         job_id, clip["start"], clip["end"],
+                         gaze["score"], gaze["faces"], gaze["samples"])
+            else:
+                log.info("Job %s: clip %.1f-%.1fs gaze not scored (%s).",
+                         job_id, clip["start"], clip["end"],
+                         gaze["reason"])
+
         # Batch 16: speaker colours + emotion emphasis — voice features
         # once for the whole transcript, one clustering, spans stashed
         # per clip in source time (render_clip re-maps them through any
@@ -11746,6 +12433,13 @@ def process_job(api: JobApi, job: dict) -> None:
         # campaign jobs unless the brief asked for them). A missing
         # key is reported per clip in the note; the job still renders.
         batch22_ctx = _batch22_context(api, job, job_dir, settings)
+
+        # Batch 23: avatar — looked up once per job, only when an
+        # avatar_id is set. Never blocks a render; the note says
+        # honestly what happened (no key / not implemented).
+        avatar_ctx = None
+        if settings.get("avatar_id"):
+            avatar_ctx = _avatar_context(api, job)
 
         api.set_status(job_id, "Processing", stage="rendering", progress=60)
         # Batch 3 multi-ratio: the SAME windows render once per ratio.
@@ -12023,6 +12717,13 @@ def process_job(api: JobApi, job: dict) -> None:
                 clip_fields["hook_score"] = clip["hook_score"]
             if clip.get("hook_reason"):
                 clip_fields["hook_reason"] = clip["hook_reason"]
+            # Batch 23: gaze score as measured (absent = no face /
+            # not measured — never a guess). gaze_faces rides along
+            # so a 0-face clip reads as "no face to score".
+            if clip.get("gaze_score") is not None:
+                clip_fields["gaze_score"] = clip["gaze_score"]
+            if clip.get("gaze_faces") is not None:
+                clip_fields["gaze_faces"] = clip["gaze_faces"]
             if clip.get("retention_curve"):
                 clip_fields["retention_curve"] = json.dumps(clip["retention_curve"])
             clip_fields["loop_ready"] = bool(
@@ -12243,6 +12944,37 @@ def process_job(api: JobApi, job: dict) -> None:
                 elif _b22_reason("background_removal"):
                     b22_notes.append(
                         f"Background removal: {_b22_reason('background_removal')}.")
+        # Batch 23: lead lines — the user picked these for this
+        # job, so they must survive the 1000-char truncation. Each
+        # line names the outcome honestly: applied, skipped with a
+        # reason, or measured (gaze).
+        b23_notes: list[str] = []
+        if _export4k_note:
+            b23_notes.append(_export4k_note)
+        _upscale_note = ai_upscale_note(settings)
+        if _upscale_note:
+            b23_notes.append(_upscale_note)
+        if faceless_note:
+            b23_notes.append(faceless_note)
+        if settings.get("eye_contact"):
+            b23_notes.append(EYE_CONTACT_CORRECTION_NOTE)
+        _avatar_note = avatar_note_for_job(settings, avatar_ctx)
+        if _avatar_note:
+            b23_notes.append(_avatar_note)
+        _gaze_scored = [(c.get("gaze_score"), c.get("gaze_faces"))
+                        for c in primary_rendered
+                        if c.get("gaze_score") is not None]
+        if _gaze_scored:
+            _gaze_mean = int(round(
+                sum(s for s, _ in _gaze_scored) / len(_gaze_scored)))
+            _gaze_frames = sum(f or 0 for _, f in _gaze_scored)
+            b23_notes.append(
+                f"Eye contact: {_gaze_mean}/100 (face in "
+                f"{_gaze_frames} sampled frame(s)).")
+        elif primary_rendered and any(
+                (c.get("gaze_faces") or 0) == 0 for c in primary_rendered):
+            b23_notes.append(
+                "Eye contact: no face detected — gaze not scored.")
         # Batch 15: pattern interrupts + loop-perfect — stated from
         # the renders' stats, never from the settings alone. Lives
         # here (not in the extra_notes block above) because it needs
@@ -12361,8 +13093,12 @@ def process_job(api: JobApi, job: dict) -> None:
                                 for c in primary_rendered
                                 if (c.get("_batch1_stats") or {}).get("export_capped")} - {None})
         if _capped_sizes:
+            # Batch 23: the cap number is the job's real cap, not a
+            # hardcoded 720p — a 1080p-cap user capped from a 2160p
+            # request reads "(1080p plan cap)".
+            _cap = settings.get("max_export_height") or 720
             extra_notes.append(
-                f"Exported at {', '.join(_capped_sizes)} (720p plan cap).")
+                f"Exported at {', '.join(_capped_sizes)} ({_cap}p plan cap).")
         # Batch 18: the mode line leads the note (see above — it
         # must survive the 1000-char truncation in set_status).
         _base_note = _ready_note(clips, windows_requested, failed,
@@ -12376,7 +13112,8 @@ def process_job(api: JobApi, job: dict) -> None:
         # the B-roll and music-bed lines: they name what the user
         # picked for this job, so they must never be cut off.
         _lead_parts = [p for p in (campaign_note, mode_note, prompt_note, lang_note, broll_note, bed_note,
-                                    " ".join(b22_notes) if b22_notes else None) if p]
+                                    " ".join(b22_notes) if b22_notes else None,
+                                    " ".join(b23_notes) if b23_notes else None) if p]
         lead_note = " ".join(_lead_parts) if _lead_parts else None
         if lead_note:
             note = f"{lead_note} {_base_note}" if _base_note else lead_note

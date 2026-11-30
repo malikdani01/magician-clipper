@@ -87,8 +87,11 @@ export interface PresetSettings {
   /** Batch 3 export ratios (2026-11-25); default ['9:16']. */
   export_ratios: string[]
   /** Batch 11 export tier (2026-11-25); absent on old presets,
-   * where the wizard keeps '720p'. */
+   * where the wizard keeps '720p'. Batch 23 (2026-11-30): the
+   * resolution rides too ('2160p' = 4K) so a preset keeps a 4K
+   * pick; the wizard still gates it at submit. */
   export_quality?: '720p' | '1080p'
+  export_resolution?: '720p' | '1080p' | '2160p'
   /** Batch 4 logo overlay (2026-11-25); default OFF. */
   logo_overlay: boolean
   /** Batch 6 caption safe zone (2026-11-25); default ON. */

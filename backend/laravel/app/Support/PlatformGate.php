@@ -179,10 +179,11 @@ class PlatformGate
     }
 
     /**
-     * Batch 11: export tier. A '1080p' request from a user whose
-     * effective cap is 720p → 422 naming the tier and the upgrade
-     * path. Free users are capped at 720p; the tier caps resolution
-     * and bitrate only (Batch 2 base quality is unchanged).
+     * Batch 11: export tier. A '1080p' (Batch 23: or '2160p')
+     * request from a user whose effective cap is lower → 422
+     * naming the tier and the upgrade path. Free users are capped
+     * at 720p; the tier caps resolution and bitrate only (Batch 2
+     * base quality is unchanged).
      */
     public static function exportTier(User $user, ?string $requestedQuality): ?JsonResponse
     {
@@ -196,7 +197,7 @@ class PlatformGate
         if ($wanted > $cap) {
             return response()->json([
                 'error' => 'export_tier_locked',
-                'message' => "1080p export needs a paid plan — your current tier caps exports at {$cap}p. See Plans to upgrade.",
+                'message' => "{$requestedQuality} export needs a paid plan — your current tier caps exports at {$cap}p. See Plans to upgrade.",
                 'max_export_height' => $cap,
                 'requested' => $requestedQuality,
             ], 422);

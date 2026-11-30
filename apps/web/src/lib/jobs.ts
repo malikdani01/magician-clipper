@@ -455,6 +455,22 @@ export interface JobSettings {
    * default — the server stores the plan's cap as
    * max_export_height and the worker renders at that cap. */
   export_quality?: '720p' | '1080p'
+  /** Batch 23 (2026-11-30): export resolution — the picker value
+   * ('720p' | '1080p' | '2160p' for 4K). Absent on older jobs,
+   * where export_quality above carries the tier (720p/1080p).
+   * 4K is only offered when the server says it can do it
+   * (GET /api/v1/capabilities) and the plan allows it. */
+  export_resolution?: '720p' | '1080p' | '2160p'
+  /** Batch 23 (2026-11-30): AI upscaling, faceless video,
+   * eye-contact correction and the AI avatar for this job. All
+   * default OFF/null; absent on older jobs, where the worker
+   * treats them as off. faceless_script null/empty = narrate the
+   * hook/title; avatar_id is the avatar's id from GET /api/v1/avatars. */
+  ai_upscale?: boolean
+  faceless?: boolean
+  faceless_script?: string | null
+  eye_contact?: boolean
+  avatar_id?: string | null
   /** Batch 4 logo overlay (2026-11-25); absent means OFF — the
    * worker treats a missing key as OFF. */
   logo_overlay?: boolean
@@ -579,6 +595,11 @@ export interface JobClip {
   /** Batch 15: the latest user-entered posted results for this
    * clip (null = none yet — never fabricated). */
   performance?: ClipPerformance | null
+  /** Batch 23 (2026-11-30): gaze (eye-contact) score 0–100,
+   * measured by the worker for this clip. Null = not measured —
+   * never a made-up number. Absent on clips rendered before
+   * this batch. */
+  gaze_score?: number | null
   created_at: string
 }
 
@@ -797,6 +818,19 @@ export interface CreateJobInput {
   captionTranslation: CaptionTranslation
   /** Batch 3 export ratios (default ['9:16'] — 9:16 is always on). */
   exportRatios: string[]
+  /** Batch 23 (2026-11-30): export resolution — '720p' always,
+   * '1080p' paid tiers only, '2160p' (4K) only when the server
+   * capabilities allow it and the plan allows it. Default '720p'. */
+  exportResolution?: '720p' | '1080p' | '2160p'
+  /** Batch 23 (2026-11-30): AI upscaling / faceless video /
+   * eye-contact correction / AI avatar. All default OFF/null.
+   * facelessScript max 2000 chars (empty = narrate the hook/title);
+   * avatarId is an avatar id from GET /api/v1/avatars (null = none). */
+  aiUpscale?: boolean
+  faceless?: boolean
+  facelessScript?: string | null
+  eyeContact?: boolean
+  avatarId?: string | null
   /** Batch 4 logo overlay (default OFF) — watermark the Brand Kit
    * logo onto every clip, bottom-right. */
   logoOverlay: boolean
@@ -1038,6 +1072,26 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   for (const ratio of input.exportRatios) {
     form.append('export_ratios[]', ratio)
   }
+  // Batch 23: export resolution + AI extras. export_resolution is
+  // the contract field; export_quality rides too for 720p/1080p
+  // (older readers know only that tier) but NEVER for 2160p —
+  // sending 4K there would fail validation on the old enum.
+  // The faceless script rides only when faceless is on and the
+  // script is filled (empty = narrate the hook/title); the avatar
+  // id rides only when one is picked.
+  form.append('export_resolution', input.exportResolution ?? '720p')
+  if ((input.exportResolution ?? '720p') !== '2160p') {
+    form.append('export_quality', input.exportResolution ?? '720p')
+  }
+  form.append('ai_upscale', String(input.aiUpscale ?? false))
+  form.append('faceless', String(input.faceless ?? false))
+  if (input.faceless && input.facelessScript && input.facelessScript.trim()) {
+    form.append('faceless_script', input.facelessScript.trim().slice(0, 2000))
+  }
+  form.append('eye_contact', String(input.eyeContact ?? false))
+  if (input.avatarId) {
+    form.append('avatar_id', input.avatarId)
+  }
   form.append('logo_overlay', String(input.logoOverlay))
   form.append('caption_safe_zone', String(input.captionSafeZone))
   form.append('ost_persistent', String(input.ostPersistent))
@@ -1122,6 +1176,24 @@ export async function createJob(
           beat_sync: input.beatSync,
           caption_translation: input.captionTranslation,
           export_ratios: input.exportRatios,
+          // Batch 23: the link (JSON) path must carry the export
+          // resolution + AI extras too, with the same semantics as
+          // appendSettingsForm above — otherwise a link job would
+          // silently lose them. export_quality rides only for
+          // 720p/1080p (never 2160p — the old enum rejects it).
+          export_resolution: input.exportResolution ?? '720p',
+          export_quality:
+            (input.exportResolution ?? '720p') === '2160p'
+              ? undefined
+              : (input.exportResolution ?? '720p'),
+          ai_upscale: input.aiUpscale ?? false,
+          faceless: input.faceless ?? false,
+          faceless_script:
+            input.faceless && input.facelessScript && input.facelessScript.trim()
+              ? input.facelessScript.trim().slice(0, 2000)
+              : null,
+          eye_contact: input.eyeContact ?? false,
+          avatar_id: input.avatarId ?? null,
           logo_overlay: input.logoOverlay,
           caption_safe_zone: input.captionSafeZone,
           ost_persistent: input.ostPersistent,

@@ -15,12 +15,17 @@ use Illuminate\Database\Eloquent\Model;
  */
 class Plan extends Model
 {
-    public const EXPORT_QUALITIES = ['720p', '1080p'];
+    public const EXPORT_QUALITIES = ['720p', '1080p', '2160p'];
 
-    /** Short-side pixel cap for each tier (the "p" in 720p/1080p). */
+    /** Short-side pixel cap for each tier (the "p" in 720p/1080p/2160p). */
     public const TIER_HEIGHTS = [
         '720p' => 720,
         '1080p' => 1080,
+        // Batch 23 (2026-11-30): 4K export — 2160p, paid tiers only.
+        // A plan row carries '2160p' in max_export_quality; the
+        // worker renders the 2160p targets (see capped_target_size)
+        // and the tier bitrate ceiling rises to 32 Mbps.
+        '2160p' => 2160,
     ];
 
     protected $fillable = [

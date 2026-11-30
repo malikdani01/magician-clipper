@@ -3,7 +3,10 @@
 use App\Http\Controllers\Api\V1\AdminController;
 use App\Http\Controllers\Api\V1\ApiKeyController;
 use App\Http\Controllers\Api\V1\AuthController;
+use App\Http\Controllers\Api\V1\AvatarController;
+use App\Http\Controllers\Api\V1\AvatarProviderSettingController;
 use App\Http\Controllers\Api\V1\BrandAssetController;
+use App\Http\Controllers\Api\V1\CapabilitiesController;
 use App\Http\Controllers\Api\V1\ClipController;
 use App\Http\Controllers\Api\V1\CloudStorageController;
 use App\Http\Controllers\Api\V1\EdlController;
@@ -26,6 +29,7 @@ use App\Http\Controllers\Api\V1\ClonedVoiceController;
 use App\Http\Controllers\Api\V1\StockFootageController;
 use App\Http\Controllers\Api\V1\VoiceCloneSettingController;
 use App\Http\Controllers\Api\V1\WebhookController;
+use App\Http\Controllers\Api\V1\WorkspaceController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -86,6 +90,20 @@ Route::prefix('v1')->group(function () {
         Route::get('/projects/{project}', [ProjectController::class, 'show']);
         Route::patch('/projects/{project}', [ProjectController::class, 'update']);
         Route::delete('/projects/{project}', [ProjectController::class, 'destroy']);
+
+        // --- Workspaces (Batch 23: team workspaces) ---
+        Route::get('/workspaces', [WorkspaceController::class, 'index']);
+        Route::post('/workspaces', [WorkspaceController::class, 'store']);
+        Route::get('/workspaces/{workspace}', [WorkspaceController::class, 'show']);
+        Route::patch('/workspaces/{workspace}', [WorkspaceController::class, 'update']);
+        Route::delete('/workspaces/{workspace}', [WorkspaceController::class, 'destroy']);
+        Route::get('/workspaces/{workspace}/members', [WorkspaceController::class, 'members']);
+        Route::post('/workspaces/{workspace}/members', [WorkspaceController::class, 'invite'])
+            ->middleware('throttle:10,1');
+        Route::patch('/workspaces/{workspace}/members/{user}', [WorkspaceController::class, 'updateMember']);
+        Route::delete('/workspaces/{workspace}/members/{user}', [WorkspaceController::class, 'removeMember']);
+        Route::post('/invitations/{token}/accept', [WorkspaceController::class, 'acceptInvitation'])
+            ->middleware('throttle:10,1');
 
         // --- Media (upload + listing) ---
         Route::post('/projects/{project}/upload', [MediaController::class, 'upload'])
@@ -222,6 +240,27 @@ Route::prefix('v1')->group(function () {
         Route::post('/settings/voice-clone/test', [VoiceCloneSettingController::class, 'test'])
             ->middleware('throttle:6,1');
 
+        // --- Avatars (Batch 23: AI avatars / digital twins) ---
+        // options is registered before /avatars/{avatar} so the
+        // literal 'options' can never be captured as an avatar id.
+        Route::get('/avatars/options', [AvatarController::class, 'options']);
+        Route::get('/avatars', [AvatarController::class, 'index']);
+        Route::post('/avatars', [AvatarController::class, 'store'])
+            ->middleware('throttle:6,1');
+        Route::delete('/avatars/{avatar}', [AvatarController::class, 'destroy']);
+
+        // --- Avatar provider settings (Batch 23: provider key,
+        // mirrors the voice-clone settings pattern exactly) ---
+        Route::get('/settings/avatar-provider', [AvatarProviderSettingController::class, 'show']);
+        Route::patch('/settings/avatar-provider', [AvatarProviderSettingController::class, 'update']);
+        Route::post('/settings/avatar-provider/test', [AvatarProviderSettingController::class, 'test'])
+            ->middleware('throttle:6,1');
+
+        // --- Server capabilities (Batch 23: honest flags the web
+        // UI reads before offering 4K / AI upscaling / eye-contact
+        // correction / avatars) ---
+        Route::get('/capabilities', [CapabilitiesController::class, 'show']);
+
         // --- API keys (Batch 20: scoped Sanctum keys for the public
         // API). The plaintext is returned exactly once, at creation.
         Route::get('/api-keys', [ApiKeyController::class, 'index']);
@@ -342,6 +381,10 @@ Route::prefix('v1')->group(function () {
         // Batch 22: the worker fetches the job owner's voice-clone
         // key here (only when the job has a voice clone / overdub).
         Route::get('/jobs/{job}/voice-clone-key', [MuseJobController::class, 'voiceCloneKey']);
+        // Batch 23: the worker fetches the job's avatar + the
+        // owner's avatar-provider key here (only when the job has
+        // an avatar_id set).
+        Route::get('/jobs/{job}/avatar', [MuseJobController::class, 'avatar']);
         Route::post('/jobs/{job}/transcript', [MuseJobController::class, 'uploadTranscript']);
         Route::get('/brand-assets/{asset}/download', [MuseJobController::class, 'downloadBrandAsset']);
         Route::patch('/jobs/{job}/status', [MuseJobController::class, 'updateStatus']);

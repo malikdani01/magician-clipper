@@ -237,6 +237,40 @@ function settingRows(job: Job): Array<[string, string]> {
           : 'On — blur'
         : 'Off',
     ],
+    // Batch 23 (2026-11-30) — export resolution + AI extras.
+    // Absent on older jobs means the feature did NOT run on
+    // those renders (they predate the batch), so absent shows
+    // Off — the Batch 16 honest pattern. The resolution falls
+    // back to the old export_quality tier (720p/1080p) when the
+    // new field is absent.
+    [
+      'Export resolution',
+      s.export_resolution === '2160p'
+        ? '4K (2160p)'
+        : s.export_resolution === '1080p'
+          ? '1080p'
+          : s.export_resolution === '720p'
+            ? '720p'
+            : s.export_quality === '1080p'
+              ? '1080p'
+              : '720p',
+    ],
+    ['AI upscaling', s.ai_upscale ? 'On' : 'Off'],
+    [
+      'Faceless video',
+      s.faceless
+        ? typeof s.faceless_script === 'string' && s.faceless_script.trim()
+          ? `On — script “${s.faceless_script.trim().slice(0, 80)}${s.faceless_script.trim().length > 80 ? '…' : ''}”`
+          : 'On — narrates the hook / title'
+        : 'Off',
+    ],
+    ['Eye-contact correction', s.eye_contact ? 'On' : 'Off'],
+    [
+      'Avatar',
+      typeof s.avatar_id === 'string' && s.avatar_id.trim()
+        ? `On — avatar ${s.avatar_id.trim()}`
+        : 'Off',
+    ],
     // Batch 2 (2026-11-25) — absent on older jobs means the defaults
     // (bold bar, bottom), which is what the worker renders for them.
     [
@@ -1357,6 +1391,25 @@ function HookBadge({ clip }: { clip: JobClip }) {
         <span className="w-full text-xs text-[var(--color-text-muted)]">{clip.hook_reason}</span>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * Batch 23: gaze (eye-contact) score for one clip — 0–100 with a
+ * plain label, or "not measured" when the worker did not measure
+ * it. The number is never invented: null renders as not measured,
+ * and clips made before this batch have no score at all.
+ */
+function GazeScore({ clip }: { clip: JobClip }) {
+  return (
+    <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+      Gaze score:{' '}
+      {clip.gaze_score == null ? (
+        <span className="font-medium text-white">not measured</span>
+      ) : (
+        <span className="font-medium text-white">{clip.gaze_score}/100</span>
+      )}
+    </p>
   )
 }
 
@@ -2599,6 +2652,37 @@ export function JobDetailPage() {
               </p>
             ) : null}
 
+            {/* Batch 23: badges for faceless / 4K / avatar used on
+                this job. Only when the settings say so — absent
+                means the job predates the batch, so no badge
+                (never a badge for a render that did not use it).
+                The job note above already carries the detail
+                lines; these badges do not duplicate them. */}
+            {job.settings &&
+            (job.settings.faceless === true ||
+              job.settings.export_resolution === '2160p' ||
+              (typeof job.settings.avatar_id === 'string' &&
+                job.settings.avatar_id.trim() !== '')) ? (
+              <div className="mt-4 flex flex-wrap gap-2">
+                {job.settings.faceless === true ? (
+                  <span className="rounded-full border border-violet-500/40 bg-violet-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-violet-300">
+                    Faceless video
+                  </span>
+                ) : null}
+                {job.settings.export_resolution === '2160p' ? (
+                  <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                    4K (2160p)
+                  </span>
+                ) : null}
+                {typeof job.settings.avatar_id === 'string' &&
+                job.settings.avatar_id.trim() !== '' ? (
+                  <span className="rounded-full border border-teal-500/40 bg-teal-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-teal-300">
+                    Avatar: {job.settings.avatar_id.trim()}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
             <dl className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
                 ['Created', formatTime(job.created_at)],
@@ -2741,6 +2825,9 @@ export function JobDetailPage() {
                       {/* Batch 15: hook score + retention curve (both
                           estimates) and the loop-ready chip. */}
                       <HookBadge clip={clip} />
+                      {/* Batch 23: gaze score — measured, or honestly
+                          "not measured" (never a made-up number). */}
+                      <GazeScore clip={clip} />
                       <RetentionSparkline curve={clip.retention_curve} />
                       <ViralChecklist clip={clip} job={job} />
                       {/* Batch 13: the grade this clip actually

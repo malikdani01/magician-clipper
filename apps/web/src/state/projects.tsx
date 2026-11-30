@@ -91,11 +91,14 @@ export interface ClipSpec {
    * always on, 1:1 and 16:9 are optional extras. */
   exportRatios: string[]
   /** Batch 11 export tier (2026-11-25) — '720p' (Free) or '1080p'
-   * (paid plan). The tier caps resolution + bitrate only; the
-   * render quality (draft/standard/high) is separate. The server
-   * enforces the cap from the user's plan, so a stale '1080p'
-   * here is rejected at submit with an upgrade hint. */
-  exportQuality: '720p' | '1080p'
+   * (paid plan). Batch 23 (2026-11-30): '2160p' (4K) joins it —
+   * only when GET /api/v1/capabilities says the server can do 4K
+   * and the plan allows it; the wizard gates it, and the server
+   * enforces the cap from the user's plan, so a stale '2160p'
+   * here is rejected at submit with an upgrade hint. The tier
+   * caps resolution + bitrate only; the render quality
+   * (draft/standard/high) is separate. */
+  exportQuality: '720p' | '1080p' | '2160p'
   /** Batch 4 logo overlay (2026-11-25); default OFF. */
   logoOverlay: boolean
   /** Batch 6 caption safe zone (2026-11-25); default ON — keep

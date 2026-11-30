@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Bookmark,
+  Bot,
   CalendarDays,
   Clapperboard,
   Cloud,
@@ -21,6 +22,7 @@ import {
   Settings,
   ShieldCheck,
   Sun,
+  Users,
   Video,
   Wand2,
   WandSparkles,
@@ -51,11 +53,15 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   { to: '/stock-library', labelKey: 'navStockLibrary', icon: Clapperboard },
   // Batch 22: voices — cloned voices library + TTS picker.
   { to: '/voices', labelKey: 'navVoices', icon: Mic },
+  // Batch 23: avatars — AI presenter avatars.
+  { to: '/avatars', labelKey: 'navAvatars', icon: Bot },
   { to: '/brand-kit', labelKey: 'navBrandKit', icon: Palette },
   { to: '/exports', labelKey: 'navExportHistory', icon: History },
   { to: '/usage', labelKey: 'navUsageCredits', icon: CreditCard },
   // Batch 11: plans (current plan, limits, upgrade requests).
   { to: '/plans', labelKey: 'navPlans', icon: Crown },
+  // Batch 23: workspaces — shared team spaces (after Plans, before Settings).
+  { to: '/workspaces', labelKey: 'navWorkspaces', icon: Users },
   // Batch 22: API keys, webhooks and cloud storage moved out of
   // Settings into their own pages.
   { to: '/api', labelKey: 'navApiKeys', icon: KeyRound },

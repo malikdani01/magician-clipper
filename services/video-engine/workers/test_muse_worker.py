@@ -338,6 +338,10 @@ class FakeApi:
         # No voice-clone key configured in the fake — the honest default.
         return False, None
 
+    def get_avatar(self, job_id):
+        # No avatar configured in the fake — the honest default.
+        return {"avatar": None, "configured": False, "api_key": ""}
+
     def upload_clip(self, job_id, clip_path, fields, thumbnail=None,
                     candidates=None):
         self.uploads.append(fields)
@@ -2284,9 +2288,13 @@ class Batch3Tests(unittest.TestCase):
         # A junk value never breaks the render either.
         self.assertEqual(
             muse_worker.capped_target_size("9:16", "bogus"), (1080, 1920))
-        # A cap above the short side never upscales.
+        # Batch 23: 2160 IS a real tier now, so a 2160 cap renders
+        # the 4K target. A cap above the top tier never upscales
+        # past it.
         self.assertEqual(
-            muse_worker.capped_target_size("9:16", 2160), (1080, 1920))
+            muse_worker.capped_target_size("9:16", 2160), (2160, 3840))
+        self.assertEqual(
+            muse_worker.capped_target_size("9:16", 4320), (2160, 3840))
 
     def test_export_maxrate_follows_tier(self):
         # 1080p keeps the Batch 2 16 Mbps ceiling; 720p halves it.
@@ -8264,6 +8272,489 @@ class Batch22Tests(unittest.TestCase):
         self.assertIn(
             "Background removal: subject cut out over solid background "
             "on 1 of 1 clip(s) (480p, ~12s extra per clip).", note[:600])
+
+
+class Batch23Tests(unittest.TestCase):
+    """Batch 23 (2026-11-30): 4K export, AI upscaling (honest
+    no-op), faceless video generation, eye-contact / gaze scoring,
+    AI avatars (plumbing + honest skip), server capabilities.
+    The 4K sizing + tier cap are pure math; gaze is proven on
+    synthetic eye images + a faceless clip; the faceless build runs
+    end to end against the local mock Pexels (Batch 22 pattern) +
+    a fake TTS transport; the campaign guard pins the skip table
+    (4K stays, the creative extras skip); the Ready note pins the
+    honest lines."""
+
+    # -- helpers -----------------------------------------------------
+
+    def _make_video(self, path, duration=6, colour="green", freq=440,
+                    size="320x240"):
+        """A tiny synthetic clip (same helper shape as Batch22's)."""
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c={colour}:s={size}:d={duration}:r=30",
+               "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={duration}",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(Path(path).exists())
+
+    def _make_wav(self, path, freq=880, duration=3.0, rate=24000):
+        """A real sine WAV via the stdlib wave module."""
+        import math as _math
+        import struct as _struct
+        import wave as _wave
+        n = int(rate * duration)
+        with _wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(rate)
+            frames = b"".join(
+                _struct.pack("<h", int(12000 * _math.sin(
+                    2 * _math.pi * freq * i / rate)))
+                for i in range(n))
+            wav.writeframes(frames)
+
+    def _decode_audio_mono(self, video):
+        """Decode a clip's audio to 16 kHz mono s16le samples."""
+        if _np_for_tests is None:
+            self.skipTest("numpy not available (venv-only)")
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error", "-i", str(video),
+               "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return _np_for_tests.frombuffer(proc.stdout, dtype=_np_for_tests.int16)
+
+    def _freq_magnitudes(self, samples, freqs):
+        """Magnitude of each frequency in a mono sample array (rFFT)."""
+        import numpy as _np
+        spec = _np.abs(_np.fft.rfft(samples.astype(float)))
+        rate = 16000
+        out = {}
+        for freq in freqs:
+            idx = int(round(freq * len(samples) / rate))
+            out[freq] = float(spec[max(0, idx - 2):idx + 3].max())
+        return out
+
+    def _start_mock_pexels(self, stock_bytes):
+        """A local Pexels stand-in (Batch 22 shape): /videos/search
+        returns one video whose file link points back at this
+        server's /stock.mp4."""
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - stdlib name
+                if self.path.startswith("/videos/search"):
+                    link = (f"http://127.0.0.1:{self.server.server_port}"
+                            f"/stock.mp4")
+                    payload = {"total_results": 1, "videos": [{
+                        "id": 123,
+                        "url": "https://www.pexels.com/video/test-123/",
+                        "video_files": [
+                            {"id": 1, "quality": "hd",
+                             "file_type": "video/mp4",
+                             "width": 720, "height": 1280, "link": link},
+                        ]}]}
+                    body = json.dumps(payload).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/stock.mp4":
+                    body = self.server.stock_bytes
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *args):  # noqa: D102 - silence
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.stock_bytes = stock_bytes
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    # -- 4K export: sizing + tier cap -------------------------------
+
+    def test_4k_target_sizes_are_aspect_correct(self):
+        self.assertEqual(
+            muse_worker.capped_target_size("9:16", 2160), (2160, 3840))
+        self.assertEqual(
+            muse_worker.capped_target_size("16:9", 2160), (3840, 2160))
+        self.assertEqual(
+            muse_worker.capped_target_size("1:1", 2160), (2160, 2160))
+        self.assertEqual(
+            muse_worker.capped_target_size("4:5", 2160), (2160, 2700))
+
+    def test_lower_tiers_unchanged_by_4k(self):
+        # A missing cap still renders the old 1080p target — an old
+        # job without the setting is byte-identical to before.
+        self.assertEqual(
+            muse_worker.capped_target_size("9:16", None), (1080, 1920))
+        self.assertEqual(
+            muse_worker.capped_target_size("9:16", 1080), (1080, 1920))
+        self.assertEqual(
+            muse_worker.capped_target_size("9:16", 720), (720, 1280))
+        self.assertEqual(
+            muse_worker.capped_target_size("16:9", 720), (1280, 720))
+
+    def test_4k_bitrate_ceiling_rises(self):
+        self.assertEqual(muse_worker.export_maxrate(2160),
+                         ("32000k", "64000k"))
+        self.assertEqual(muse_worker.export_maxrate(1080),
+                         ("16000k", "32000k"))
+        self.assertEqual(muse_worker.export_maxrate(720),
+                         ("8000k", "16000k"))
+
+    def test_full_target_distinguishes_4k_from_capped(self):
+        # A 2160p render is NOT "capped" just because it is bigger
+        # than the old 1080p target.
+        self.assertEqual(muse_worker.full_target_size("9:16", 2160),
+                         (2160, 3840))
+        self.assertEqual(muse_worker.full_target_size("9:16", 1080),
+                         (1080, 1920))
+        self.assertEqual(
+            muse_worker.capped_target_size("9:16", 2160),
+            muse_worker.full_target_size("9:16", 2160))
+
+    def test_4k_gate_passes_through_when_enabled(self):
+        settings = {"max_export_height": 2160,
+                    "export_resolution": "2160p"}
+        with mock.patch.dict(os.environ,
+                             {"CLIPPER_EXPORT_4K_ENABLED": "1"}):
+            gated, note = muse_worker.apply_export_4k_gate(settings)
+        self.assertEqual(gated["max_export_height"], 2160)
+        self.assertIsNone(note)
+
+    def test_4k_gate_clamps_to_1080p_by_default(self):
+        # Default is OFF (Batch 23 proof: the 2160p pipeline OOMs
+        # on this CPU-only box) — a 4K request clamps with a note
+        # unless the server explicitly opts in.
+        with mock.patch.dict(os.environ):
+            os.environ.pop("CLIPPER_EXPORT_4K_ENABLED", None)
+            gated, note = muse_worker.apply_export_4k_gate(
+                {"max_export_height": 2160, "export_resolution": "2160p",
+                 "export_quality": "2160p"})
+        self.assertEqual(gated["max_export_height"], 1080)
+        self.assertEqual(gated["export_resolution"], "1080p")
+        self.assertIn("disabled on this server", note)
+
+    def test_4k_gate_clamps_to_1080p_when_disabled(self):
+        with mock.patch.dict(os.environ,
+                             {"CLIPPER_EXPORT_4K_ENABLED": "false"}):
+            gated, note = muse_worker.apply_export_4k_gate(
+                {"max_export_height": 2160, "export_resolution": "2160p",
+                 "export_quality": "2160p"})
+        self.assertEqual(gated["max_export_height"], 1080)
+        self.assertEqual(gated["export_resolution"], "1080p")
+        self.assertEqual(gated["export_quality"], "1080p")
+        self.assertIn("disabled on this server", note)
+
+    def test_4k_gate_leaves_non_4k_alone_when_disabled(self):
+        with mock.patch.dict(os.environ,
+                             {"CLIPPER_EXPORT_4K_ENABLED": "false"}):
+            gated, note = muse_worker.apply_export_4k_gate(
+                {"max_export_height": 720})
+        self.assertEqual(gated["max_export_height"], 720)
+        self.assertIsNone(note)
+
+    # -- AI upscaling: honest no-op ---------------------------------
+
+    def test_ai_upscale_note_only_when_on(self):
+        self.assertEqual(
+            muse_worker.ai_upscale_note({"ai_upscale": True}),
+            "AI upscaling unavailable on this server — needs GPU/VPS.")
+        self.assertIsNone(muse_worker.ai_upscale_note({"ai_upscale": False}))
+        self.assertIsNone(muse_worker.ai_upscale_note({}))
+
+    # -- Gaze scoring: math + synthetic eyes + no-face clip ---------
+
+    def test_gaze_score_math(self):
+        self.assertEqual(
+            muse_worker.gaze_score_from_offsets([0.0, 0.1]), 100)
+        self.assertEqual(
+            muse_worker.gaze_score_from_offsets([0.25]), 100)
+        self.assertEqual(
+            muse_worker.gaze_score_from_offsets([0.5]), 50)
+        self.assertEqual(
+            muse_worker.gaze_score_from_offsets([0.75]), 0)
+        self.assertEqual(
+            muse_worker.gaze_score_from_offsets([1.0]), 0)
+        self.assertIsNone(muse_worker.gaze_score_from_offsets([]))
+
+    def test_pupil_offset_on_synthetic_eyes(self):
+        try:
+            import cv2 as _cv2
+            import numpy as _np
+        except ImportError:
+            self.skipTest("OpenCV not available (venv-only)")
+        def eye_with_pupil(cx):
+            img = _np.full((30, 60), 255, dtype=_np.uint8)
+            _cv2.circle(img, (cx, 15), 6, 0, -1)
+            return img
+        centre = muse_worker.pupil_offset_in_eye(eye_with_pupil(30))
+        self.assertIsNotNone(centre)
+        assert centre is not None
+        self.assertAlmostEqual(centre, 0.0, delta=0.1)
+        left = muse_worker.pupil_offset_in_eye(eye_with_pupil(12))
+        self.assertIsNotNone(left)
+        assert left is not None
+        self.assertLess(left, -0.4)
+        right = muse_worker.pupil_offset_in_eye(eye_with_pupil(48))
+        self.assertIsNotNone(right)
+        assert right is not None
+        self.assertGreater(right, 0.4)
+
+    def test_gaze_score_for_clip_with_no_face_is_none_not_zero(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip = tmp / "noface.mp4"
+            self._make_video(clip, duration=6, colour="green")
+            result = muse_worker.gaze_score_for_clip(clip, 0.0, 5.0, tmp)
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["faces"], 0)
+        self.assertGreater(result["samples"], 0)
+        self.assertIn("no face", result["reason"] or "")
+
+    # -- Campaign guard: Batch 23 extras -----------------------------
+
+    def test_campaign_guard_skips_batch23_extras_but_keeps_4k(self):
+        settings, skipped = muse_worker.apply_campaign_guard({
+            "campaign_brief": "Make a clip about cats.",
+            "ai_upscale": True, "faceless": True, "eye_contact": True,
+            "avatar_id": "7", "export_resolution": "2160p",
+            "max_export_height": 2160,
+        })
+        self.assertFalse(settings["ai_upscale"])
+        self.assertFalse(settings["faceless"])
+        self.assertFalse(settings["eye_contact"])
+        self.assertIsNone(settings["avatar_id"])
+        for label in ("AI upscaling", "faceless video generation",
+                      "eye-contact correction", "AI avatar"):
+            self.assertIn(label, skipped)
+        # 4K is neutral quality, not a creative extra — it stays.
+        self.assertEqual(settings["export_resolution"], "2160p")
+        self.assertEqual(settings["max_export_height"], 2160)
+
+    def test_campaign_guard_keeps_extras_the_brief_asks_for(self):
+        settings, skipped = muse_worker.apply_campaign_guard({
+            "campaign_brief": "Make a faceless video with an avatar, "
+                              "upscale it, and fix eye contact.",
+            "faceless": True, "avatar_id": "7", "ai_upscale": True,
+            "eye_contact": True,
+        })
+        self.assertTrue(settings["faceless"])
+        self.assertEqual(settings["avatar_id"], "7")
+        self.assertTrue(settings["ai_upscale"])
+        self.assertTrue(settings["eye_contact"])
+        for label in ("faceless video generation", "AI avatar",
+                      "AI upscaling", "eye-contact correction"):
+            self.assertNotIn(label, skipped)
+
+    def test_campaign_guard_leaves_self_jobs_alone(self):
+        settings, skipped = muse_worker.apply_campaign_guard({
+            "ai_upscale": True, "faceless": True, "eye_contact": True,
+            "avatar_id": "7",
+        })
+        self.assertTrue(settings["ai_upscale"])
+        self.assertTrue(settings["faceless"])
+        self.assertTrue(settings["eye_contact"])
+        self.assertEqual(settings["avatar_id"], "7")
+        self.assertEqual(skipped, [])
+
+    # -- Avatars: honest skip ----------------------------------------
+
+    def test_avatar_note_no_key(self):
+        note = muse_worker.avatar_note_for_job(
+            {"avatar_id": "3"},
+            {"avatar": {"name": "Host", "provider": "heygen"},
+             "configured": False, "reason": "no avatar provider key configured"})
+        self.assertIn("skipped — no avatar provider key configured", note)
+
+    def test_avatar_note_missing_avatar(self):
+        note = muse_worker.avatar_note_for_job(
+            {"avatar_id": "3"},
+            {"avatar": None, "configured": False, "reason": None})
+        self.assertIn("not found", note)
+
+    def test_avatar_note_configured_but_not_implemented(self):
+        note = muse_worker.avatar_note_for_job(
+            {"avatar_id": "3"},
+            {"avatar": {"name": "Host", "provider": "heygen"},
+             "configured": True, "reason": None})
+        self.assertIn("not implemented yet", note)
+        self.assertIn("without a presenter", note)
+
+    def test_avatar_note_none_when_no_avatar_requested(self):
+        self.assertIsNone(muse_worker.avatar_note_for_job({}, None))
+
+    def test_avatar_context_reads_endpoint(self):
+        class AvatarApi(FakeApi):
+            def get_avatar(self, job_id):
+                return {"avatar": {"id": 3, "name": "Host",
+                                   "provider": "heygen",
+                                   "provider_avatar_id": "h-1"},
+                        "configured": True, "api_key": "k"}
+        job = {"id": 99, "settings": _settings(avatar_id="3")}
+        ctx = muse_worker._avatar_context(AvatarApi(job), job)
+        self.assertEqual(ctx["avatar"]["name"], "Host")
+        self.assertTrue(ctx["configured"])
+
+    # -- Faceless: keywords, segments, no-key, full build -----------
+
+    def test_faceless_keywords_from_script(self):
+        self.assertEqual(
+            muse_worker._faceless_keywords(
+                "Cats are funny animals in space", None),
+            ["animals", "cats"])
+        self.assertEqual(
+            muse_worker._faceless_keywords("", "Morning coffee routine"),
+            ["coffee", "morning"])
+        self.assertEqual(
+            muse_worker._faceless_keywords("", ""), ["nature"])
+
+    def test_narration_segments_cover_the_clip(self):
+        segments = muse_worker._narration_segments(
+            "one two three four five six seven eight nine ten eleven",
+            0.0, 10.0)
+        self.assertEqual(len(segments), 2)
+        self.assertEqual(segments[0]["start"], 0.0)
+        self.assertEqual(segments[-1]["end"], 10.0)
+        self.assertEqual(
+            " ".join(s["text"] for s in segments),
+            "one two three four five six seven eight nine ten eleven")
+        for seg in segments:
+            self.assertLessEqual(len(seg["text"].split()), 8)
+            self.assertTrue(seg["words"])
+        self.assertEqual(muse_worker._narration_segments("", 0.0, 10.0), [])
+
+    def test_faceless_build_without_key_fails_honestly(self):
+        job = {"id": 99, "title": "Cats in space",
+               "settings": _settings(duration_seconds=10, faceless=True,
+                                     faceless_script="Cats in space.")}
+        api = FakeApi(job)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PEXELS_API_KEY", "PEXELS_API_URL")}
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(RuntimeError) as cm:
+                    muse_worker._build_faceless_source(
+                        api, job, Path(d), job["settings"])
+        self.assertIn("no Pexels key", str(cm.exception))
+
+    def test_faceless_build_end_to_end_via_mock_pexels(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            stock_path = tmp / "stock.mp4"
+            self._make_video(stock_path, duration=5, colour="red")
+            server = self._start_mock_pexels(stock_path.read_bytes())
+            try:
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                job = {"id": 99, "title": "Cats in space",
+                       "settings": _settings(
+                           duration_seconds=10, faceless=True,
+                           faceless_script="Cats are funny animals in space.")}
+                api = FakeApi(job)
+
+                def fake_tts(text, voice, language, out_path, _post=None):
+                    self._make_wav(out_path, freq=880, duration=3.0)
+                    return {"path": out_path, "reason": None, "voice": "Kore"}
+
+                with mock.patch.dict(os.environ, {
+                        "PEXELS_API_URL": base,
+                        "PEXELS_API_KEY": "fake-key"}), \
+                    mock.patch.object(muse_worker, "synthesize_tts",
+                                      side_effect=fake_tts):
+                    result = muse_worker._build_faceless_source(
+                        api, job, tmp, job["settings"])
+            finally:
+                server.shutdown()
+            source = result["source"]
+            self.assertTrue(source.exists())
+            info = muse_worker._probe_video_info(source)
+            self.assertIsNotNone(info)
+            assert info is not None
+            self.assertAlmostEqual(info["duration"], 10.0, delta=0.6)
+            self.assertTrue(result["narration"]["applied"])
+            self.assertTrue(result["segments"])
+            self.assertEqual(result["segments"][0]["start"], 0.0)
+            self.assertAlmostEqual(result["segments"][-1]["end"], 10.0,
+                                   delta=0.6)
+            self.assertIn("Faceless video", result["note"])
+            self.assertIn("narration", result["note"])
+            # The narration (880 Hz) is really in the mixed audio,
+            # louder than the stock bed (440 Hz, ducked to 35%).
+            mags = self._freq_magnitudes(
+                self._decode_audio_mono(source), [440, 880])
+            self.assertGreater(mags[880], mags[440])
+
+    # -- Ready note: Batch 23 honest lines ---------------------------
+
+    def _ready_note(self, api):
+        ready = [s for s in api.statuses if s["status"] == "Ready"]
+        self.assertEqual(len(ready), 1)
+        return ready[0].get("note") or ""
+
+    def test_process_job_note_has_batch23_honest_lines(self):
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=1, duration_seconds=20,
+                   ai_upscale=True, eye_contact=True, avatar_id="7",
+                   export_resolution="2160p", max_export_height=2160)}
+        api = FakeApi(job)
+        gaze = {"score": 78, "faces": 8, "samples": 10, "reason": None}
+        with mock.patch.object(muse_worker, "gaze_score_for_clip",
+                              return_value=gaze):
+            Batch21Tests._run_process_job_note(self, job, api)
+        note = self._ready_note(api)
+        self.assertIn(
+            "AI upscaling unavailable on this server — needs GPU/VPS.",
+            note)
+        self.assertIn(
+            "Eye-contact correction requested but unavailable on this "
+            "server", note)
+        self.assertIn("Avatar '7' not found", note)
+        self.assertIn("Eye contact: 78/100 (face in 8 sampled frame(s)).",
+                      note)
+
+    def test_process_job_note_4k_disabled_line(self):
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=1, duration_seconds=20,
+                   export_resolution="2160p", max_export_height=2160)}
+        api = FakeApi(job)
+        with mock.patch.dict(os.environ,
+                             {"CLIPPER_EXPORT_4K_ENABLED": "false"}):
+            Batch21Tests._run_process_job_note(self, job, api)
+        note = self._ready_note(api)
+        self.assertIn(
+            "4K export is disabled on this server — this CPU-only box "
+            "ran out of memory on a 2160p render; rendered at 1080p "
+            "instead.", note)
+
+    def test_process_job_campaign_note_skips_batch23_extras(self):
+        job = {"id": 98, "state": "queued", "stale": False,
+               "settings": _settings(
+                   clip_count=1, duration_seconds=20,
+                   job_type="campaign",
+                   campaign_brief="Make a clip about cats.",
+                   ai_upscale=True, faceless=True, eye_contact=True,
+                   avatar_id="7")}
+        api = FakeApi(job)
+        Batch21Tests._run_process_job_note(self, job, api)
+        note = self._ready_note(api)
+        self.assertIn(
+            "AI upscaling, faceless video generation, "
+            "eye-contact correction, AI avatar skipped.", note)
+        # The guard turned faceless off, so no faceless build ran
+        # and no faceless line appears.
+        self.assertNotIn("Faceless video:", note)
 
 
 if __name__ == "__main__":

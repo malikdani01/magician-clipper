@@ -33,6 +33,7 @@ class Project extends Model
 
     protected $fillable = [
         'user_id',
+        'workspace_id',
         'title',
         'description',
         'status',
@@ -43,12 +44,117 @@ class Project extends Model
     {
         return [
             'user_id' => 'integer',
+            'workspace_id' => 'integer',
         ];
     }
 
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    /** Batch 23: the workspace this project lives in (null =
+     * the owner's personal workspace — see resolveWorkspace()). */
+    public function workspace()
+    {
+        return $this->belongsTo(Workspace::class);
+    }
+
+    /**
+     * Batch 23: the workspace this project belongs to. A
+     * workspace_id set on the row wins; NULL means the owner's
+     * personal workspace, created on demand the first time it is
+     * needed (User::personalWorkspace()). No migration backfill
+     * ever rewrites existing rows.
+     */
+    public function resolveWorkspace(): Workspace
+    {
+        if ($this->workspace_id !== null) {
+            // find() on purpose, NOT $this->workspace: loading the
+            // relation would make toArray() serialize the relation
+            // over the 'workspace' attribute controllers set on
+            // the project (see workspaceArrayFor()).
+            $workspace = Workspace::find($this->workspace_id);
+            if ($workspace !== null) {
+                return $workspace;
+            }
+        }
+
+        return $this->user->personalWorkspace();
+    }
+
+    /**
+     * Batch 23: this user's role in the project's workspace
+     * (owner | editor | viewer), or null when they are not a
+     * member. A project in a personal workspace (workspace_id
+     * NULL) is visible only to its owner — other users are never
+     * members of someone else's personal workspace.
+     */
+    public function workspaceRoleFor(User $user): ?string
+    {
+        if ($this->workspace_id !== null) {
+            // find() on purpose — see resolveWorkspace(): the
+            // relation must not be loaded here.
+            return Workspace::find($this->workspace_id)?->roleFor($user);
+        }
+
+        return $this->user_id === $user->id ? Workspace::ROLE_OWNER : null;
+    }
+
+    /** Batch 23: may this user READ this project? Any member. */
+    public function userCanView(User $user): bool
+    {
+        return $user->isAdmin() || $this->workspaceRoleFor($user) !== null;
+    }
+
+    /** Batch 23: may this user CREATE/EDIT/DELETE content in this
+     * project (projects, jobs, clips)? Owner + editor only —
+     * viewers are read-only. */
+    public function userCanEdit(User $user): bool
+    {
+        if ($user->isAdmin()) {
+            return true;
+        }
+
+        return in_array($this->workspaceRoleFor($user), [
+            Workspace::ROLE_OWNER,
+            Workspace::ROLE_EDITOR,
+        ], true);
+    }
+
+    /**
+     * Batch 23: the workspace object for API responses, with the
+     * requesting user's role in it.
+     */
+    public function workspaceArrayFor(User $user): array
+    {
+        $workspace = $this->resolveWorkspace();
+
+        return [
+            'id' => $workspace->id,
+            'name' => $workspace->name,
+            'owner_id' => $workspace->owner_id,
+            'is_personal' => (bool) $workspace->is_personal,
+            'role' => $workspace->roleFor($user) ?? $this->workspaceRoleFor($user),
+        ];
+    }
+
+    /**
+     * Batch 23: query scope — projects a user may see: their own
+     * projects (any workspace) plus projects in any workspace
+     * they are a member of. Projects in other users' personal
+     * workspaces (workspace_id NULL, different owner) never match.
+     */
+    public function scopeAccessibleBy($query, User $user)
+    {
+        $workspaceIds = $user->memberWorkspaceIds();
+
+        return $query->where(function ($q) use ($user, $workspaceIds) {
+            $q->where('user_id', $user->id);
+            if ($workspaceIds !== []) {
+                $q->orWhereIn('workspace_id', $workspaceIds);
+            }
+        });
     }
 
     /**

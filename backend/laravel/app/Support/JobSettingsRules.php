@@ -150,13 +150,16 @@ class JobSettingsRules
             'export_ratios' => ['sometimes', 'array', 'max:3'],
             'export_ratios.*' => ['string', Rule::in(['9:16', '1:1', '16:9', '4:5'])],
             // Batch 11 (2026-11-25): export tier — '720p' (Free) or
-            // '1080p' (paid plan). The tier caps resolution + bitrate
-            // only. The API rejects an above-tier request in
-            // PlatformGate::exportTier; the worker caps the render
-            // at settings.max_export_height (set server-side from
-            // the user's effective plan — never trusted from the
+            // '1080p' (paid plan). Batch 23: '2160p' joins it — the
+            // OLD name for the same tier (export_resolution is the
+            // new name; buildSettings keeps the two in sync). The
+            // tier caps resolution + bitrate only. The API rejects
+            // an above-tier request in PlatformGate::exportTier;
+            // the worker caps the render at
+            // settings.max_export_height (set server-side from the
+            // user's effective plan — never trusted from the
             // client). Omitted = the user's effective tier.
-            'export_quality' => ['sometimes', 'string', Rule::in(['720p', '1080p'])],
+            'export_quality' => ['sometimes', 'string', Rule::in(['720p', '1080p', '2160p'])],
             // Batch 6 (2026-11-25): caption safe zone (default ON) —
             // captions keep clear of TikTok's right action rail and
             // the bottom bar (worker caps the block at ~78% of frame
@@ -320,6 +323,33 @@ class JobSettingsRules
             'background_removal' => ['sometimes', 'boolean'],
             'background_mode' => ['sometimes', 'nullable', 'string', Rule::in(['blur', 'solid'])],
             'background_color' => ['sometimes', 'nullable', 'string', 'max:7', 'regex:/^(#[0-9a-fA-F]{6})?$/'],
+            // Batch 23 (2026-11-30): 4K export + AI upscaling +
+            // faceless video + eye contact + AI avatars. 4K is a
+            // neutral QUALITY choice (like export_quality): the
+            // plan gate in PlatformGate::exportTier enforces it
+            // (Free 720p, paid 1080p, 2160p paid tiers only — the
+            // worker caps the render at settings.max_export_height,
+            // set server-side, never trusted from the client).
+            // export_quality stays accepted (old clients) and
+            // buildSettings keeps the two in sync — the resolved
+            // value wins for both. ai_upscale is a request only:
+            // no GPU exists on this server, so the worker honestly
+            // no-ops with a note line (never fake upscaled output).
+            // faceless builds the clip from stock footage + TTS
+            // narration (no face on camera); faceless_script null
+            // = narrate the hook/title. eye_contact requests a
+            // CORRECTION; gaze scoring itself is computed always
+            // and stored on the clip — the correction is honestly
+            // unavailable on this CPU-only server. avatar_id is
+            // our Avatar row id (as a string); the worker looks the
+            // avatar + provider key up and renders normally with an
+            // honest note when no provider is configured.
+            'export_resolution' => ['sometimes', 'string', Rule::in(['720p', '1080p', '2160p'])],
+            'ai_upscale' => ['sometimes', 'boolean'],
+            'faceless' => ['sometimes', 'boolean'],
+            'faceless_script' => ['sometimes', 'nullable', 'string', 'max:2000'],
+            'eye_contact' => ['sometimes', 'boolean'],
+            'avatar_id' => ['sometimes', 'nullable', 'string', 'max:100'],
             'layout' => ['sometimes', 'string', Rule::in(['center_crop', 'split', 'pip_facecam', 'blur_fill', 'streamer_full', 'gradient_fill', 'stacked', 'letterbox', 'face_closeup', 'framed'])],
             'content_type' => ['sometimes', 'string', Rule::in(Project::CONTENT_TYPES)],
             'quality' => ['sometimes', 'string', Rule::in(['draft', 'standard', 'high'])],

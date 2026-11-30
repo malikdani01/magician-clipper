@@ -345,6 +345,12 @@ class ProcessingJob extends Model
                 // picks; null when the stock came from a search
                 // and only the page was kept).
                 'b_roll_file_url' => $clip->b_roll_file_url,
+                // Batch 23 — eye contact / gaze: the worker-measured
+                // gaze score (0–100) + faces sampled. Null when no
+                // face was detected (faceless clips) or the clip
+                // predates gaze scoring — never invented.
+                'gaze_score' => $clip->gaze_score,
+                'gaze_faces' => $clip->gaze_faces,
                 'performance' => $performance ? [
                     'id' => $performance->id,
                     'platform' => $performance->platform,

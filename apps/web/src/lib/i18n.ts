@@ -175,6 +175,8 @@ export type TranslationKey =
   | 'navWebhooks'
   | 'navCloudStorage'
   | 'navVoices'
+  | 'navWorkspaces'
+  | 'navAvatars'
   | 'apiKeysTitle'
   | 'apiKeysSubtitle'
   | 'webhooksTitle'
@@ -183,6 +185,11 @@ export type TranslationKey =
   | 'cloudStorageSubtitle'
   | 'voicesTitle'
   | 'voicesSubtitle'
+  | 'workspacesTitle'
+  | 'workspacesSubtitle'
+  | 'avatarsTitle'
+  | 'avatarsSubtitle'
+  | 'exportAiExtras'
 
 const EN: Record<TranslationKey, string> = {
   navDashboard: 'Dashboard',
@@ -343,6 +350,8 @@ const EN: Record<TranslationKey, string> = {
   navWebhooks: 'Webhooks',
   navCloudStorage: 'Cloud Storage',
   navVoices: 'Voices',
+  navWorkspaces: 'Workspaces',
+  navAvatars: 'Avatars',
   apiKeysTitle: 'API Keys',
   apiKeysSubtitle: 'Create and manage keys for the public API.',
   webhooksTitle: 'Webhooks',
@@ -351,6 +360,11 @@ const EN: Record<TranslationKey, string> = {
   cloudStorageSubtitle: 'Store new clips in your own S3-compatible bucket.',
   voicesTitle: 'Voices',
   voicesSubtitle: 'Your cloned voices and text-to-speech voices.',
+  workspacesTitle: 'Workspaces',
+  workspacesSubtitle: 'Shared spaces for your team — invite members and work on projects together.',
+  avatarsTitle: 'Avatars',
+  avatarsSubtitle: 'Your AI presenter avatars for faceless-style clips.',
+  exportAiExtras: 'Export & AI extras',
   voiceBackground: 'Voice & background',
 }
 
@@ -514,6 +528,8 @@ const UR: Partial<Record<TranslationKey, string>> = {
   navWebhooks: 'Webhooks',
   navCloudStorage: 'Cloud Storage',
   navVoices: 'Voices',
+  navWorkspaces: 'Workspaces',
+  navAvatars: 'Avatars',
   apiKeysTitle: 'API Keys',
   apiKeysSubtitle: 'Public API ke liye keys banayein aur sambhalein.',
   webhooksTitle: 'Webhooks',
@@ -522,6 +538,11 @@ const UR: Partial<Record<TranslationKey, string>> = {
   cloudStorageSubtitle: 'Nayi clips apne S3-compatible bucket mein rakhein.',
   voicesTitle: 'Voices',
   voicesSubtitle: 'Aap ki cloned voices aur text-to-speech voices.',
+  workspacesTitle: 'Workspaces',
+  workspacesSubtitle: 'Apni team ke liye shared jagah — members ko invite karein aur projects par saath kaam karein.',
+  avatarsTitle: 'Avatars',
+  avatarsSubtitle: 'Aap ke AI presenter avatars — faceless clips ke liye.',
+  exportAiExtras: 'Export aur AI extras',
   voiceBackground: 'Voice aur background',
 }
 

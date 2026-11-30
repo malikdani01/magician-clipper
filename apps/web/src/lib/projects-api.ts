@@ -14,6 +14,9 @@ export interface LaravelProject {
   clips_count: number
   media_assets_count: number
   processing_jobs_count: number
+  /** Batch 23 (2026-11-30): the workspace this project lives in
+   * (null = personal, no workspace) + my role in it. */
+  workspace?: { id: number | string; name: string; role?: string | null } | null
   created_at: string
   updated_at: string
 }

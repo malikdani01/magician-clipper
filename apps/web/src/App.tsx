@@ -26,9 +26,11 @@ import { TemplatesPage } from './pages/Templates'
 import { UsagePage } from './pages/Usage'
 import { AdminDashboardPage, AdminGenericPage, AdminSettingsPage } from './pages/admin/AdminPages'
 import { ApiKeysPage } from './pages/ApiKeys'
+import { AvatarsPage } from './pages/Avatars'
 import { CloudStoragePage } from './pages/CloudStorage'
 import { VoicesPage } from './pages/Voices'
 import { WebhooksPage } from './pages/Webhooks'
+import { WorkspacesPage } from './pages/Workspaces'
 import { AdminPlansPage, AdminPlanRequestsPage } from './pages/admin/AdminPlans'
 import { AdminClipsPage, AdminFailedJobsPage, AdminJobsPage, AdminProjectsPage, AdminUserDetailPage, AdminUsersPage } from './pages/admin/AdminUsers'
 import { AdminPlatformPage } from './pages/admin/AdminPlatform'
@@ -70,6 +72,8 @@ export function App() {
                 <Route path="stock-library" element={<StockLibraryPage />} />
                 {/* Batch 22: voices — cloned voices library + TTS picker. */}
                 <Route path="voices" element={<VoicesPage />} />
+                {/* Batch 23: avatars — AI presenter avatars. */}
+                <Route path="avatars" element={<AvatarsPage />} />
                 <Route path="clipper" element={<ClipperPage />} />
                 <Route path="jobs" element={<JobsPage />} />
                 <Route path="jobs/new" element={<RedirectToClipper />} />
@@ -84,6 +88,8 @@ export function App() {
                 <Route path="usage" element={<UsagePage />} />
                 {/* Batch 11: plans (current plan, limits, upgrade requests). */}
                 <Route path="plans" element={<PlansPage />} />
+                {/* Batch 23: workspaces — shared team spaces. */}
+                <Route path="workspaces" element={<WorkspacesPage />} />
                 {/* Batch 22: API keys, webhooks and cloud storage moved
                     out of Settings into their own pages. */}
                 <Route path="api" element={<ApiKeysPage />} />

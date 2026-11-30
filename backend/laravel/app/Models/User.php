@@ -107,6 +107,70 @@ class User extends Authenticatable
         return $this->hasMany(UserPlan::class);
     }
 
+    /**
+     * Batch 23: team workspaces.
+     *
+     * personalWorkspace() — every user automatically has a
+     * personal workspace, created ON DEMAND the first time it is
+     * listed or used (never by a migration backfill — existing
+     * rows are untouched). It is the only workspace whose
+     * membership is just its owner, and it can never be deleted.
+     * Name is derived from the user's own name; it is only a
+     * label, never shown as a team.
+     */
+    public function personalWorkspace(): Workspace
+    {
+        $workspace = Workspace::where('owner_id', $this->id)
+            ->where('is_personal', true)
+            ->first();
+
+        if ($workspace === null) {
+            $workspace = Workspace::create([
+                'name' => $this->name."'s Personal Workspace",
+                'owner_id' => $this->id,
+                'is_personal' => true,
+            ]);
+            WorkspaceMember::create([
+                'workspace_id' => $workspace->id,
+                'user_id' => $this->id,
+                'role' => Workspace::ROLE_OWNER,
+            ]);
+        }
+
+        return $workspace;
+    }
+
+    /** Workspaces this user is a member of (any role). */
+    public function workspaces()
+    {
+        return $this->belongsToMany(Workspace::class, 'workspace_members')
+            ->withPivot('role')
+            ->withTimestamps();
+    }
+
+    /** Workspaces this user created. */
+    public function ownedWorkspaces()
+    {
+        return $this->hasMany(Workspace::class, 'owner_id');
+    }
+
+    public function workspaceMemberships()
+    {
+        return $this->hasMany(WorkspaceMember::class);
+    }
+
+    /** Ids of every workspace this user is a member of. */
+    public function memberWorkspaceIds(): array
+    {
+        return $this->workspaceMemberships()->pluck('workspace_id')->all();
+    }
+
+    /** This user's role in a workspace, or null when not a member. */
+    public function roleInWorkspace(Workspace $workspace): ?string
+    {
+        return $workspace->roleFor($this);
+    }
+
     /** Batch 11: requests for paid plans. */
     public function planRequests()
     {

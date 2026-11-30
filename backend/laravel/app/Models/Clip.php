@@ -95,6 +95,11 @@ class Clip extends Model
         // Batch 19: the direct stock file URL (worker-only — a
         // re-render re-downloads the same footage from it).
         'b_roll_file_url',
+        // Batch 23 — eye contact / gaze: the worker-measured gaze
+        // score (0–100, null = no face found / not measured) and
+        // how many sampled frames actually had a face.
+        'gaze_score',
+        'gaze_faces',
     ];
 
     protected function casts(): array
@@ -120,6 +125,9 @@ class Clip extends Model
             // Batch 19: B-roll segments (array of [start, end] pairs).
             'b_roll_segments' => 'array',
             'b_roll_applied' => 'boolean',
+            // Batch 23: gaze score + faces sampled (both integers).
+            'gaze_score' => 'integer',
+            'gaze_faces' => 'integer',
         ];
     }
 
