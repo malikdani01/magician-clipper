@@ -151,6 +151,41 @@ class Batch23Test extends TestCase
         $this->assertSame((string) $avatar->id, $job['settings']['avatar_id']);
     }
 
+    // Regression (2026-11-30, live user report): the wizard sends
+    // file-upload jobs as multipart FormData, where every boolean
+    // arrives as the STRING "true"/"false" — and Laravel's `boolean`
+    // rule only accepts true/false/1/0/"1"/"0". The Batch 23 flags
+    // were missing from the store() normalisation list, so EVERY
+    // file-upload job failed with 422 "The ai upscale field must be
+    // true or false. (and 2 more errors)" — no clips were made at
+    // all. The JSON (link-job) path was never affected: it sends
+    // real booleans. This test posts multipart exactly like the
+    // wizard does and pins all three flags to real booleans.
+    public function test_batch23_string_booleans_from_multipart_upload_are_accepted(): void
+    {
+        $user = User::factory()->create();
+
+        $response = $this->actingAs($user, 'sanctum')->post('/api/v1/jobs', [
+            'platform' => 'tiktok',
+            'aspect_ratio' => '9:16',
+            'clip_count' => 1,
+            'duration_mode' => 'exact',
+            'duration_seconds' => 15,
+            'captions_enabled' => 'false',
+            'export_resolution' => '720p',
+            'ai_upscale' => 'true',
+            'faceless' => 'false',
+            'eye_contact' => 'true',
+            'file' => $this->realClipFile(),
+        ]);
+
+        $response->assertStatus(201);
+        $job = $response->json('job');
+        $this->assertTrue($job['settings']['ai_upscale']);
+        $this->assertFalse($job['settings']['faceless']);
+        $this->assertTrue($job['settings']['eye_contact']);
+    }
+
     public function test_export_resolution_outside_enum_is_rejected(): void
     {
         $user = User::factory()->create();

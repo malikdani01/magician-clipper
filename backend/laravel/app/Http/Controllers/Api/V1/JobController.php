@@ -128,6 +128,12 @@ class JobController extends Controller
                   // Batch 22: voiceover / dubbing / background-removal
                   // toggles (default OFF).
                   'voiceover', 'dubbing', 'background_removal',
+                  // Batch 23: AI upscaling / faceless / eye-contact
+                  // toggles (default OFF). Missing these broke EVERY
+                  // file-upload job: the wizard sends FormData strings
+                  // ("false") and the `boolean` rule rejects them —
+                  // 422 "must be true or false" on all three fields.
+                  'ai_upscale', 'faceless', 'eye_contact',
                   'campaign_caption_required',
                   'campaign_hashtags_required',
                   'campaign_ost_required'] as $boolField) {
