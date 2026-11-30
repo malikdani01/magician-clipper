@@ -8,6 +8,7 @@ import {
   ScrollText,
 } from 'lucide-react'
 import { formatBytes } from '../../lib/format'
+import { useVisibleInterval } from '../../lib/useVisibleInterval'
 import { AreaChart } from '../../components/charts'
 import { EmptyState } from '../../components/EmptyState'
 import { PageHeader } from '../../components/PageHeader'
@@ -52,6 +53,15 @@ function Fact({ label, value }: { label: string; value: string }) {
 
 export function AdminMonitorPage() {
   const { data, loading, error, retry } = useAdminFetch<MonitorPayload>('/admin/monitor')
+
+  // A monitor that fetches once goes stale: it showed "0 running"
+  // while a job was processing because the fetch predated the job
+  // starting. Re-fetch every 10s (the job page polls every 5s) so the
+  // counts track the same live definition as the dashboard — but only
+  // while the tab is visible (see useVisibleInterval). This hook must
+  // live HERE, on the routed page: the old MonitorSection in
+  // AdminPages.tsx carried it, but no route renders that section.
+  useVisibleInterval(() => retry(), 10_000)
 
   return (
     <div>

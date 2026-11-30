@@ -825,6 +825,32 @@ class SelectionModeTests(unittest.TestCase):
             self.assertGreaterEqual(c["duration"], 20.0 - 0.6)
             self.assertLessEqual(c["duration"], 45.0 + 0.6)
 
+    def test_fill_any_honours_min_max_mode_bounds(self):
+        # Min/Max (10–45s, midpoint 30s): fill_any windows land in
+        # the range, never below the floor or past the ceiling.
+        clips = muse_worker.select_highlights(
+            [], 200.0,
+            _settings(clip_count=3, duration_mode="min_max",
+                      duration_seconds=30, duration_min_seconds=10,
+                      duration_max_seconds=45, selection_mode="fill_any"),
+            [0.0] * 200, [])
+        self.assertEqual(len(clips), 3)
+        for c in clips:
+            self.assertGreaterEqual(c["duration"], 10.0 - 0.6)
+            self.assertLessEqual(c["duration"], 45.0 + 0.6)
+
+    def test_min_max_short_speech_yields_no_clips(self):
+        # Only a 5s speech stretch for a 20–45s Min/Max job: no
+        # speech window can meet the floor, and the flat energy
+        # profile yields no visual moments either.
+        segments = [_segment(190.0, 195.0, "short line here")]
+        settings = _settings(clip_count=2, duration_mode="min_max",
+                             duration_seconds=30, duration_min_seconds=20,
+                             duration_max_seconds=45)
+        clips = muse_worker.select_highlights(
+            segments, 200.0, settings, [0.0] * 200, [])
+        self.assertEqual(len(clips), 0)
+
     def test_selection_mode_defaults_to_interesting_only(self):
         # No selection_mode key at all: same behaviour as explicit
         # interesting_only (zero clips on the unusable-speech fixture).
@@ -1513,6 +1539,43 @@ class ClipEnhancementTests(unittest.TestCase):
             stats = clip_dict["_batch1_stats"]
             self.assertAlmostEqual(stats["silence_trimmed"], 2.0, delta=0.3)
             self.assertEqual(stats["fillers_cut"], 0)
+
+    def test_captions_default_off_when_setting_absent(self):
+        # Captions default OFF (user rule 2026-11-30): a render whose
+        # settings omit captions_enabled writes no subtitle file at
+        # all — no .ass/.srt in the job dir.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip = tmp / "cap.mp4"
+            self._make_silence_clip(clip, 10, [])
+            words = [(i * 0.5, i * 0.5 + 0.3, f"w{i}") for i in range(16)]
+            settings = _settings(layout="center_crop",
+                                 duration_mode="maximum", duration_seconds=8)
+            del settings["captions_enabled"]
+            out = tmp / "out.mp4"
+            info = muse_worker.probe_summary(clip)
+            clip_dict = {"start": 0.0, "end": 8.0}
+            muse_worker.render_clip(clip, clip_dict, settings,
+                                    self._word_segments(words), out, info, tmp)
+            self.assertEqual(list(tmp.glob("*.ass")), [])
+            self.assertEqual(list(tmp.glob("*.srt")), [])
+
+    def test_captions_on_when_setting_true_writes_subtitle_file(self):
+        # Positive control for the default above: an explicit True
+        # still burns captions and writes the .ass file.
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            clip = tmp / "cap.mp4"
+            self._make_silence_clip(clip, 10, [])
+            words = [(i * 0.5, i * 0.5 + 0.3, f"w{i}") for i in range(16)]
+            settings = _settings(layout="center_crop", captions_enabled=True,
+                                 duration_mode="maximum", duration_seconds=8)
+            out = tmp / "out.mp4"
+            info = muse_worker.probe_summary(clip)
+            clip_dict = {"start": 0.0, "end": 8.0}
+            muse_worker.render_clip(clip, clip_dict, settings,
+                                    self._word_segments(words), out, info, tmp)
+            self.assertEqual(len(list(tmp.glob("*.ass"))), 1)
 
     def test_filler_removal_cuts_filler_words(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2443,6 +2506,36 @@ class Batch4Tests(unittest.TestCase):
             [{"start": 0.0, "end": 5.0, "text": "", "words": []}], 60.0)
         self.assertIsNone(title)
         self.assertEqual(tags, [])
+
+    def test_derive_title_hashtags_near_silent_source(self):
+        # Job 24 (live, 2026-11-30): a nearly silent source — ONE
+        # transcript segment, a handful of words — produced a
+        # suggested title of just "By". Below the minimum-words
+        # floor the derivation returns nothing, never a fragment.
+        thin = [_segment(0.0, 5.0, "And by this")]
+        title, tags = muse_worker.derive_title_hashtags(thin, 60.0)
+        self.assertIsNone(title)
+        self.assertEqual(tags, [])
+        # Same for one clip's own window.
+        title, tags = muse_worker.derive_clip_title_hashtags(thin, 0.0, 5.0)
+        self.assertIsNone(title)
+        self.assertEqual(tags, [])
+        # And the on-screen headline: 'BY' must never burn.
+        self.assertIsNone(muse_worker.derive_on_screen_text(
+            {"start": 0.0, "end": 5.0}, thin, {}))
+
+    def test_headline_needs_two_content_words(self):
+        # One content word repeated is still a fragment.
+        segs = [_segment(0.0, 20.0, "By by by by by")]
+        self.assertIsNone(muse_worker.derive_on_screen_text(
+            {"start": 0.0, "end": 20.0}, segs, {}))
+        # Two content words is a real headline.
+        segs = [_segment(0.0, 20.0,
+                         "Buy this now, the deal ends tonight for everyone.")]
+        headline = muse_worker.derive_on_screen_text(
+            {"start": 0.0, "end": 20.0}, segs, {})
+        self.assertIsNotNone(headline)
+        self.assertGreaterEqual(len(headline.split()), 2)
 
     # --- Logo overlay ---
 
@@ -3722,6 +3815,43 @@ class SentenceBoundaryAndRankingV2Tests(unittest.TestCase):
         self.assertIn("ends on a sentence boundary", clips[0]["reason"])
         self.assertEqual(
             clips[0]["score_breakdown"]["Completeness"], 100)
+
+    def test_min_max_window_ends_on_sentence_boundary(self):
+        # Min/Max (10–25s, midpoint 17s): the natural span stops at
+        # 19.9s (two whole sentences) — inside the range, ending on
+        # a sentence boundary, so no trim and no snap is needed.
+        segments = [_segment(0.0, 9.7, "First sentence here."),
+                    _segment(10.0, 19.4, "Second sentence here."),
+                    _segment(19.7, 30.0, "Third sentence here.")]
+        clips = muse_worker.select_highlights(
+            segments, 40.0,
+            _settings(clip_count=1, duration_mode="min_max",
+                      duration_seconds=17, duration_min_seconds=10,
+                      duration_max_seconds=25),
+            [0.05] * 40, [])
+        self.assertEqual(len(clips), 1)
+        self.assertAlmostEqual(clips[0]["end"], 19.9, places=1)
+        self.assertAlmostEqual(clips[0]["duration"], 19.9, places=1)
+        self.assertIn("sentence complete", clips[0]["reason"])
+
+    def test_min_max_window_trims_to_ceiling(self):
+        # Min/Max (10–15s, midpoint 12s): the natural span runs to
+        # 19.9s, past the 15s ceiling, so it trims to exactly 15.0s.
+        # No sentence end sits within 0.6s of 15.0, so the cut stays
+        # mid-sentence — and the note says so honestly.
+        segments = [_segment(0.0, 9.7, "First sentence here."),
+                    _segment(10.0, 19.4, "Second sentence here."),
+                    _segment(19.7, 30.0, "Third sentence here.")]
+        clips = muse_worker.select_highlights(
+            segments, 40.0,
+            _settings(clip_count=1, duration_mode="min_max",
+                      duration_seconds=12, duration_min_seconds=10,
+                      duration_max_seconds=15),
+            [0.05] * 40, [])
+        self.assertEqual(len(clips), 1)
+        self.assertAlmostEqual(clips[0]["end"], 15.0, places=1)
+        self.assertAlmostEqual(clips[0]["duration"], 15.0, places=1)
+        self.assertNotIn("sentence_boundary_cut", clips[0]["signals"])
 
     def test_exact_window_without_nearby_boundary_stays_trimmed(self):
         # The trim point (20.0) is >0.6s from every sentence end, so
@@ -6331,6 +6461,33 @@ class Batch18WorkflowTests(unittest.TestCase):
                 out, {"settings": dict(settings, duration_seconds=12.0)}, info)
             self.assertAlmostEqual(validated["duration"], 12.0, delta=0.5)
 
+    def test_validate_clip_min_max_bounds(self):
+        """A 12s rendered clip passes Min/Max 10–15s, but fails a
+        15s floor (below minimum) and a 10s ceiling (above maximum)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_gap_clip(src)
+            info = muse_worker.probe_summary(src)
+            segments = [self._seg(0.0, 12.0, "Tone then silence then tone")]
+            clip = {"start": 0.0, "end": 12.0, "_exact_window": True}
+            out = tmp / "clip.mp4"
+            base = _settings(duration_mode="min_max", duration_seconds=12,
+                             duration_min_seconds=10, duration_max_seconds=15,
+                             clip_count=1, layout="center_crop",
+                             captions_enabled=False, auto_zoom=False,
+                             silence_removal=False, filler_removal=False)
+            muse_worker.render_clip(src, clip, base, segments,
+                                    out, info, tmp)
+            validated = muse_worker.validate_clip(out, {"settings": base}, info)
+            self.assertAlmostEqual(validated["duration"], 12.0, delta=0.5)
+            with self.assertRaises(RuntimeError):
+                muse_worker.validate_clip(
+                    out, {"settings": dict(base, duration_min_seconds=15)}, info)
+            with self.assertRaises(RuntimeError):
+                muse_worker.validate_clip(
+                    out, {"settings": dict(base, duration_max_seconds=10)}, info)
+
     def _run_process_job_note(self, job, api):
         """process_job with every heavy step stubbed (same shape as
         BrandAssetsTests._run_process_job): the fake render copies a
@@ -6657,6 +6814,19 @@ class AiHookRewriteTests(unittest.TestCase):
         clip = {"start": 0.0, "end": 10.0}
         reason = muse_worker.rewrite_clip_hook([], clip, _settings())
         self.assertEqual(reason, "no opening speech in this clip")
+        self.assertEqual(clip["_ai_fallback_reason"], reason)
+
+    def test_rewrite_clip_hook_thin_opening_skipped(self):
+        # Job 24: a 1–2 word opening must not be fed to the rewriter
+        # — it would invent a hook from almost nothing. The Gemini
+        # call must never happen for a thin opening.
+        clip = {"start": 0.0, "end": 10.0}
+        thin = [_segment(0.0, 5.0, "And by this")]
+        with mock.patch.object(muse_worker, "gemini_rewrite_hook",
+                               side_effect=AssertionError("must not call")):
+            reason = muse_worker.rewrite_clip_hook(thin, clip, _settings())
+        self.assertIn("too thin", reason)
+        self.assertNotIn("_ai_rewrite", clip)
         self.assertEqual(clip["_ai_fallback_reason"], reason)
 
     def test_rewrite_clip_hook_success_stores_result(self):
@@ -7184,6 +7354,24 @@ class Batch21Tests(unittest.TestCase):
             [{"start": 0.0, "end": 5.0, "text": "   "}], 120), [])
         self.assertEqual(muse_worker.derive_chapters(
             self._segments(30), 0), [])
+
+    def test_derive_chapters_fragment_opening_skipped(self):
+        # Job 24 (live, 2026-11-30): the opening segment "And by
+        # this" became a chapter titled "And By This" — one content
+        # word, a fragment. A block whose opening cannot supply a
+        # real title falls back to the next segment; a block with no
+        # qualifying segment gets no chapter at all.
+        segs = [
+            {"start": 0.0, "end": 5.0, "text": "And by this"},
+            {"start": 5.0, "end": 15.0,
+             "text": "Growing tomatoes at home is easier than you think."},
+        ]
+        chapters = muse_worker.derive_chapters(segs, 60.0)
+        self.assertEqual(len(chapters), 1)
+        self.assertIn("tomato", chapters[0]["title"].lower())
+        # All-fragment source: no chapters, never a fragment title.
+        self.assertEqual(muse_worker.derive_chapters(
+            [{"start": 0.0, "end": 5.0, "text": "And by this"}], 60.0), [])
 
     def test_language_map_covers_new_languages(self):
         expected = {

@@ -35,7 +35,9 @@ const DEFAULT_LOCAL: LocalSettings = {
   name: '',
   email: '',
   notifications: { jobComplete: true, jobFailed: true, productNews: false },
-  preferences: { defaultExportFormat: 'mp4', captionsByDefault: true },
+  // Captions default OFF (user rule 2026-11-30) — a fresh install
+  // starts OFF; only an explicit ON here turns new jobs' captions on.
+  preferences: { defaultExportFormat: 'mp4', captionsByDefault: false },
 }
 
 function loadLocal(): LocalSettings {
@@ -400,7 +402,7 @@ export function SettingsPage() {
           <div className="max-w-lg">
             <h2 className="text-lg font-semibold text-white">Notifications</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-              Saved in this browser — account sync pending (sign in).
+              {token ? 'Saved to your account.' : 'Saved in this browser — sign in to sync to your account.'}
             </p>
             <div className="mt-5 space-y-3">
               {(
@@ -433,7 +435,7 @@ export function SettingsPage() {
           <div className="max-w-lg">
             <h2 className="text-lg font-semibold text-white">Preferences</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-              Saved in this browser — account sync pending (sign in).
+              {token ? 'Saved to your account.' : 'Saved in this browser — sign in to sync to your account.'}
             </p>
             <div className="mt-5 space-y-4">
               <div className="rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">

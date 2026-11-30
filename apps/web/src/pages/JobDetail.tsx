@@ -35,6 +35,7 @@ import {
   type ScheduledPostPlatform,
 } from '../lib/schedule'
 import { VIRAL_TONE_CLASS, viralScore } from '../lib/viralScore'
+import { useVisibleInterval } from '../lib/useVisibleInterval'
 import { downloadJobEdl } from '../lib/exports'
 import {
   cancelJob,
@@ -96,7 +97,7 @@ function settingRows(job: Job): Array<[string, string]> {
     s.duration_mode === 'exact'
       ? `Exact ${s.duration_seconds}s`
       : s.duration_min_seconds != null && s.duration_max_seconds != null
-        ? `${s.duration_mode === 'minimum' ? 'Min' : 'Max'} ${s.duration_seconds}s (range ${s.duration_min_seconds}–${s.duration_max_seconds}s)`
+        ? `${s.duration_mode === 'minimum' ? 'Min' : s.duration_mode === 'maximum' ? 'Max' : 'Min/Max'} ${s.duration_seconds}s (range ${s.duration_min_seconds}–${s.duration_max_seconds}s)`
         : `${s.duration_mode} ${s.duration_seconds}s`
   const language =
     s.captions_language === 'roman_urdu'
@@ -452,12 +453,15 @@ function ClipRerenderControl({
 
   useEffect(() => {
     void refresh()
-    if (!latest || latest.status === 'queued' || latest.status === 'processing') {
-      const timer = setInterval(() => void refresh(), 5000)
-      return () => clearInterval(timer)
-    }
-    return undefined
   }, [refresh, latest?.status])
+
+  // Poll only while a re-render is in flight — and only while the
+  // tab is visible (see useVisibleInterval).
+  useVisibleInterval(
+    () => void refresh(),
+    5000,
+    !latest || latest.status === 'queued' || latest.status === 'processing',
+  )
 
   const submit = async () => {
     setSubmitting(true)
@@ -622,12 +626,15 @@ function ClipVariantControl({
 
   useEffect(() => {
     void refresh()
-    if (!latest || latest.status === 'queued' || latest.status === 'processing') {
-      const timer = setInterval(() => void refresh(), 5000)
-      return () => clearInterval(timer)
-    }
-    return undefined
   }, [refresh, latest?.status])
+
+  // Poll only while a variant is in flight — and only while the
+  // tab is visible (see useVisibleInterval).
+  useVisibleInterval(
+    () => void refresh(),
+    5000,
+    !latest || latest.status === 'queued' || latest.status === 'processing',
+  )
 
   const submit = async () => {
     setSubmitting(true)
@@ -2279,12 +2286,12 @@ export function JobDetailPage() {
   }, [job?.id, job?.status, transcriptLoaded])
 
   // Poll every 5s while the job is still running; stop on terminal states.
-  useEffect(() => {
-    if (!job) return
-    if (job.status !== 'queued' && job.status !== 'processing') return
-    const timer = setInterval(() => void fetchJob(), POLL_MS)
-    return () => clearInterval(timer)
-  }, [job?.status, fetchJob])
+  // The interval only ticks while the tab is visible (see useVisibleInterval).
+  useVisibleInterval(
+    () => void fetchJob(),
+    POLL_MS,
+    !!job && (job.status === 'queued' || job.status === 'processing'),
+  )
 
   // When the job reaches a terminal state, refresh its project's status
   // in the store so Dashboard / My Projects flip without a reload. The

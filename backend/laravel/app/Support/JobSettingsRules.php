@@ -76,6 +76,28 @@ class JobSettingsRules
     }
 
     /**
+     * The boolean settings fields — derived from rules() itself, so
+     * a new boolean setting can never be missed by the FormData
+     * normalisation in JobController::store() (the 2026-11-30 422:
+     * Batch 23's ai_upscale/faceless/eye_contact were added to the
+     * rules but not to the store() hard-coded list, so every
+     * file-upload job failed validation). Any field whose rule list
+     * contains 'boolean' is normalised from the "true"/"false"
+     * strings multipart clients send.
+     */
+    public static function booleanFields(): array
+    {
+        $fields = [];
+        foreach (self::rules() as $field => $rules) {
+            if (in_array('boolean', $rules, true)) {
+                $fields[] = $field;
+            }
+        }
+
+        return $fields;
+    }
+
+    /**
      * Batch 10: $maxClips is the caller's effective cap — the
      * platform default for presets, the signed-in user's effective
      * cap (per-user override wins) for job creation.
@@ -88,7 +110,7 @@ class JobSettingsRules
             'platform' => ['required', 'string', Rule::in(['tiktok', 'instagram'])],
             'aspect_ratio' => ['required', 'string', Rule::in(['9:16', '16:9', '1:1', '4:5'])],
             'clip_count' => ['required', 'integer', 'min:1', 'max:'.$maxClips],
-            'duration_mode' => ['required', 'string', Rule::in(['exact', 'minimum', 'maximum'])],
+            'duration_mode' => ['required', 'string', Rule::in(['exact', 'minimum', 'maximum', 'min_max'])],
             'duration_seconds' => ['required', 'integer', 'min:5', 'max:180'],
             'duration_min_seconds' => ['sometimes', 'nullable', 'integer', 'min:5', 'max:180'],
             'duration_max_seconds' => ['sometimes', 'nullable', 'integer', 'min:5', 'max:180'],

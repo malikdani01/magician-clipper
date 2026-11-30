@@ -13,7 +13,7 @@ export interface PresetSettings {
   platform: 'tiktok' | 'instagram'
   aspect_ratio: '9:16' | '16:9' | '1:1' | '4:5'
   clip_count: number
-  duration_mode: 'exact' | 'minimum' | 'maximum'
+  duration_mode: 'exact' | 'minimum' | 'maximum' | 'min_max'
   duration_seconds: number
   duration_min_seconds: number | null
   duration_max_seconds: number | null

@@ -646,7 +646,7 @@ export function DashboardPage() {
                 label: 'Duration',
                 rows: insights.duration_mode,
                 name: (v: string) =>
-                  v === 'exact' ? 'Exact' : v === 'minimum' ? 'Minimum' : v === 'maximum' ? 'Maximum' : v,
+                  v === 'exact' ? 'Exact' : v === 'minimum' ? 'Minimum' : v === 'maximum' ? 'Maximum' : v === 'min_max' ? 'Min/Max' : v,
               },
             ].map(({ label, rows, name }) => (
               <div key={label} className="rounded-xl bg-ink-panel2 p-4">

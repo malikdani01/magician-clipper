@@ -47,6 +47,6 @@ export function jobSummary(job: {
   if (!s) return 'Settings unavailable'
   const platform = s.platform === 'tiktok' ? 'TikTok' : 'Instagram'
   const mode =
-    s.duration_mode === 'exact' ? 'exact' : s.duration_mode === 'minimum' ? 'min' : 'max'
+    s.duration_mode === 'exact' ? 'exact' : s.duration_mode === 'minimum' ? 'min' : s.duration_mode === 'maximum' ? 'max' : 'min/max'
   return `${platform} · ${s.aspect_ratio} · ${s.clip_count} clip${s.clip_count === 1 ? '' : 's'} · ${mode} ${s.duration_seconds}s`
 }

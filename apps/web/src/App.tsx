@@ -118,6 +118,12 @@ export function App() {
             <Route path="plans" element={<AdminPlansPage />} />
             <Route path="plan-requests" element={<AdminPlanRequestsPage />} />
             <Route path="platform" element={<AdminPlatformPage />} />
+            {/* These URLs have no page of their own — the features
+                live as sections elsewhere, so redirect instead of
+                404ing a bookmarked or documented link. */}
+            <Route path="backup" element={<Navigate to="/admin/settings" replace />} />
+            <Route path="activity-log" element={<Navigate to="/admin/logs" replace />} />
+            <Route path="platform-controls" element={<Navigate to="/admin/platform" replace />} />
             <Route
               path="payments"
               element={<AdminGenericPage title="Payments & Billing" subtitle="Payments and invoices." billingNotEnabled />}

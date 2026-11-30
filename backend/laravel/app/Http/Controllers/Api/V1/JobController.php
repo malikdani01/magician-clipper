@@ -114,29 +114,13 @@ class JobController extends Controller
         // "true"/"false"; Laravel's `boolean` rule only accepts
         // true/false/1/0/"1"/"0", so normalise the string forms first.
         // (JSON clients send real booleans and are unaffected.)
-        foreach (['captions_enabled', 'on_screen_text', 'auto_zoom',
-                  'face_tracking', 'silence_removal', 'filler_removal',
-                  'beat_sync', 'logo_overlay', 'caption_safe_zone',
-                  'ost_persistent', 'end_card', 'keyword_popups',
-                  'progress_bar', 'pattern_interrupts', 'loop_perfect',
-                  'face_aware_captions', 'speaker_colours',
-                  'emotion_emphasis', 'dynamic_headline', 'scroll_stopper',
-                  'stabilization', 'denoise_cleanup', 'speed_ramps',
-                  'ai_hook_rewrite',
-                  // Batch 19: B-roll toggle (default OFF).
-                  'b_roll',
-                  // Batch 22: voiceover / dubbing / background-removal
-                  // toggles (default OFF).
-                  'voiceover', 'dubbing', 'background_removal',
-                  // Batch 23: AI upscaling / faceless / eye-contact
-                  // toggles (default OFF). Missing these broke EVERY
-                  // file-upload job: the wizard sends FormData strings
-                  // ("false") and the `boolean` rule rejects them —
-                  // 422 "must be true or false" on all three fields.
-                  'ai_upscale', 'faceless', 'eye_contact',
-                  'campaign_caption_required',
-                  'campaign_hashtags_required',
-                  'campaign_ost_required'] as $boolField) {
+        // The field list is DERIVED from JobSettingsRules (every field
+        // whose rule includes 'boolean') — never hard-coded here, so
+        // a future boolean setting can never be missed again (the
+        // 2026-11-30 422: Batch 23's flags were in the rules but not
+        // in the old hard-coded list, and every file-upload job
+        // failed validation).
+        foreach (JobSettingsRules::booleanFields() as $boolField) {
             if ($request->has($boolField) && is_string($request->input($boolField))) {
                 $request->merge([
                     $boolField => filter_var($request->input($boolField), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE)
@@ -561,6 +545,17 @@ class JobController extends Controller
             ], 422);
         }
 
+        // Min/Max mode needs BOTH bounds — a range with one end
+        // missing is not a range. (minimum/maximum keep their
+        // one-sided behaviour for old clients and clones.)
+        if (($validated['duration_mode'] ?? null) === 'min_max'
+            && (! isset($validated['duration_min_seconds'], $validated['duration_max_seconds']))) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'duration_min_seconds and duration_max_seconds are required when duration_mode is min_max.',
+            ], 422);
+        }
+
         // Batch 18: manual windows + series are mutually exclusive,
         // and manual windows must be ordered, non-overlapping, and
         // no more than clip_count. The worker renders exactly the
@@ -689,7 +684,11 @@ class JobController extends Controller
             'duration_seconds' => (int) $validated['duration_seconds'],
             'duration_min_seconds' => isset($validated['duration_min_seconds']) ? (int) $validated['duration_min_seconds'] : null,
             'duration_max_seconds' => isset($validated['duration_max_seconds']) ? (int) $validated['duration_max_seconds'] : null,
-            'captions_enabled' => $validated['captions_enabled'] ?? true,
+            // Captions default OFF for new jobs (user rule 2026-11-30):
+            // an explicit true still wins, and saved presets / old
+            // jobs keep their stored value — only an omitted field
+            // changes. The worker default matches (missing = OFF).
+            'captions_enabled' => $validated['captions_enabled'] ?? false,
             'captions_language' => $validated['captions_language'] ?? 'auto',
             'caption_style' => $validated['caption_style'] ?? 'punchy',
             'selection_mode' => $validated['selection_mode'] ?? 'interesting_only',

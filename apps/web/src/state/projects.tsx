@@ -35,7 +35,7 @@ export interface ClipSpec {
   platform: 'tiktok' | 'instagram'
   aspect: '9:16' | '16:9' | '1:1' | '4:5'
   clipCount: number
-  durationMode: 'exact' | 'minimum' | 'maximum'
+  durationMode: 'exact' | 'minimum' | 'maximum' | 'min_max'
   durationSeconds: number
   captions: boolean
   onScreenText: boolean
@@ -154,6 +154,27 @@ export interface ClipSpec {
   processingMode: 'eco' | 'balanced' | 'fast'
 }
 
+/**
+ * The Settings → Preferences "Captions on by default" choice, read
+ * from the same localStorage key Settings writes
+ * (`magician-clipper.settings.v1`). Absent, corrupt, or anything but
+ * an explicit `true` → false: captions default OFF for new jobs
+ * (user rule 2026-11-30). Only an explicit ON in Settings turns a
+ * fresh job's captions on.
+ */
+function captionsByDefault(): boolean {
+  try {
+    const raw = localStorage.getItem('magician-clipper.settings.v1')
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as {
+      preferences?: { captionsByDefault?: unknown }
+    }
+    return parsed.preferences?.captionsByDefault === true
+  } catch {
+    return false
+  }
+}
+
 export function defaultClipSpec(): ClipSpec {
   return {
     platform: 'tiktok',
@@ -161,7 +182,13 @@ export function defaultClipSpec(): ClipSpec {
     clipCount: 3,
     durationMode: 'exact',
     durationSeconds: 20,
-    captions: true,
+    // Captions default OFF for new jobs (user rule 2026-11-30) —
+    // whoever wants captions turns them on. The Settings →
+    // Preferences "Captions on by default" choice is the one
+    // exception: an explicit ON there is the user asking for
+    // captions, so a fresh job honours it. Saved presets / drafts
+    // keep their stored value; only a fresh job reads the setting.
+    captions: captionsByDefault(),
     onScreenText: false,
     autoZoom: true,
     faceTracking: true,

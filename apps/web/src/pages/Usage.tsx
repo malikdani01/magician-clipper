@@ -55,7 +55,7 @@ export function UsagePage() {
         <StatCard
           label="Credits used"
           value="0"
-          sublabel="Nothing processed yet"
+          sublabel="Credits system not enabled yet"
           icon={<Coins className="h-5 w-5" />}
           accent="#7C3AED"
         />

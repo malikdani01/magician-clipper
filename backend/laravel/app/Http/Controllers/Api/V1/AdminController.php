@@ -619,8 +619,22 @@ class AdminController extends Controller
 
         $previousState = $job->state;
 
+        // Not started yet: cancel immediately, no worker round-trip.
+        // A queued job sent to 'cancelling' strands there forever —
+        // nothing ever finalises it (the worker only finalises a
+        // cancellation for a job it is actively processing, and the
+        // queue never reclaims 'cancelling' — job 103 sat in it for
+        // two days). The user-facing cancel already does this; the
+        // admin one must match.
+        $target = in_array($job->state, [
+            ProcessingJob::STATE_UPLOADED,
+            ProcessingJob::STATE_QUEUED,
+        ], true)
+            ? ProcessingJob::STATE_CANCELLED
+            : ProcessingJob::STATE_CANCELLING;
+
         try {
-            $job->transitionTo(ProcessingJob::STATE_CANCELLING);
+            $job->transitionTo($target);
         } catch (\InvalidArgumentException $e) {
             return response()->json([
                 'error' => 'invalid_state',

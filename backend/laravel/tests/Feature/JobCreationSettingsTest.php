@@ -305,4 +305,132 @@ class JobCreationSettingsTest extends TestCase
             ->assertStatus(201)
             ->assertJsonPath('job.settings.beat_sync', false);
     }
+
+    // -- Required vs optional (user rule 2026-11-30) -----------------
+    // Only the required fields are sent: platform, aspect_ratio,
+    // clip_count, duration_mode, duration_seconds + a source. Every
+    // optional setting omitted must fall back to its server default
+    // and the job must still create (201) — an optional setting can
+    // never block job creation again.
+
+    public function test_job_with_only_required_fields_creates_with_defaults(): void
+    {
+        $user = User::factory()->create();
+
+        $response = $this->actingAs($user, 'sanctum')->postJson('/api/v1/jobs', [
+            'platform' => 'tiktok',
+            'aspect_ratio' => '9:16',
+            'clip_count' => 3,
+            'duration_mode' => 'exact',
+            'duration_seconds' => 20,
+            'source_url' => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        ]);
+
+        $response->assertStatus(201);
+        $settings = $response->json('job.settings');
+        // Captions default OFF (user rule 2026-11-30).
+        $this->assertFalse($settings['captions_enabled']);
+        // Optional Batch 23 flags default OFF.
+        $this->assertFalse($settings['ai_upscale']);
+        $this->assertFalse($settings['faceless']);
+        $this->assertFalse($settings['eye_contact']);
+        // The default-ON enhancements stay ON.
+        $this->assertTrue($settings['auto_zoom']);
+        $this->assertTrue($settings['face_tracking']);
+        $this->assertSame('720p', $settings['export_resolution']);
+    }
+
+    // The normalisation list is derived from JobSettingsRules, so
+    // EVERY boolean field sent as a FormData string must validate.
+    // This pins the 2026-11-30 422 (Batch 23 flags missing from the
+    // old hard-coded list) for all current and future boolean fields.
+    public function test_all_boolean_fields_as_form_data_strings_are_normalised(): void
+    {
+        $user = User::factory()->create();
+        $payload = $this->payload();
+        foreach (\App\Support\JobSettingsRules::booleanFields() as $field) {
+            $payload[$field] = 'true';
+        }
+        // campaign_*_required need their text fields to be meaningful;
+        // the strings above are enough to exercise normalisation.
+        $payload['campaign_caption_required'] = 'false';
+        $payload['campaign_hashtags_required'] = 'false';
+        $payload['campaign_ost_required'] = 'false';
+
+        $response = $this->actingAs($user, 'sanctum')->post('/api/v1/jobs', $payload);
+        $response->assertStatus(201);
+        $settings = $response->json('job.settings');
+        foreach (\App\Support\JobSettingsRules::booleanFields() as $field) {
+            $this->assertIsBool($settings[$field] ?? null, "setting {$field} must be a real boolean");
+        }
+        $this->assertTrue($settings['ai_upscale']);
+        $this->assertTrue($settings['faceless']);
+        $this->assertTrue($settings['eye_contact']);
+        $this->assertFalse($settings['campaign_caption_required']);
+    }
+
+    // Captions: an explicit true still wins (saved presets / old
+    // clients keep working); only an omitted field defaults OFF.
+    public function test_captions_explicit_true_still_wins(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/jobs', $this->payload(['captions_enabled' => true]))
+            ->assertStatus(201)
+            ->assertJsonPath('job.settings.captions_enabled', true);
+    }
+
+    // -- Min/Max duration mode (user rule 2026-11-30) ----------------
+    // One unified range mode: clips land in [min, max], aiming at
+    // duration_seconds (the wizard sends the midpoint). Old
+    // 'minimum'/'maximum' stay accepted for old links and clones.
+
+    public function test_min_max_mode_accepted_and_stored(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/jobs', $this->payload([
+                'duration_mode' => 'min_max',
+                'duration_seconds' => 60,
+                'duration_min_seconds' => 30,
+                'duration_max_seconds' => 90,
+            ]))
+            ->assertStatus(201)
+            ->assertJsonPath('job.settings.duration_mode', 'min_max')
+            ->assertJsonPath('job.settings.duration_seconds', 60)
+            ->assertJsonPath('job.settings.duration_min_seconds', 30)
+            ->assertJsonPath('job.settings.duration_max_seconds', 90);
+    }
+
+    public function test_min_max_mode_without_both_bounds_is_rejected(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson('/api/v1/jobs', $this->payload([
+                'duration_mode' => 'min_max',
+                'duration_seconds' => 60,
+                'duration_min_seconds' => 30,
+            ]))
+            ->assertStatus(422);
+    }
+
+    public function test_old_minimum_and_maximum_modes_still_accepted(): void
+    {
+        $user = User::factory()->create();
+
+        foreach (['minimum', 'maximum'] as $mode) {
+            $this->actingAs($user, 'sanctum')
+                ->postJson('/api/v1/jobs', $this->payload([
+                    'duration_mode' => $mode,
+                    'duration_seconds' => 30,
+                    'duration_min_seconds' => 20,
+                    'duration_max_seconds' => 60,
+                ]))
+                ->assertStatus(201)
+                ->assertJsonPath('job.settings.duration_mode', $mode);
+        }
+    }
 }

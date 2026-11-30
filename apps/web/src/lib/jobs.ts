@@ -354,7 +354,7 @@ export interface JobSettings {
   platform: 'tiktok' | 'instagram'
   aspect_ratio: '9:16' | '16:9' | '1:1' | '4:5'
   clip_count: number
-  duration_mode: 'exact' | 'minimum' | 'maximum'
+  duration_mode: 'exact' | 'minimum' | 'maximum' | 'min_max'
   duration_seconds: number
   duration_min_seconds: number | null
   duration_max_seconds: number | null
@@ -729,8 +729,8 @@ export interface CreateJobInput {
   platform: 'tiktok' | 'instagram'
   aspectRatio: '9:16' | '16:9' | '1:1' | '4:5'
   clipCount: number
-  durationMode: 'exact' | 'minimum' | 'maximum'
-  /** Exact length, or the min/max bound per mode (see the wizard, Clipper.tsx). */
+  durationMode: 'exact' | 'minimum' | 'maximum' | 'min_max'
+  /** Exact length, or the preferred length inside the Min/Max range (the wizard sends the midpoint). */
   durationSeconds: number
   durationMinSeconds?: number | null
   durationMaxSeconds?: number | null
@@ -994,18 +994,22 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   form.append('loop_perfect', String(input.loopPerfect))
   form.append('ai_hook_rewrite', String(input.aiHookRewrite ?? true))
   // Batch 19: prompt moment search (only when filled — empty means
-  // normal auto-selection) + B-roll toggle (default OFF).
+  // normal auto-selection) + B-roll toggle (default OFF — omitted
+  // when off, so an unset optional never rides to the server).
   if (input.momentPrompt && input.momentPrompt.trim()) {
     form.append('moment_prompt', input.momentPrompt.trim().slice(0, 200))
   }
-  form.append('b_roll', String(input.bRoll ?? false))
-  // Batch 22: voice features — all default OFF. Text is sent only
-  // when filled (empty voiceover text = narrate the hook/title);
-  // the dubbing language rides only when dubbing is on; the
-  // background mode/colour ride only when removal is on (solid
-  // needs a #rrggbb colour — anything else is dropped, never
-  // sent malformed).
-  form.append('voiceover', String(input.voiceover ?? false))
+  if (input.bRoll) form.append('b_roll', 'true')
+  // Batch 22: voice features — all default OFF. A default-OFF
+  // toggle rides only when ON, so an unset optional never rides
+  // to the server (user rule 2026-11-30 — an optional setting can
+  // never block job creation). Text is sent only when filled
+  // (empty voiceover text = narrate the hook/title); the dubbing
+  // language rides only when dubbing is on; the background
+  // mode/colour ride only when removal is on (solid needs a
+  // #rrggbb colour — anything else is dropped, never sent
+  // malformed).
+  if (input.voiceover) form.append('voiceover', 'true')
   if (input.voiceoverText && input.voiceoverText.trim()) {
     form.append('voiceover_text', input.voiceoverText.trim().slice(0, 500))
   }
@@ -1018,11 +1022,11 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   if (input.overdubText && input.overdubText.trim()) {
     form.append('overdub_text', input.overdubText.trim().slice(0, 500))
   }
-  form.append('dubbing', String(input.dubbing ?? false))
+  if (input.dubbing) form.append('dubbing', 'true')
   if (input.dubbing && input.dubbingLanguage) {
     form.append('dubbing_language', input.dubbingLanguage)
   }
-  form.append('background_removal', String(input.backgroundRemoval ?? false))
+  if (input.backgroundRemoval) form.append('background_removal', 'true')
   if (input.backgroundRemoval) {
     form.append('background_mode', input.backgroundMode === 'solid' ? 'solid' : 'blur')
     if (
@@ -1076,19 +1080,21 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
   // the contract field; export_quality rides too for 720p/1080p
   // (older readers know only that tier) but NEVER for 2160p —
   // sending 4K there would fail validation on the old enum.
-  // The faceless script rides only when faceless is on and the
-  // script is filled (empty = narrate the hook/title); the avatar
-  // id rides only when one is picked.
+  // The three default-OFF toggles ride only when ON (same rule as
+  // above — an unset optional never rides). The faceless script
+  // rides only when faceless is on and the script is filled
+  // (empty = narrate the hook/title); the avatar id rides only
+  // when one is picked.
   form.append('export_resolution', input.exportResolution ?? '720p')
   if ((input.exportResolution ?? '720p') !== '2160p') {
     form.append('export_quality', input.exportResolution ?? '720p')
   }
-  form.append('ai_upscale', String(input.aiUpscale ?? false))
-  form.append('faceless', String(input.faceless ?? false))
+  if (input.aiUpscale) form.append('ai_upscale', 'true')
+  if (input.faceless) form.append('faceless', 'true')
   if (input.faceless && input.facelessScript && input.facelessScript.trim()) {
     form.append('faceless_script', input.facelessScript.trim().slice(0, 2000))
   }
-  form.append('eye_contact', String(input.eyeContact ?? false))
+  if (input.eyeContact) form.append('eye_contact', 'true')
   if (input.avatarId) {
     form.append('avatar_id', input.avatarId)
   }
@@ -1186,13 +1192,13 @@ export async function createJob(
             (input.exportResolution ?? '720p') === '2160p'
               ? undefined
               : (input.exportResolution ?? '720p'),
-          ai_upscale: input.aiUpscale ?? false,
-          faceless: input.faceless ?? false,
+          ai_upscale: input.aiUpscale || undefined,
+          faceless: input.faceless || undefined,
           faceless_script:
             input.faceless && input.facelessScript && input.facelessScript.trim()
               ? input.facelessScript.trim().slice(0, 2000)
               : null,
-          eye_contact: input.eyeContact ?? false,
+          eye_contact: input.eyeContact || undefined,
           avatar_id: input.avatarId ?? null,
           logo_overlay: input.logoOverlay,
           caption_safe_zone: input.captionSafeZone,
@@ -1249,7 +1255,10 @@ export async function createJob(
             input.momentPrompt && input.momentPrompt.trim()
               ? input.momentPrompt.trim().slice(0, 200)
               : null,
-          b_roll: input.bRoll ?? false,
+          // Default-OFF toggles ride only when ON (undefined is
+          // dropped by JSON.stringify, so an unset optional never
+          // rides — same rule as the FormData path above).
+          b_roll: input.bRoll || undefined,
           // Batch 22: the link (JSON) path must carry the voice
           // features too, with the same semantics as
           // appendSettingsForm above — otherwise a link job would
@@ -1258,7 +1267,7 @@ export async function createJob(
           // the dubbing language rides only when dubbing is on;
           // the background colour rides only for solid + a valid
           // #rrggbb, and the mode defaults to 'blur'.
-          voiceover: input.voiceover ?? false,
+          voiceover: input.voiceover || undefined,
           voiceover_text:
             input.voiceoverText && input.voiceoverText.trim()
               ? input.voiceoverText.trim().slice(0, 500)
@@ -1269,10 +1278,10 @@ export async function createJob(
             input.overdubText && input.overdubText.trim()
               ? input.overdubText.trim().slice(0, 500)
               : null,
-          dubbing: input.dubbing ?? false,
+          dubbing: input.dubbing || undefined,
           dubbing_language:
             input.dubbing && input.dubbingLanguage ? input.dubbingLanguage : null,
-          background_removal: input.backgroundRemoval ?? false,
+          background_removal: input.backgroundRemoval || undefined,
           background_mode:
             input.backgroundRemoval && input.backgroundMode === 'solid' ? 'solid' : 'blur',
           background_color:

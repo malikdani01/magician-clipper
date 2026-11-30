@@ -977,8 +977,11 @@ export function ClipperPage() {
     } else if (typeof s.clip_count === 'number') {
       skipped.push(`clip count (${s.clip_count} is outside this wizard's 1–20)`)
     }
-    if (s.duration_mode === 'exact' || s.duration_mode === 'minimum' || s.duration_mode === 'maximum') {
-      patch.durationMode = s.duration_mode
+    // Min/Max is the one range mode now: old 'minimum'/'maximum'
+    // jobs and clones are loaded as 'min_max' (same min/max pair,
+    // clips in [min, max], aiming at the midpoint).
+    if (s.duration_mode === 'exact' || s.duration_mode === 'minimum' || s.duration_mode === 'maximum' || s.duration_mode === 'min_max') {
+      patch.durationMode = s.duration_mode === 'exact' ? 'exact' : 'min_max'
       if (typeof s.duration_seconds === 'number' && s.duration_seconds >= 5 && s.duration_seconds <= 300) {
         patch.durationSeconds = Math.round(s.duration_seconds)
         setDurationText(String(Math.round(s.duration_seconds)))
@@ -986,7 +989,7 @@ export function ClipperPage() {
       } else if (typeof s.duration_seconds === 'number') {
         skipped.push(`clip duration (${s.duration_seconds}s is outside this wizard's 5–300s)`)
       }
-      // Batch 9: the min/max pair for minimum/maximum modes
+      // Batch 9: the min/max pair for Min/Max mode
       // (defaults 30–90s; the backend caps all three at 180s).
       if (
         typeof s.duration_min_seconds === 'number' &&
@@ -1328,9 +1331,10 @@ export function ClipperPage() {
     duration_seconds:
       spec.durationMode === 'exact'
         ? spec.durationSeconds
-        : spec.durationMode === 'minimum'
-          ? spec.durationMinSeconds
-          : spec.durationMaxSeconds,
+        : // Min/Max: the API still requires duration_seconds — it is
+          // the preferred length inside the range, so the midpoint
+          // rides (the worker aims there and keeps clips in [min, max]).
+          Math.round((spec.durationMinSeconds + spec.durationMaxSeconds) / 2),
     duration_min_seconds: spec.durationMinSeconds,
     duration_max_seconds: spec.durationMaxSeconds,
     captions_enabled: spec.captions,
@@ -1440,14 +1444,14 @@ export function ClipperPage() {
     setProcessingError(null)
     setUploadProgress(null)
     // The API requires duration_seconds in every mode: for exact it
-    // is the exact length; for minimum/maximum it is the bound that
-    // mode enforces (min / max). The min/max pair is sent as well.
+    // is the exact length; for Min/Max it is the preferred length
+    // inside the range (the midpoint), and the min/max pair is sent
+    // as well — the worker aims at the midpoint and keeps every clip
+    // inside [min, max].
     const durationSeconds =
       spec.durationMode === 'exact'
         ? spec.durationSeconds
-        : spec.durationMode === 'minimum'
-          ? spec.durationMinSeconds
-          : spec.durationMaxSeconds
+        : Math.round((spec.durationMinSeconds + spec.durationMaxSeconds) / 2)
     const result = await createJob({
       file: file ?? null,
       sourceUrl: linkSource ?? undefined,
@@ -1959,7 +1963,7 @@ export function ClipperPage() {
   const durationModeLabel =
     spec.durationMode === 'exact'
       ? `exact ${spec.durationSeconds}s`
-      : `${spec.durationMinSeconds}–${spec.durationMaxSeconds}s (${spec.durationMode})`
+      : `${spec.durationMinSeconds}–${spec.durationMaxSeconds}s (Min/Max)`
   const summary = `${gatedClipCount} clip${gatedClipCount === 1 ? '' : 's'} · ${durationModeLabel} · ${spec.aspect} · ${spec.platform === 'tiktok' ? 'TikTok' : 'Instagram'} · captions ${gatedCaptions ? 'on' : 'off'} · ${SELECTION_MODE_LABELS[spec.selectionMode ?? 'interesting_only']}${manualWindows.length > 0 ? ` · Manual windows: ${manualWindows.length}` : ''}${seriesParts != null ? ` · Series: ${seriesParts} parts` : ''}`
   const captionLabel = getCaptionStyle(spec.captionStyle).name
   const contentLabel =
@@ -2429,7 +2433,7 @@ export function ClipperPage() {
                     />
                   ) : (
                     <p className="mt-2 text-sm text-white">
-                      {spec.durationMinSeconds}–{spec.durationMaxSeconds}s ({spec.durationMode})
+                      {spec.durationMinSeconds}–{spec.durationMaxSeconds}s (Min/Max)
                       <span className="block text-xs text-[var(--color-text-muted)]">
                         Set the range on Step 2.
                       </span>
@@ -2676,13 +2680,13 @@ export function ClipperPage() {
               <fieldset>
                 <legend className="text-sm font-medium text-white">Clip duration</legend>
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {(['exact', 'minimum', 'maximum'] as const).map((m) => (
+                  {(['exact', 'min_max'] as const).map((m) => (
                     <ChoiceButton
                       key={m}
                       selected={spec.durationMode === m}
                       onClick={() => updateSpec({ durationMode: m })}
                     >
-                      {m === 'exact' ? 'Exact' : m === 'minimum' ? 'Minimum' : 'Maximum'}
+                      {m === 'exact' ? 'Exact' : 'Min/Max'}
                     </ChoiceButton>
                   ))}
                 </div>
@@ -2751,9 +2755,7 @@ export function ClipperPage() {
                   <p className="mt-2 text-xs text-[var(--color-text-muted)]">
                     {spec.durationMode === 'exact'
                       ? 'Each clip is exactly this long.'
-                      : spec.durationMode === 'minimum'
-                        ? 'Clips are at least the minimum long, up to the maximum.'
-                        : 'Clips are at most the maximum long, at least the minimum.'}
+                      : 'Clips land between the minimum and the maximum, aiming at the middle of the range.'}
                   </p>
                 )}
               </fieldset>

@@ -73,7 +73,11 @@ export function BulkRerenderBar({
       }
     }
     void tick()
-    const timer = setInterval(() => void tick(), 5000)
+    // Only tick while the tab is visible — a hidden tab does not
+    // need live re-render status (see useVisibleInterval's rule).
+    const timer = setInterval(() => {
+      if (!document.hidden) void tick()
+    }, 5000)
     return () => {
       cancelled = true
       clearInterval(timer)

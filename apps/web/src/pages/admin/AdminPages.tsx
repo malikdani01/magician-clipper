@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import {
-  Activity,
   AlertTriangle,
   BarChart3,
   Bell,
@@ -24,7 +23,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react'
-import { API_URL, engineHealth, getToken, laravelHealth } from '../../lib/api'
+import { API_URL, engineHealth, getToken } from '../../lib/api'
 import { formatBytes } from '../../lib/format'
 import { useAuth } from '../../state/auth'
 import { AreaChart } from '../../components/charts'
@@ -1530,84 +1529,6 @@ function LogsSection({ title, subtitle }: { title: string; subtitle: string }) {
   )
 }
 
-function MonitorSection({ title, subtitle }: { title: string; subtitle: string }) {
-  const engine = useEngineHealth()
-  const [backend, setBackend] = useState<{ ok: boolean; error?: string } | null>(null)
-  const { data, error, retry } = useAdminFetch<DashboardPayload>('/admin/dashboard')
-
-  useEffect(() => {
-    let cancelled = false
-    laravelHealth().then((h) => {
-      if (!cancelled) setBackend(h)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  // A monitor that fetches once goes stale: it showed "0 running"
-  // while a job was processing because the fetch predated the job
-  // starting. Re-fetch every 10s (the job page polls every 5s) so the
-  // counts track the same live definition as the dashboard.
-  useEffect(() => {
-    const timer = setInterval(() => retry(), 10_000)
-    return () => clearInterval(timer)
-  }, [retry])
-
-  return (
-    <div>
-      <PageHeader title={title} subtitle={subtitle} />
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
-            <Activity className="h-5 w-5 text-brand-light" /> Backend (Laravel)
-          </h2>
-          <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-            {backend
-              ? backend.ok
-                ? 'Reachable — GET /up answered.'
-                : `Not reachable — ${backend.error ?? 'unknown error'}`
-              : 'Checking…'}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
-            <Server className="h-5 w-5 text-brand-light" /> Video engine
-          </h2>
-          <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-            {engine
-              ? engine.ok
-                ? `Up (${engine.status}) — FFmpeg ${engine.ffmpeg ?? data?.engine?.ffmpeg ?? 'not reported'}`
-                : `Down — ${engine.error ?? engine.status}`
-              : 'Checking…'}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
-            <RefreshCw className="h-5 w-5 text-brand-light" /> Jobs
-          </h2>
-          <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-            {data
-              ? `${data.jobs.total} total · ${data.jobs.running} running · ${data.jobs.failed} failed`
-              : error
-                ? `Could not load job counts — ${error}`
-                : 'Loading job counts…'}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="text-lg font-semibold text-white">CPU / RAM</h2>
-          <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-            No CPU or RAM percentages are shown — a browser cannot measure the
-            server, and there is no server-metrics endpoint. Any percentage
-            here would be invented.
-          </p>
-        </div>
-      </div>
-      <SourceNote source="Laravel /api/v1/admin/system/health + /api/v1/admin/dashboard + video-engine /health" />
-    </div>
-  )
-}
-
 function ReportsSection({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div>
@@ -2119,8 +2040,6 @@ export function AdminGenericPage({ title, subtitle }: AdminPageProps) {
       return <TicketsSection title={title} subtitle={subtitle} />
     case '/admin/logs':
       return <LogsSection title={title} subtitle={subtitle} />
-    case '/admin/monitor':
-      return <MonitorSection title={title} subtitle={subtitle} />
     case '/admin/reports':
       return <ReportsSection title={title} subtitle={subtitle} />
     case '/admin/settings':

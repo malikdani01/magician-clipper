@@ -8,6 +8,7 @@ import {
   type AppNotification,
 } from '../lib/notifications'
 import { useAuth } from '../state/auth'
+import { useVisibleInterval } from '../lib/useVisibleInterval'
 
 function timeAgo(iso: string): string {
   const d = new Date(iso)
@@ -48,9 +49,12 @@ export function NotificationsBell() {
     if (!token) return
     setLoading(true)
     void refresh().finally(() => setLoading(false))
-    const timer = setInterval(() => void refresh(), 30_000)
-    return () => clearInterval(timer)
   }, [token, refresh])
+
+  // Poll every 60s (was 30s) and only while the tab is visible —
+  // notifications are not urgent enough to wake a hidden tab, and
+  // the bell refreshes on open anyway.
+  useVisibleInterval(() => void refresh(), 60_000, !!token)
 
   // Close the dropdown on an outside click.
   useEffect(() => {

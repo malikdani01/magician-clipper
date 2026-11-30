@@ -387,6 +387,27 @@ class AdminBatch10Test extends TestCase
             ->assertStatus(422);
     }
 
+    public function test_admin_cancel_of_a_queued_job_finishes_immediately(): void
+    {
+        // A queued job sent to 'cancelling' strands there forever —
+        // nothing ever finalises it (job 103 sat in 'cancelling'
+        // for two days). Queued admin cancels must land straight
+        // on 'cancelled', like the user-facing cancel does.
+        $admin = $this->admin();
+        $user = $this->makeUser();
+        $job = $this->makeJob($user, ['state' => ProcessingJob::STATE_QUEUED]);
+
+        $this->actingAs($admin, 'sanctum')
+            ->postJson("/api/v1/admin/jobs/{$job->id}/cancel")
+            ->assertOk()
+            ->assertJsonPath('job.state', ProcessingJob::STATE_CANCELLED);
+
+        $this->assertSame(
+            ProcessingJob::STATE_CANCELLED,
+            $job->fresh()->state,
+        );
+    }
+
     public function test_admin_can_retry_a_failed_job_but_not_a_queued_one(): void
     {
         $admin = $this->admin();

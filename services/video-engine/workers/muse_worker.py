@@ -650,7 +650,7 @@ def match_loop_end(source: Path, start: float, end: float, settings: dict,
     0.6s less a 0.25s render margin — the render itself loses a
     little duration, so stopping at the full tolerance would let
     the rendered file fail validate_clip; minimum: [target, max];
-    maximum: [min, target]) and the source, so the adjusted window
+    maximum: [min, target]; min_max: [min, max]) and the source, so the adjusted window
     still passes validate_clip.
     (end, False) when the start frame cannot be read, no candidate
     frame can be read, or the current end is already the closest —
@@ -674,6 +674,10 @@ def match_loop_end(source: Path, start: float, end: float, settings: dict,
         hi = start + target + exact_slack
     elif mode == "minimum":
         lo = start + target
+        hi = start + max_s if max_s else start + target + LOOP_MATCH_WINDOW_S
+    elif mode == "min_max":
+        # The range mode: the end must stay inside [min, max] from the start.
+        lo = start + min_s if min_s else start + 1.0
         hi = start + max_s if max_s else start + target + LOOP_MATCH_WINDOW_S
     else:  # maximum
         lo = start + min_s if min_s else start + 1.0
@@ -2676,14 +2680,16 @@ def _visual_moment_windows(energy_profile: list[float], source_duration: float,
         return []
     if mode == "maximum" and min_s and min_s > source_duration + DURATION_TOLERANCE:
         return []
+    if mode == "min_max" and min_s and min_s > source_duration + DURATION_TOLERANCE:
+        return []
     # A visual window is exactly ``span`` long (the mode's bound), except
     # in maximum mode where the floor is min_s and span is the ceiling.
     length = span
-    if mode == "maximum" and min_s and span < min_s:
+    if mode in ("maximum", "min_max") and min_s and span < min_s:
         length = min_s
     if length > source_duration:
         length = source_duration
-    if mode == "maximum" and min_s and length < min_s - DURATION_TOLERANCE:
+    if mode in ("maximum", "min_max") and min_s and length < min_s - DURATION_TOLERANCE:
         return []
     if mode in ("exact", "minimum") and length < span - DURATION_TOLERANCE:
         return []
@@ -2777,14 +2783,16 @@ def _any_part_windows(source_duration: float,
         return []
     if mode == "maximum" and min_s and min_s > source_duration + DURATION_TOLERANCE:
         return []
+    if mode == "min_max" and min_s and min_s > source_duration + DURATION_TOLERANCE:
+        return []
     # An any-part window is exactly ``span`` long (the mode's bound),
     # except in maximum mode where the floor is min_s and span is the ceiling.
     length = span
-    if mode == "maximum" and min_s and span < min_s:
+    if mode in ("maximum", "min_max") and min_s and span < min_s:
         length = min_s
     if length > source_duration:
         length = source_duration
-    if mode == "maximum" and min_s and length < min_s - DURATION_TOLERANCE:
+    if mode in ("maximum", "min_max") and min_s and length < min_s - DURATION_TOLERANCE:
         return []
     if mode in ("exact", "minimum") and length < span - DURATION_TOLERANCE:
         return []
@@ -3301,7 +3309,7 @@ def select_prompt_clips(segments: list[dict], source_duration: float,
             u = units[j]
             end = u["end"]
             span = (end + tail) - start
-            if mode in ("exact", "maximum") and span >= target:
+            if mode in ("exact", "maximum", "min_max") and span >= target:
                 break
             if mode == "minimum" and span >= target and j > i:
                 break
@@ -3330,6 +3338,13 @@ def select_prompt_clips(segments: list[dict], source_duration: float,
             if max_s and span > max_s + DURATION_TOLERANCE:
                 window_end = start + max_s
                 span = max_s
+        elif mode == "min_max":
+            # The range mode: reject below the floor, trim past the ceiling.
+            if min_s is not None and span < min_s:
+                continue
+            if max_s and span > max_s + DURATION_TOLERANCE:
+                window_end = start + max_s
+                span = max_s
         elif mode == "maximum":
             if span > target + DURATION_TOLERANCE:
                 window_end = start + target
@@ -3343,6 +3358,9 @@ def select_prompt_clips(segments: list[dict], source_duration: float,
                 or (mode == "maximum"
                     and snapped_span <= target + DURATION_TOLERANCE
                     and (not min_s or snapped_span >= min_s - DURATION_TOLERANCE))
+                or (mode == "min_max"
+                    and (not min_s or snapped_span >= min_s - DURATION_TOLERANCE)
+                    and (not max_s or snapped_span <= max_s + DURATION_TOLERANCE))
             )
             if snap_ok:
                 window_end = snapped_end
@@ -3352,7 +3370,9 @@ def select_prompt_clips(segments: list[dict], source_duration: float,
             span = window_end - start
             if mode in ("exact", "minimum") and span < target - DURATION_TOLERANCE:
                 continue
-        if mode == "maximum" and min_s and span < min_s - DURATION_TOLERANCE:
+            if mode == "min_max" and min_s and span < min_s - DURATION_TOLERANCE:
+                continue
+        if mode in ("maximum", "min_max") and min_s and span < min_s - DURATION_TOLERANCE:
             continue
         if span <= 0:
             continue
@@ -3500,7 +3520,7 @@ def select_highlights(segments: list[dict], source_duration: float,
                 span = (end + tail) - start
                 if mode == "exact" and span >= target:
                     break
-                if mode == "maximum" and span >= target:
+                if mode in ("maximum", "min_max") and span >= target:
                     break
                 if mode == "minimum" and span >= target and j > i:
                     break
@@ -3546,6 +3566,14 @@ def select_highlights(segments: list[dict], source_duration: float,
                     window_end = start + max_s
                     span = max_s
                     complete = False
+            elif mode == "min_max":
+                # The range mode: reject below the floor, trim past the ceiling.
+                if min_s is not None and span < min_s:
+                    continue
+                if max_s and span > max_s + DURATION_TOLERANCE:
+                    window_end = start + max_s
+                    span = max_s
+                    complete = False
             elif mode == "maximum":
                 if span > target + DURATION_TOLERANCE:
                     window_end = start + target
@@ -3576,6 +3604,9 @@ def select_highlights(segments: list[dict], source_duration: float,
                         and snapped_span <= target + DURATION_TOLERANCE
                         and (not min_s
                              or snapped_span >= min_s - DURATION_TOLERANCE))
+                    or (mode == "min_max"
+                        and (not min_s or snapped_span >= min_s - DURATION_TOLERANCE)
+                        and (not max_s or snapped_span <= max_s + DURATION_TOLERANCE))
                 )
                 if snap_ok:
                     window_end = snapped_end
@@ -3592,9 +3623,11 @@ def select_highlights(segments: list[dict], source_duration: float,
                 span = window_end - start
                 if mode in ("exact", "minimum") and span < target - DURATION_TOLERANCE:
                     continue
+                if mode == "min_max" and min_s and span < min_s - DURATION_TOLERANCE:
+                    continue
             # Maximum mode promises a floor too: a tail window that ran
             # out of speech below Min is rejected, not delivered short.
-            if mode == "maximum" and min_s and span < min_s - DURATION_TOLERANCE:
+            if mode in ("maximum", "min_max") and min_s and span < min_s - DURATION_TOLERANCE:
                 continue
             if span <= 0:
                 continue
@@ -3813,7 +3846,12 @@ def select_highlights(segments: list[dict], source_duration: float,
             f"{count}x {target:.0f}s clips in '{mode}' mode: not enough "
             "content for even one valid clip."
         )
-    span = min(target, source_duration) if mode in ("exact", "maximum") else target
+    if mode == "min_max" and min_s and source_duration < min_s:
+        raise RuntimeError(
+            f"Source is {source_duration:.1f}s long but 'min_max' mode "
+            f"requires at least {min_s:.0f}s per clip."
+        )
+    span = min(target, source_duration) if mode in ("exact", "maximum", "min_max") else target
     if mode == "minimum" and source_duration < target:
         raise RuntimeError(
             f"Source is {source_duration:.1f}s long but 'minimum' mode "
@@ -4546,6 +4584,39 @@ def _phrase_matches_hint(phrase: list[dict], hint_kind: str | None) -> bool:
     return False
 
 
+# Minimum-words guard for derived text (title / headline / chapter).
+#
+# Job 24 (live, 2026-11-30): the source was nearly silent — ONE
+# transcript segment — and the system still derived a suggested title
+# of just "By", a chapter "And By This", and burned 'BY' as the
+# on-screen text of clip 1. A 1–2 word fragment is never a title, a
+# headline, or a chapter: below these floors the derivation returns
+# nothing and the job page says so honestly, instead of inventing
+# text from a fragment.
+#: A derived headline/title needs at least this many DISTINCT
+#: content words (not stopwords, not fillers) in the final trimmed
+#: phrase. "By" has one — it is a fragment, never a headline.
+MIN_HEADLINE_CONTENT_WORDS = 2
+#: A title/chapter derivation needs at least this many spoken words
+#: in the window it runs over — a thinner window is near-silent.
+MIN_DERIVATION_WORDS = 5
+
+
+def _content_word_count(words: list[dict]) -> int:
+    """Distinct content words among ``words`` (0-based word dicts
+    from ``_clip_words``, or ``{"word": ...}`` dicts built from
+    plain text): cleaned, lowercased, not a stopword and not a
+    filler. The one count every derived-text guard shares, so the
+    rule can never drift between title, headline and chapter."""
+    seen: set[str] = set()
+    for w in words:
+        clean = (w.get("word") or "").strip(_PUNCT).lower()
+        if (clean and clean not in _ON_SCREEN_STOPWORDS
+                and clean not in FILLER_WORDS):
+            seen.add(clean)
+    return len(seen)
+
+
 def _transcript_headline(clip: dict, segments: list[dict],
                          hint: str | None = None) -> str | None:
     """Headline from the clip's own transcript (max 6 words / 60 chars).
@@ -4652,6 +4723,14 @@ def _transcript_headline(clip: dict, segments: list[dict],
         trimmed = _trim_headline_edges(parts)
         if not trimmed:
             continue
+        # Minimum-words guard (Job 24): a trimmed phrase with fewer
+        # than MIN_HEADLINE_CONTENT_WORDS distinct content words is
+        # a fragment, not a headline — "By" (one content word) must
+        # never become the title or the burned on-screen text. Try
+        # the next-best phrase instead.
+        if _content_word_count(trimmed) < MIN_HEADLINE_CONTENT_WORDS:
+            log.debug("Headline: best phrase has too few content words — no headline")
+            continue
         text = " ".join(w["word"] for w in trimmed[:6])
         return _cap_headline(text.upper()) if text else None
     return None
@@ -4736,6 +4815,13 @@ def derive_title_hashtags(segments: list[dict],
     """
     if not segments or source_duration <= 0:
         return None, []
+    words = _clip_words(segments, 0.0, source_duration)
+    if len(words) < MIN_DERIVATION_WORDS:
+        # Near-silent source (Job 24: one segment, a handful of
+        # words) — no title and no hashtags, never a fragment.
+        log.debug("Title: source has %d spoken words — too thin, no title",
+                  len(words))
+        return None, []
     title_raw = _transcript_headline(
         {"start": 0.0, "end": source_duration}, segments)
     # A title is not a sentence: drop trailing punctuation (the
@@ -4745,7 +4831,7 @@ def derive_title_hashtags(segments: list[dict],
     # _clip_words strips the whitespace Whisper puts on every word
     # (" Come") — the raw segment words would fail the isalnum check
     # below and yield zero hashtags (Job #44 proved it: 0 tags).
-    return title, _top_hashtags(_clip_words(segments, 0.0, source_duration))
+    return title, _top_hashtags(words)
 
 
 def derive_clip_title_hashtags(segments: list[dict], start: float,
@@ -4761,10 +4847,17 @@ def derive_clip_title_hashtags(segments: list[dict], start: float,
     duration = end - start
     if not segments or duration <= 0:
         return None, []
+    words = _clip_words(segments, start, end)
+    if len(words) < MIN_DERIVATION_WORDS:
+        # Near-silent window — no title and no hashtags, never a
+        # fragment (same Job 24 guard as the job-level title).
+        log.debug("Clip title: window has %d spoken words — too thin, no title",
+                  len(words))
+        return None, []
     title_raw = _transcript_headline({"start": start, "end": end}, segments)
     title = _title_case_headline(title_raw).rstrip(_PUNCT).strip() \
         if title_raw else None
-    return title, _top_hashtags(_clip_words(segments, start, end))
+    return title, _top_hashtags(words)
 
 
 # ---------------------------------------------------------------------------
@@ -4830,27 +4923,40 @@ def derive_chapters(segments: list[dict],
         if tail_len < CHAPTER_MIN_TAIL_S:
             blocks[-2].extend(last)
             blocks.pop()
+    def _chapter_title(seg: dict) -> str:
+        # A chapter title is the first 4-6 words the speaker
+        # actually said — and it needs at least
+        # MIN_HEADLINE_CONTENT_WORDS of them to be content words.
+        # "And By This" is one content word ("by"): a fragment, not
+        # a chapter title (Job 24). A segment that cannot supply one
+        # yields "" and the caller tries the next segment.
+        words = (seg.get("text") or "").split()
+        title_words = [w.strip(_PUNCT) for w in words[:6]]
+        title_words = [w for w in title_words if w][:5]
+        if not title_words:
+            return ""
+        if _content_word_count([{"word": w} for w in title_words]) \
+                < MIN_HEADLINE_CONTENT_WORDS:
+            return ""
+        return _title_case_headline(" ".join(title_words))
+
     chapters: list[dict] = []
     for block in blocks[:CHAPTER_MAX_COUNT]:
         start = max(0.0, float(block[0]["start"]))
         end = min(float(source_duration), float(block[-1]["end"]))
         if end <= start:
             continue
-        words = (block[0].get("text") or "").split()
-        title_words = [w.strip(_PUNCT) for w in words[:6]]
-        title_words = [w for w in title_words if w][:5]
-        title = _title_case_headline(" ".join(title_words)) if title_words else ""
+        title = _chapter_title(block[0])
         if not title:
             # Opening segment had no usable words — use the first
             # later segment in the block that does.
             for seg in block[1:]:
-                words = (seg.get("text") or "").split()
-                title_words = [w.strip(_PUNCT) for w in words[:6]]
-                title_words = [w for w in title_words if w][:5]
-                if title_words:
-                    title = _title_case_headline(" ".join(title_words))
+                title = _chapter_title(seg)
+                if title:
                     break
         if not title:
+            # No segment in this block can supply a real title — the
+            # block gets no chapter at all, never a fragment.
             continue
         chapters.append({"start": round(start, 3), "end": round(end, 3),
                          "title": title[:60]})
@@ -5234,6 +5340,12 @@ def rewrite_clip_hook(segments: list[dict], clip: dict,
         segments, clip["start"], clip["end"])
     if not opening:
         reason = "no opening speech in this clip"
+        clip["_ai_fallback_reason"] = reason
+        return reason
+    if len(opening.split()) < MIN_DERIVATION_WORDS:
+        # A 1–2 word opening is a fragment (Job 24) — feeding it to
+        # the rewriter would invent a hook from almost nothing.
+        reason = "opening speech too thin to rewrite"
         clip["_ai_fallback_reason"] = reason
         return reason
     try:
@@ -8556,7 +8668,10 @@ def render_clip(source: Path, clip: dict, settings: dict,
     tw, th = capped_target_size(ratio, settings.get("max_export_height"))
     sw, sh = source_info["width"], source_info["height"]
     layout = (settings.get("layout") or "center_crop").lower()
-    captions_on = bool(settings.get("captions_enabled", True))
+    # Captions default OFF (user rule 2026-11-30): a job that does
+    # not ask for captions renders without them. An explicit true
+    # still wins; the backend default matches (missing = OFF).
+    captions_on = bool(settings.get("captions_enabled", False))
     start, end = clip["start"], clip["end"]
     duration = end - start
     stats = {"silence_trimmed": 0.0, "fillers_cut": 0, "zoom_moments": 0,
@@ -9541,6 +9656,17 @@ def validate_clip(clip_path: Path, expected: dict, source_info: dict) -> dict:
             raise RuntimeError(
                 f"Clip {clip_path.name} failed validation: duration "
                 f"{actual:.2f}s is below minimum {min_s:.0f}s."
+            )
+    elif mode == "min_max":
+        if min_s and actual < min_s - DURATION_TOLERANCE:
+            raise RuntimeError(
+                f"Clip {clip_path.name} failed validation: duration "
+                f"{actual:.2f}s is below minimum {min_s:.0f}s."
+            )
+        if max_s and actual > max_s + DURATION_TOLERANCE:
+            raise RuntimeError(
+                f"Clip {clip_path.name} failed validation: duration "
+                f"{actual:.2f}s exceeds maximum {max_s:.0f}s."
             )
     tw, th = capped_target_size(settings.get("aspect_ratio", "9:16"),
                                 settings.get("max_export_height"))
@@ -12745,7 +12871,16 @@ def process_job(api: JobApi, job: dict) -> None:
                      campaign["hashtags"], burned, applied)
             api.upload_clip(job_id, out_path, clip_fields, thumbnail=thumb,
                             candidates=cands)
-            log.info("Uploaded clip %d/%d for job %s.", n, len(rendered), job_id)
+            # Viral vs hook — labelled apart on purpose. The bridge
+            # once reported Job 24's HOOK scores (57/29/30) as the
+            # clips' scores; the displayed viral score is the quality
+            # score x100 (60/71/57). This line is the log's one
+            # unambiguous source for both numbers.
+            log.info("Uploaded clip %d/%d for job %s — viral %d/100, hook %s/100.",
+                     n, len(rendered), job_id,
+                     round(float(clip.get("score") or 0) * 100),
+                     clip.get("hook_score")
+                     if clip.get("hook_score") is not None else "n/a")
 
         # Batch 3 job-note lines: beat sync, translation, multi-ratio.
         # Built here from what actually happened — never claimed in
