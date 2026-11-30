@@ -33,7 +33,6 @@ export type TranslationKey =
   | 'navUsageCredits'
   | 'navSettings'
   | 'navHelpSupport'
-  | 'navAdminPanel'
   | 'searchPlaceholder'
   | 'upgradePlan'
   | 'accountSettings'
@@ -208,7 +207,6 @@ const EN: Record<TranslationKey, string> = {
   navUsageCredits: 'Usage & Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Help & Support',
-  navAdminPanel: 'Admin Panel',
   searchPlaceholder: 'Search projects, videos… (filters My Projects)',
   upgradePlan: 'Upgrade Plan',
   accountSettings: 'Account settings',
@@ -386,7 +384,6 @@ const UR: Partial<Record<TranslationKey, string>> = {
   navUsageCredits: 'Usage aur Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Madad aur Support',
-  navAdminPanel: 'Admin Panel',
   searchPlaceholder: 'Projects, videos talaash karein… (Mere Projects filter karta hai)',
   upgradePlan: 'Plan Upgrade karein',
   accountSettings: 'Account settings',

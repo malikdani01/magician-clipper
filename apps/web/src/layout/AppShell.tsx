@@ -20,7 +20,6 @@ import {
   Palette,
   Scissors,
   Settings,
-  ShieldCheck,
   Sun,
   Users,
   Video,
@@ -71,20 +70,18 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   { to: '/help', labelKey: 'navHelpSupport', icon: HelpCircle },
 ] as const
 
-// Batch 9 (2026-11-25): admin access is through the normal login
-// page — an admin sign-in redirects to /admin, and a signed-in admin
-// also gets this sidebar entry. Regular users never see it.
-const ADMIN_NAV_ITEM = { to: '/admin', labelKey: 'navAdminPanel', icon: ShieldCheck } as const
+  // User rule (2026-11-30): NO admin entry in the user sidebar at all.
+  // Admin features live only in /admin, reached via the login redirect
+  // (Login.tsx / AuthGoogleCallback.tsx) or a direct URL. The /admin
+  // route itself stays guarded by AdminLayout + the server 'admin'
+  // middleware, so this is navigation only, never the enforcement.
 
 function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const { user, loading, logout } = useAuth()
   const navigate = useNavigate()
   const { t } = usePreferences()
   const { platform, loading: platformLoading } = usePlatform()
-  // Admin-only sidebar entry (last in the list). The /admin route
-  // itself is still guarded by AdminLayout — this is navigation
-  // only, never the enforcement.
-  const navItems = user?.role === 'admin' ? [...NAV_ITEMS, ADMIN_NAV_ITEM] : NAV_ITEMS
+  const navItems = NAV_ITEMS
   // Batch 10 (2026-11-25): platform gating — hide the pages the
   // admin turned off. Dashboard, AI Clipper, My Projects and
   // Settings are never hidden. While the platform payload is still
