@@ -78,6 +78,17 @@ class PlatformSettings
                 'message' => 'Magician Clipper is under maintenance — please check back soon.',
             ],
             'announcement' => '',
+            // Batch 24: worker behaviour. Concurrency 1 is the safe
+            // default (Render Free has 512 MB RAM — two concurrent
+            // ffmpeg + Whisper jobs can OOM it). The retry delay is
+            // the pause before a transient failure is retried once.
+            // The share-link expiry is the default lifetime (days)
+            // of a new clip share link.
+            'worker' => [
+                'worker_concurrency' => 1,
+                'auto_retry_delay_seconds' => 300,
+                'share_link_default_expiry_days' => 7,
+            ],
         ];
     }
 
@@ -121,6 +132,9 @@ class PlatformSettings
             'limit' => $settings['limits'][$name] = self::toInt($value, $settings['limits'][$name] ?? 0),
             'feature' => $settings['features'][$name] = self::toBool($value),
             'page' => $settings['pages'][$name] = self::toBool($value),
+            // Batch 24: worker settings (concurrency, retry delay,
+            // share-link default expiry) — ints, clamped on save.
+            'worker' => $settings['worker'][$name] = self::toInt($value, $settings['worker'][$name] ?? 0),
             default => null,
         };
     }
@@ -188,6 +202,12 @@ class PlatformSettings
     public static function maxClipsFor(User $user): int
     {
         return $user->max_clips_override ?? self::limit('max_clips_per_job');
+    }
+
+    /** Batch 24: one worker setting (int), falling back to the code default. */
+    public static function worker(string $name): int
+    {
+        return (int) (self::all()['worker'][$name] ?? self::defaults()['worker'][$name]);
     }
 
     // --- Admin writes --------------------------------------------------
@@ -259,8 +279,24 @@ class PlatformSettings
             }
         }
 
-        $maintenance = $input['maintenance'] ?? [];
-        if (is_array($maintenance)) {
+        // Batch 24: worker settings — clamped to their ranges (a
+        // concurrency above 4 would risk OOM even on a bigger box;
+        // the retry delay and share expiry are bounded the same way).
+        $worker = $input['worker'] ?? [];
+        if (is_array($worker)) {
+            $ranges = [
+                'worker_concurrency' => [1, 4],
+                'auto_retry_delay_seconds' => [60, 3600],
+                'share_link_default_expiry_days' => [1, 30],
+            ];
+            foreach ($ranges as $name => [$min, $max]) {
+                if (array_key_exists($name, $worker) && is_numeric($worker[$name])) {
+                    $flat["worker.{$name}"] = (string) max($min, min($max, (int) $worker[$name]));
+                }
+            }
+        }
+
+        $maintenance = $input['maintenance'] ?? [];        if (is_array($maintenance)) {
             if (array_key_exists('enabled', $maintenance)) {
                 $flat['maintenance_enabled'] = filter_var($maintenance['enabled'], FILTER_VALIDATE_BOOLEAN) ? '1' : '0';
             }

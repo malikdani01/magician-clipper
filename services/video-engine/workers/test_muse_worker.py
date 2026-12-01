@@ -8945,5 +8945,279 @@ class Batch23Tests(unittest.TestCase):
         self.assertNotIn("Faceless video:", note)
 
 
+class Batch24Tests(unittest.TestCase):
+    """Batch 24 (2026-12-01): Reliability + YouTube fix.
+
+    * YouTube links use the android player client (bot-check
+      workaround, 360p only) — the exact yt-dlp argv is pinned,
+      and the acquire_source note says 360p honestly.
+    * Failure classification: transient (429/5xx/timeout/network)
+      vs permanent (bot-check, deleted/private/invalid source,
+      unknown) — and handle_job_failure auto-retries once only.
+    * Concurrency: env wins, API config is the fallback, values
+      clamp to 1..4; run_batch claims sequentially then processes
+      concurrently (barrier proof) with per-job failure isolation.
+    """
+
+    # -- YouTube client ----------------------------------------------
+
+    def test_is_youtube_url(self):
+        for url in (
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/live/abc123",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/abc123",
+        ):
+            self.assertTrue(muse_worker.is_youtube_url(url), url)
+        for url in (
+            "https://vimeo.com/123456",
+            "https://example.com/video.mp4",
+            "https://www.tiktok.com/@user/video/123",
+            "not a url",
+            "",
+        ):
+            self.assertFalse(muse_worker.is_youtube_url(url), url)
+
+    def test_ytdlp_command_uses_android_client_for_youtube_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "source.mp4"
+            yt = muse_worker.ytdlp_command(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ", dest, False)
+            self.assertIn("--extractor-args", yt)
+            self.assertIn("youtube:player_client=android", yt)
+            self.assertEqual(yt[-1], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            live = muse_worker.ytdlp_command(
+                "https://www.youtube.com/live/abc", dest, True)
+            self.assertIn("--live-from-start", live)
+            self.assertIn("youtube:player_client=android", live)
+            other = muse_worker.ytdlp_command(
+                "https://example.com/video.mp4", dest, False)
+            self.assertNotIn("--extractor-args", other)
+            self.assertNotIn("youtube:player_client=android", other)
+
+    def test_acquire_source_note_states_360p_for_youtube(self):
+        with tempfile.TemporaryDirectory() as d:
+            job_dir = Path(d)
+            dest = job_dir / "source.mp4"
+            job = {"id": 201, "source_type": "link",
+                   "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                   "settings": {}}
+            with mock.patch.object(
+                    muse_worker, "download_with_ytdlp",
+                    return_value=dest) as dl:
+                path, note = muse_worker.acquire_source(None, job, job_dir)
+            self.assertEqual(path, dest)
+            dl.assert_called_once()
+            self.assertIn("360p", note)
+            self.assertIn("android player client", note)
+            self.assertIn("format 18", note)
+
+    # -- Failure classification ----------------------------------------
+
+    def test_classify_failure_transient(self):
+        for reason in (
+            "yt-dlp failed for URL: ERROR: HTTP Error 429: Too Many Requests",
+            "yt-dlp failed for URL: ERROR: HTTP Error 503: Service Unavailable",
+            "download failed: HTTP 502 Bad Gateway",
+            "Connection reset by peer",
+            "Read timed out after 30s",
+            "Temporary failure in name resolution",
+            "Network is unreachable",
+            "RemoteDisconnected: Remote end closed connection",
+            "HTTPSConnectionPool: Max retries exceeded (timeout)",
+        ):
+            self.assertEqual("transient", muse_worker.classify_failure(reason), reason)
+
+    def test_classify_failure_permanent(self):
+        for reason in (
+            "yt-dlp failed for URL: ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot",
+            "Video unavailable — this video is private",
+            "This video has been removed by the uploader",
+            "HTTP Error 404: Not Found",
+            "Job has no uploaded file and no source_url.",
+            "yt-dlp finished but produced no video file.",
+            "ffprobe failed: unrecognized file",
+            "Validation failed: duration_seconds must be positive",
+            "",
+            "some error nobody recognises at all",
+        ):
+            self.assertEqual("permanent", muse_worker.classify_failure(reason), reason)
+
+    def test_handle_job_failure_retries_transient_once(self):
+        class _RetryApi:
+            def __init__(self):
+                self.calls = []
+            def auto_retry(self, job_id, reason):
+                self.calls.append((job_id, reason))
+                return {"id": job_id}
+
+        api = _RetryApi()
+        job = {"id": 202, "retry_count": 0}
+        self.assertTrue(muse_worker.handle_job_failure(
+            api, job, "HTTP 503 Service Unavailable"))
+        self.assertEqual([(202, "HTTP 503 Service Unavailable")], api.calls)
+
+    def test_handle_job_failure_never_retries_permanent(self):
+        class _RetryApi:
+            def __init__(self):
+                self.calls = []
+            def auto_retry(self, job_id, reason):
+                self.calls.append((job_id, reason))
+                return {"id": job_id}
+
+        api = _RetryApi()
+        job = {"id": 203, "retry_count": 0}
+        self.assertFalse(muse_worker.handle_job_failure(
+            api, job, "Sign in to confirm you're not a bot"))
+        self.assertEqual([], api.calls)
+
+    def test_handle_job_failure_never_retries_twice(self):
+        class _RetryApi:
+            def __init__(self):
+                self.calls = []
+            def auto_retry(self, job_id, reason):
+                self.calls.append((job_id, reason))
+                return {"id": job_id}
+
+        api = _RetryApi()
+        job = {"id": 204, "retry_count": 1}
+        self.assertFalse(muse_worker.handle_job_failure(
+            api, job, "HTTP 503 Service Unavailable"))
+        self.assertEqual([], api.calls)
+
+    def test_handle_job_failure_falls_back_to_failed_when_api_refuses(self):
+        class _RefusingApi:
+            def auto_retry(self, job_id, reason):
+                raise RuntimeError("HTTP 422: Auto-retry limit reached")
+
+        api = _RefusingApi()
+        job = {"id": 205, "retry_count": 0}
+        self.assertFalse(muse_worker.handle_job_failure(
+            api, job, "Connection reset by peer"))
+
+    # -- Concurrency ---------------------------------------------------
+
+    def test_resolve_concurrency_env_wins_and_clamps(self):
+        with mock.patch.dict(os.environ, {"CLIPPER_WORKER_CONCURRENCY": "3"}):
+            self.assertEqual(3, muse_worker.resolve_concurrency())
+        with mock.patch.dict(os.environ, {"CLIPPER_WORKER_CONCURRENCY": "99"}):
+            self.assertEqual(4, muse_worker.resolve_concurrency())
+        with mock.patch.dict(os.environ, {"CLIPPER_WORKER_CONCURRENCY": "0"}):
+            self.assertEqual(1, muse_worker.resolve_concurrency())
+        with mock.patch.dict(os.environ, {"CLIPPER_WORKER_CONCURRENCY": "banana"}):
+            self.assertEqual(1, muse_worker.resolve_concurrency())
+
+    def test_resolve_concurrency_falls_back_to_api_config_then_default(self):
+        class _CfgApi:
+            def __init__(self, value):
+                self.value = value
+            def worker_config(self):
+                return {"concurrency": self.value}
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLIPPER_WORKER_CONCURRENCY", None)
+            self.assertEqual(2, muse_worker.resolve_concurrency(_CfgApi(2)))
+            self.assertEqual(4, muse_worker.resolve_concurrency(_CfgApi(99)))
+            self.assertEqual(1, muse_worker.resolve_concurrency(_CfgApi(0)))
+            self.assertEqual(1, muse_worker.resolve_concurrency(None))
+
+        class _BrokenApi:
+            def worker_config(self):
+                raise RuntimeError("HTTP 500")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLIPPER_WORKER_CONCURRENCY", None)
+            self.assertEqual(1, muse_worker.resolve_concurrency(_BrokenApi()))
+
+    def test_run_batch_processes_two_jobs_concurrently(self):
+        import threading as _threading
+        import time as _time
+
+        jobs = [{"id": 301, "stale": False}, {"id": 302, "stale": False}]
+
+        class _BatchApi:
+            key = "test-key"
+
+            def __init__(self, jobs):
+                self.by_id = {j["id"]: j for j in jobs}
+                self.claims = []
+
+            def list_queued(self):
+                return list(self.by_id.values())
+
+            def set_status(self, job_id, status, **kwargs):
+                self.claims.append(job_id)
+                return {"id": job_id, "status": status}
+
+            def get_job(self, job_id):
+                return dict(self.by_id[job_id])
+
+        api = _BatchApi(jobs)
+        barrier = _threading.Barrier(2, timeout=10)
+        started: list[int] = []
+        errors: list[BaseException] = []
+
+        def fake_process(api_arg, job):
+            started.append(job["id"])
+            try:
+                barrier.wait(timeout=10)
+            except BaseException as exc:  # noqa: BLE001 - recorded, asserted below
+                errors.append(exc)
+                raise
+            _time.sleep(0.05)
+
+        with mock.patch.object(muse_worker, "JobApi", lambda key: api):
+            self.assertTrue(muse_worker.run_batch(api, 2, fake_process))
+        # Claims happened in order, both jobs ran, and the barrier
+        # proves they overlapped in time (sequential runs would have
+        # timed the barrier out).
+        self.assertEqual([301, 302], api.claims)
+        self.assertEqual([301, 302], sorted(started))
+        self.assertEqual([], errors)
+
+    def test_run_batch_isolates_a_failing_job(self):
+        jobs = [{"id": 303, "stale": False}, {"id": 304, "stale": False}]
+
+        class _BatchApi:
+            key = "test-key"
+
+            def __init__(self, jobs):
+                self.by_id = {j["id"]: j for j in jobs}
+
+            def list_queued(self):
+                return list(self.by_id.values())
+
+            def set_status(self, job_id, status, **kwargs):
+                return {"id": job_id, "status": status}
+
+            def get_job(self, job_id):
+                return dict(self.by_id[job_id])
+
+        api = _BatchApi(jobs)
+        attempted: list[int] = []
+
+        def fake_process(api_arg, job):
+            attempted.append(job["id"])
+            if job["id"] == 303:
+                raise RuntimeError("ffmpeg crashed on this window")
+
+        with mock.patch.object(muse_worker, "JobApi", lambda key: api):
+            self.assertTrue(muse_worker.run_batch(api, 2, fake_process))
+        # The failing job did not stop the other one.
+        self.assertEqual([303, 304], sorted(attempted))
+
+    def test_run_batch_returns_false_when_nothing_queued(self):
+        class _EmptyApi:
+            key = "test-key"
+
+            def list_queued(self):
+                return []
+
+        self.assertFalse(muse_worker.run_batch(_EmptyApi(), 2))
+
+
 if __name__ == "__main__":
     unittest.main()

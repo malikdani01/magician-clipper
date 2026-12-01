@@ -1141,12 +1141,36 @@ function JobsSection({
     : `/admin/jobs?page=${page}`
   const { data, loading, error, retry } = useAdminFetch<Paginated<AdminJobRow>>(path)
   const rows = (data?.data ?? []).filter((j) => !failedOnly || j.state === 'failed')
+  // Batch 24: manual admin retry for a failed job (the backend
+  // endpoint already existed; the button did not). The row refreshes
+  // from the refetch below once the retry lands.
+  const [retryingId, setRetryingId] = useState<number | null>(null)
+  const [retryError, setRetryError] = useState<string | null>(null)
+
+  async function doRetryJob(jobId: number) {
+    setRetryingId(jobId)
+    setRetryError(null)
+    try {
+      await mutateAdmin(`/admin/jobs/${jobId}/retry`, 'POST')
+      retry()
+    } catch (e) {
+      setRetryError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRetryingId(null)
+    }
+  }
 
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
       {loading ? <LoadingNote /> : null}
       {error ? <LoadError error={error} onRetry={retry} /> : null}
+      {retryError ? (
+        <div className="mb-4 flex items-start gap-2 rounded-2xl border border-red-500/40 bg-red-500/10 p-4 text-sm font-medium text-red-300">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          {retryError}
+        </div>
+      ) : null}
       {data && rows.length === 0 ? (
         <EmptyState
           title={failedOnly ? 'No failed jobs' : 'No jobs yet'}
@@ -1160,7 +1184,7 @@ function JobsSection({
       ) : null}
       {rows.length > 0 ? (
         <>
-          <AdminTable headers={['ID', 'State', 'Stage', 'Progress', 'Project', 'Error', 'Created']}>
+          <AdminTable headers={['ID', 'State', 'Stage', 'Progress', 'Project', 'Error', 'Created', 'Actions']}>
             {rows.map((j) => (
               <TableRow key={j.id}>
                 <Cell>{j.id}</Cell>
@@ -1192,6 +1216,20 @@ function JobsSection({
                     : '—'}
                 </Cell>
                 <Cell muted>{formatDate(j.created_at)}</Cell>
+                <Cell>
+                  {j.state === 'failed' ? (
+                    <button
+                      type="button"
+                      disabled={retryingId === j.id}
+                      onClick={() => void doRetryJob(j.id)}
+                      className="rounded-lg border border-ink-border px-3 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {retryingId === j.id ? 'Retrying…' : 'Retry'}
+                    </button>
+                  ) : (
+                    '—'
+                  )}
+                </Cell>
               </TableRow>
             ))}
           </AdminTable>

@@ -53,6 +53,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -60,6 +61,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -138,6 +140,29 @@ BUNDLED_CASCADE = ENGINE_DIR / "data" / "haarcascade_frontalface_default.xml"
 YT_DLP_FORMAT = "best[height<=720]/best[height<=720]/best"
 # Direct (non-yt-dlp) downloads are capped at 2 GiB.
 MAX_DIRECT_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
+
+# Batch 24 (2026-12-01): YouTube's bot-check blocks yt-dlp's default
+# web client from this VM (shared cloud IP). The android player
+# client bypasses it (proven 2026-11-25: Job #21's video downloaded
+# with --extractor-args "youtube:player_client=android"). Honest
+# limit: the android client only serves format 18 = 360p, so a
+# YouTube source is ALWAYS 360p through this path — the job note
+# says so, and the quality tier cap still applies (never claim
+# 1080p from a 360p source).
+YOUTUBE_ANDROID_EXTRACTOR_ARGS = "youtube:player_client=android"
+
+# Batch 24: auto-retry — a transient failure is retried ONCE, after a
+# delay (the delay itself lives in the platform setting
+# worker.auto_retry_delay_seconds, default 300s).
+MAX_AUTO_RETRIES = 1
+
+# Batch 24: parallel processing. CLIPPER_WORKER_CONCURRENCY controls
+# how many queued jobs the poll loop processes at once (default 1).
+# Clamped to 1..4: each job loads its own Whisper model + ffmpeg, so
+# two concurrent jobs can OOM Render Free's 512 MB — the default
+# stays 1 there. --once still processes exactly one job; concurrency
+# applies only to the poll loop.
+MAX_WORKER_CONCURRENCY = 4
 
 RATIO_TARGETS = {
     "9:16": (1080, 1920),
@@ -1764,6 +1789,33 @@ class JobApi:
         data = resp.json()
         return data.get("job", data)
 
+    def auto_retry(self, job_id, error_reason: str) -> dict:
+        """Batch 24: ask the backend to re-queue this job once after
+        a transient failure. Raises on any non-200 (a 422 means the
+        job already used its one retry, or is terminal — the caller
+        then marks it Failed instead of retrying)."""
+        resp = self._request("POST", f"/muse/jobs/{job_id}/auto-retry",
+                             json={"error_reason": error_reason[:500]})
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Auto-retry job {job_id} failed: "
+                f"HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        data = resp.json()
+        return data.get("job", data)
+
+    def worker_config(self) -> dict:
+        """Batch 24: the worker's runtime knobs from the admin panel
+        (concurrency, retry delay, share-link default expiry).
+        Raises on any non-200 — the caller falls back to the
+        defaults (concurrency 1) instead of failing the poll."""
+        resp = self._request("GET", "/muse/worker-config")
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Worker config failed: HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        return resp.json()
+
     def upload_clip(self, job_id, clip_path: Path, fields: dict, thumbnail: Path | None = None,
                     candidates: list[Path] | None = None) -> dict:
         files: dict = {}
@@ -2024,6 +2076,32 @@ def is_youtube_live(url: str) -> bool:
     return "/live/" in url or "youtube.com/live" in url
 
 
+def is_youtube_url(url: str) -> bool:
+    """True for YouTube watch / shorts / live / music / embed URLs."""
+    try:
+        host = urllib.parse.urlparse(url).netloc.lower().split(":")[0]
+    except Exception:
+        return False
+    return host == "youtu.be" or host.endswith("youtube.com") or host.endswith("youtube-nocookie.com")
+
+
+def ytdlp_command(url: str, dest: Path, is_live: bool) -> list[str]:
+    """The yt-dlp argv for one download. YouTube gets the android
+    player client (bot-check workaround, 360p only); every other
+    host gets the plain command. Factored out so tests can pin the
+    exact argv without running yt-dlp."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    out_template = str(dest.with_suffix("")) + ".%(ext)s"
+    cmd = [YT_DLP]
+    if is_live:
+        cmd.append("--live-from-start")
+    cmd += ["-f", YT_DLP_FORMAT, "-o", out_template, "--no-playlist", "--no-warnings"]
+    if is_youtube_url(url):
+        cmd += ["--extractor-args", YOUTUBE_ANDROID_EXTRACTOR_ARGS]
+    cmd.append(url)
+    return cmd
+
+
 def download_with_ytdlp(url: str, dest: Path, is_live: bool) -> Path:
     """Download a link with yt-dlp. Live streams are capped (see header).
 
@@ -2031,13 +2109,8 @@ def download_with_ytdlp(url: str, dest: Path, is_live: bool) -> Path:
     failure. For live streams the file is whatever yt-dlp wrote inside the
     timeout window; it is validated by ffprobe by the caller.
     """
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    out_template = str(dest.with_suffix("")) + ".%(ext)s"
-    cmd = [YT_DLP, "-f", YT_DLP_FORMAT, "-o", out_template, "--no-playlist",
-           "--no-warnings", url]
+    cmd = ytdlp_command(url, dest, is_live)
     if is_live:
-        cmd = [YT_DLP, "--live-from-start", "-f", YT_DLP_FORMAT,
-               "-o", out_template, "--no-playlist", "--no-warnings", url]
         log.info("Live stream detected: capturing at most %d seconds "
                  "(timeout %d); the captured file is whatever yt-dlp writes "
                  "in that window.", LIVE_CAPTURE_TIMEOUT_SECONDS,
@@ -2152,8 +2225,19 @@ def acquire_source(api: "JobApi", job: dict, job_dir: Path) -> tuple[Path, str]:
             )
     try:
         downloaded = download_with_ytdlp(url, dest, live)
-        note = ("yt-dlp download of " + ("YouTube LIVE (capped at "
-                f"{LIVE_CAPTURE_TIMEOUT_SECONDS}s of recording)" if live else "link"))
+        if is_youtube_url(url):
+            # Batch 24: the android client is the bot-check
+            # workaround — and it only ever serves 360p (format 18).
+            # Say so plainly: the tier cap still applies, and no
+            # clip from this job may be presented as 1080p.
+            note = ("yt-dlp download of " + ("YouTube LIVE (capped at "
+                    f"{LIVE_CAPTURE_TIMEOUT_SECONDS}s of recording)" if live else "YouTube link")
+                    + " via the android player client (bot-check workaround) — "
+                    "the android client returns 360p (format 18) only, so this "
+                    "job's clips are sourced from 360p")
+        else:
+            note = ("yt-dlp download of " + ("YouTube LIVE (capped at "
+                    f"{LIVE_CAPTURE_TIMEOUT_SECONDS}s of recording)" if live else "link"))
         return downloaded, note
     except RuntimeError as exc:
         if live:
@@ -10463,6 +10547,11 @@ def _apply_batch22_for_clip(ctx: dict, job_dir: Path, clip_path: Path,
 
 # --- Background removal (rembg) -------------------------------------------
 _rembg_session = None
+# Batch 24: concurrent jobs share one rembg session object — guard
+# its lazy creation with a lock (double-checked) so two threads
+# cannot create two sessions; onnxruntime inference itself is
+# thread-safe once the session exists.
+_rembg_session_lock = threading.Lock()
 
 
 def _rembg_remove_image(pil_image):
@@ -10473,7 +10562,9 @@ def _rembg_remove_image(pil_image):
     global _rembg_session
     from rembg import new_session, remove
     if _rembg_session is None:
-        _rembg_session = new_session(REMBG_MODEL)
+        with _rembg_session_lock:
+            if _rembg_session is None:
+                _rembg_session = new_session(REMBG_MODEL)
     return remove(pil_image, session=_rembg_session)
 
 
@@ -12046,6 +12137,74 @@ def _analyse_reference_video(api: "JobApi", job: dict, job_dir: Path,
     return result
 
 
+# ---------------------------------------------------------------------------
+# Batch 24 (2026-12-01): failure classification for auto-retry.
+# Only TRANSIENT failures are retried, ONCE, after a delay; anything
+# else is permanent and the job fails honestly. Unknown errors
+# default to permanent — retrying a failure we do not understand
+# would burn the one retry on a job that can never succeed.
+# ---------------------------------------------------------------------------
+
+_TRANSIENT_PATTERNS = (
+    r"429|too many requests|rate.?limit",
+    r"\b50[02349]\b|bad gateway|service unavailable|gateway timeout|internal server error",
+    r"timed? ?out|timeout",
+    r"connection (reset|refused|aborted|timed out|closed)",
+    r"temporary failure",
+    r"network is unreachable|network unreachable",
+    r"name resolution|name or service not known|nodename nor servname",
+    r"remote ?disconnected|broken pipe|connection dropped",
+    r"eof occurred|ssl.*(timed out|eof|reset)",
+    r"http error 429|http error 5\d\d",
+)
+
+_PERMANENT_PATTERNS = (
+    r"sign in to confirm|confirm (you are|you're) not a bot|bot.check|are you a robot",
+    r"video unavailable|private video|has been removed|this video.*(removed|deleted|unavailable)",
+    r"not found|\b404\b|no longer available",
+    r"invalid (url|video|source|file)|unsupported (url|format|video)",
+    r"no video file|empty \(0-byte\)|corrupt|ffprobe failed|unrecognized file",
+    r"validation|422|duration.*exceed|too large",
+)
+
+
+def classify_failure(error_text: str | None) -> str:
+    """'transient' or 'permanent' for one failure's reason text."""
+    text = (error_text or "").lower()
+    if not text.strip():
+        return "permanent"
+    for pattern in _PERMANENT_PATTERNS:
+        if re.search(pattern, text):
+            return "permanent"
+    for pattern in _TRANSIENT_PATTERNS:
+        if re.search(pattern, text):
+            return "transient"
+    return "permanent"
+
+
+def handle_job_failure(api: "JobApi", job: dict, reason: str) -> bool:
+    """One failure's disposition. Returns True when the job was
+    auto-retried (the caller must NOT mark it Failed); False when
+    the job should be marked Failed as usual. The backend enforces
+    the once-only rule — a 422 there means the retry is spent."""
+    retry_count = int(job.get("retry_count") or 0)
+    if classify_failure(reason) != "transient":
+        log.info("Job %s failure is permanent; no auto-retry.", job["id"])
+        return False
+    if retry_count >= MAX_AUTO_RETRIES:
+        log.info("Job %s already used its auto-retry (%d/%d); no second retry.",
+                 job["id"], retry_count, MAX_AUTO_RETRIES)
+        return False
+    try:
+        api.auto_retry(job["id"], reason)
+    except Exception as exc:  # noqa: BLE001 - fall back to Failed
+        log.error("Job %s auto-retry call failed (%s); marking Failed.", job["id"], exc)
+        return False
+    log.info("Job %s auto-retry %d/%d scheduled after transient error: %s",
+             job["id"], retry_count + 1, MAX_AUTO_RETRIES, reason[:120])
+    return True
+
+
 def process_job(api: JobApi, job: dict) -> None:
     job_id = job["id"]
     settings = job.get("settings") or {}
@@ -13271,6 +13430,11 @@ def process_job(api: JobApi, job: dict) -> None:
     except Exception as exc:
         reason = str(exc)[:500]
         log.error("Job %s failed: %s", job_id, reason)
+        # Batch 24: a transient failure is auto-retried ONCE (the
+        # job is re-queued with a delay) instead of failing — the
+        # original error is kept in failure_history server-side.
+        if handle_job_failure(api, job, reason):
+            return
         try:
             api.set_status(job_id, "Failed", error_reason=reason,
                            stage="failed", progress=None)
@@ -13282,6 +13446,86 @@ def process_job(api: JobApi, job: dict) -> None:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
+
+def resolve_concurrency(api: "JobApi | None" = None) -> int:
+    """How many jobs the poll loop may process at once (1..4).
+
+    Precedence: CLIPPER_WORKER_CONCURRENCY env (when set) wins;
+    otherwise the admin panel's worker_concurrency (via
+    GET /muse/worker-config) applies; otherwise 1. A bad env value
+    or an unreachable config falls back to 1 — never to 0, never
+    to a crash.
+    """
+    raw = os.environ.get("CLIPPER_WORKER_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            log.warning("CLIPPER_WORKER_CONCURRENCY=%r is not an integer; using 1.", raw)
+            return 1
+        clamped = max(1, min(MAX_WORKER_CONCURRENCY, value))
+        if clamped != value:
+            log.warning("CLIPPER_WORKER_CONCURRENCY=%d clamped to %d.", value, clamped)
+        return clamped
+    if api is not None:
+        try:
+            value = int(api.worker_config().get("concurrency") or 1)
+        except Exception as exc:  # noqa: BLE001 - config is best-effort
+            log.warning("Could not read worker config (%s); using concurrency 1.", exc)
+            return 1
+        return max(1, min(MAX_WORKER_CONCURRENCY, value))
+    return 1
+
+
+def _process_claimed(api: "JobApi", job: dict, process_fn=None) -> None:
+    """Process one already-claimed job (fresh fetch + process_job).
+    Each concurrent job gets its own JobApi instance so no HTTP
+    state is shared between jobs. process_job marks the job Failed
+    itself on failure — the exception is re-raised for the caller
+    to count, never swallowed here."""
+    process_fn = process_fn or process_job
+    fresh = api.get_job(job["id"])
+    fresh["stale"] = job.get("stale", False)
+    process_fn(api, fresh)
+
+
+def run_batch(api: "JobApi", concurrency: int, process_fn=None) -> bool:
+    """Claim up to `concurrency` queued jobs and process them at
+    once (ThreadPoolExecutor). Claims happen sequentially in this
+    thread, so no job is ever claimed twice; each job then runs in
+    its own thread with its own working dir (job-<id>) and its own
+    failure handling — one job's failure never touches another's.
+    Returns True if anything was processed."""
+    queued = api.list_queued()
+    if not queued:
+        return False
+    claimed: list[dict] = []
+    for job in queued[:concurrency]:
+        try:
+            api.set_status(job["id"], "Processing", stage="claimed", progress=0)
+            claimed.append(job)
+        except Exception as exc:  # noqa: BLE001 - one bad claim skips one job
+            log.error("Could not claim job %s: %s", job["id"], exc)
+    if not claimed:
+        return False
+    if len(claimed) == 1:
+        try:
+            _process_claimed(JobApi(api.key), claimed[0], process_fn)
+        except Exception:
+            pass  # process_job marks the job Failed itself
+        return True
+    with ThreadPoolExecutor(max_workers=len(claimed)) as pool:
+        futures = [
+            pool.submit(_process_claimed, JobApi(api.key), job, process_fn)
+            for job in claimed
+        ]
+        for fut in futures:
+            try:
+                fut.result()
+            except Exception:
+                pass  # process_job marks the job Failed itself
+    return True
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Magician Clipper Muse job worker")
@@ -13357,9 +13601,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     log.info("Polling %s every %ds (Ctrl-C to stop).", API_BASE, args.interval)
+    # Batch 24: concurrency is re-read every cycle so an admin
+    # change in Platform Controls takes effect without a restart.
+    # --once still processes exactly one job per run; concurrency
+    # applies only here, in the processing loop.
+    last_concurrency = 1
     while True:
         try:
-            run_once()
+            concurrency = resolve_concurrency(api)
+            if concurrency > 1 and concurrency != last_concurrency:
+                log.warning(
+                    "Worker concurrency is %d: each job loads its own "
+                    "Whisper model + ffmpeg; make sure this machine has "
+                    "enough RAM (Render Free 512 MB should stay at 1).",
+                    concurrency,
+                )
+            last_concurrency = concurrency
+            if concurrency > 1:
+                if not run_batch(api, concurrency):
+                    run_once()  # no jobs: fall back to the re-render queue
+            else:
+                run_once()
         except Exception as exc:  # noqa: BLE001 - poll loop must survive
             log.error("Poll iteration failed: %s", exc)
         time.sleep(args.interval)

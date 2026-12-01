@@ -44,6 +44,14 @@ class PlatformSettingsController extends Controller
             'limits.max_clips_per_job' => ['sometimes', 'integer', 'min:1', 'max:200'],
             'limits.max_bulk_files' => ['sometimes', 'integer', 'min:1', 'max:20'],
             'limits.max_upload_mb' => ['sometimes', 'integer', 'min:1', 'max:2048'],
+            // Batch 24: worker settings — concurrency is capped at 4
+            // (two concurrent ffmpeg + Whisper jobs can OOM Render
+            // Free's 512 MB; the clamp in PlatformSettings::save
+            // enforces the same range server-side).
+            'worker' => ['sometimes', 'array'],
+            'worker.worker_concurrency' => ['sometimes', 'integer', 'min:1', 'max:4'],
+            'worker.auto_retry_delay_seconds' => ['sometimes', 'integer', 'min:60', 'max:3600'],
+            'worker.share_link_default_expiry_days' => ['sometimes', 'integer', 'min:1', 'max:30'],
             'features' => ['sometimes', 'array'],
             'features.*' => ['sometimes', 'boolean'],
             'pages' => ['sometimes', 'array'],

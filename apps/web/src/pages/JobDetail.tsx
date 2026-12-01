@@ -7,10 +7,12 @@ import {
   Copy,
   Download,
   Film,
+  Link2,
   Loader2,
   Music,
   Play,
   RotateCcw,
+  Share2,
   X,
   XCircle,
 } from 'lucide-react'
@@ -42,6 +44,7 @@ import {
   CAPTION_POSITION_LABELS,
   CAPTION_TRANSLATION_LABELS,
   COLOUR_GRADE_LABELS,
+  createClipShareLink,
   createClipVariant,
   defaultOstPosition,
   downloadClip,
@@ -50,7 +53,10 @@ import {
   getClipRerenders,
   getJob,
   getJobTranscript,
+  listClipShareLinks,
   requestTranscriptEdit,
+  revokeClipShareLink,
+  type ClipShareLink,
   HEADLINE_STYLE_LABELS,
   LAYOUT_LABELS,
   OST_ANIMATION_LABELS,
@@ -1147,6 +1153,163 @@ function AiHookCard({ clip }: { clip: JobClip }) {
           AI hook rewrite skipped: <span className="font-medium text-white">{fallback}</span> — used standard text.
         </p>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * Batch 24: shareable clip link — signed, expiring, revocable.
+ * Anyone with the link can watch or download this ONE clip, no
+ * sign-in. The full URL is returned only at creation, so it is
+ * shown once with a Copy button; the list shows expiry + Revoke
+ * only. A link whose file was wiped by a redeploy cannot be
+ * created (the server says so honestly).
+ */
+function ClipShareControl({ clip }: { clip: JobClip }) {
+  const [links, setLinks] = useState<ClipShareLink[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [expiryDays, setExpiryDays] = useState(7)
+  const [newUrl, setNewUrl] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [revokingId, setRevokingId] = useState<number | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    const result = await listClipShareLinks(clip.id)
+    setLoading(false)
+    if (result.ok) setLinks(result.links)
+    else setError(result.error)
+  }, [clip.id])
+
+  useEffect(() => {
+    if (clip.status === 'ready') void load()
+  }, [clip.status, load])
+
+  if (clip.status !== 'ready') return null
+
+  const activeLinks = (links ?? []).filter(
+    (l) => l.revoked_at === null && new Date(l.expires_at).getTime() > Date.now(),
+  )
+
+  async function create() {
+    setCreating(true)
+    setError(null)
+    setCopied(false)
+    const result = await createClipShareLink(clip.id, expiryDays)
+    setCreating(false)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setNewUrl(result.link.url ?? null)
+    setLinks((prev) => [result.link, ...(prev ?? [])])
+  }
+
+  async function copy() {
+    if (!newUrl) return
+    try {
+      await navigator.clipboard.writeText(newUrl)
+      setCopied(true)
+    } catch {
+      setError('Could not copy — select the link and copy it by hand.')
+    }
+  }
+
+  async function revoke(linkId: number) {
+    setRevokingId(linkId)
+    setError(null)
+    const result = await revokeClipShareLink(clip.id, linkId)
+    setRevokingId(null)
+    if (!result.ok) {
+      setError(result.error)
+      return
+    }
+    setLinks((prev) => (prev ?? []).map((l) => (l.id === linkId ? result.link : l)))
+    setNewUrl(null)
+  }
+
+  return (
+    <div className="w-full rounded-xl border border-ink-border bg-ink-panel p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Share2 className="h-4 w-4 text-[var(--color-text-muted)]" />
+        <h3 className="text-sm font-semibold text-white">Share</h3>
+        <span className="text-xs text-[var(--color-text-muted)]">
+          Anyone with the link can watch or download this clip — no sign-in. Links expire and can be revoked.
+        </span>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2 text-sm text-white">
+          Expires in
+          <select
+            value={expiryDays}
+            onChange={(e) => setExpiryDays(Number(e.target.value))}
+            className="rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+          >
+            <option value={1}>1 day</option>
+            <option value={7}>7 days</option>
+            <option value={30}>30 days</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={() => void create()}
+          disabled={creating}
+          className="flex items-center gap-2 rounded-xl border border-ink-border px-4 py-2 text-sm font-semibold text-white hover:bg-ink-panel2 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Link2 className="h-4 w-4" />
+          {creating ? 'Creating…' : 'Create share link'}
+        </button>
+      </div>
+      {newUrl ? (
+        <div className="mt-3">
+          <p className="text-xs font-medium text-amber-300">
+            Copy it now — this link is shown once and cannot be recovered.
+          </p>
+          <div className="mt-2 flex items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={newUrl}
+              onFocus={(e) => e.target.select()}
+              className="min-w-0 flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-xs text-white focus:border-brand focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void copy()}
+              className="flex shrink-0 items-center gap-2 rounded-xl btn-aurora px-4 py-2 text-sm font-semibold text-white"
+            >
+              <Copy className="h-4 w-4" />
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {loading ? (
+        <p className="mt-3 text-xs text-[var(--color-text-muted)]">Loading share links…</p>
+      ) : activeLinks.length > 0 ? (
+        <ul className="mt-3 space-y-2">
+          {activeLinks.map((link) => (
+            <li key={link.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-ink-border/60 bg-ink-panel2 px-3 py-2 text-xs">
+              <span className="text-white">
+                Expires {new Date(link.expires_at).toLocaleString()}
+              </span>
+              <button
+                type="button"
+                onClick={() => void revoke(link.id)}
+                disabled={revokingId === link.id}
+                className="rounded-lg border border-ink-border px-3 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {revokingId === link.id ? 'Revoking…' : 'Revoke'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : links !== null ? (
+        <p className="mt-3 text-xs text-[var(--color-text-muted)]">No active share links for this clip.</p>
+      ) : null}
+      {error ? <p className="mt-3 text-xs font-medium text-red-300">{error}</p> : null}
     </div>
   )
 }
@@ -2627,6 +2790,23 @@ export function JobDetailPage() {
                 <p className="mt-1 break-words text-sm text-red-200/90">
                   {job.error_message ?? 'No failure reason was reported.'}
                 </p>
+                {job.retry_count ? (
+                  <p className="mt-2 text-xs text-red-200/70">
+                    Auto-retried {job.retry_count} time{job.retry_count > 1 ? 's' : ''} after a transient error.
+                  </p>
+                ) : null}
+                {job.failure_history && job.failure_history.length > 1 ? (
+                  <div className="mt-3 border-t border-red-500/20 pt-2">
+                    <p className="text-xs font-semibold text-red-200">Previous attempts</p>
+                    <ul className="mt-1 space-y-1">
+                      {job.failure_history.slice(0, -1).map((attempt, i) => (
+                        <li key={i} className="break-words text-xs text-red-200/70">
+                          {attempt.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
                 <p className="mt-2 text-xs text-red-200/70">
                   Your source and settings are preserved — retry re-queues the
                   same job.
@@ -2919,6 +3099,9 @@ export function JobDetailPage() {
                         {audioDownloadingId === clip.id ? 'Downloading…' : 'Audio'}
                       </button>
                     ) : null}
+                    {/* Batch 24: shareable clip link (signed, expiring,
+                        revocable) — ready clips only. */}
+                    <ClipShareControl clip={clip} />
                     {/* Batch 10: favourite hearts are hidden when
                         favourites are off. */}
                     {favouritesOff ? null : (

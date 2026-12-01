@@ -22,6 +22,11 @@ interface PlatformSettingsPayload {
     max_bulk_files: number
     max_upload_mb: number
   }
+  worker: {
+    worker_concurrency: number
+    auto_retry_delay_seconds: number
+    share_link_default_expiry_days: number
+  }
   features: Record<string, boolean>
   pages: Record<string, boolean>
   maintenance: { enabled: boolean; message: string }
@@ -57,6 +62,16 @@ const LIMIT_LABELS: [keyof PlatformSettingsPayload['limits'], string, string][] 
   ['max_clips_per_job', 'Max clips per job', 'Largest clip count a job can request (1–200).'],
   ['max_bulk_files', 'Max bulk files', 'Most files in one bulk job request (1–20).'],
   ['max_upload_mb', 'Max upload size (MB)', 'Largest source video upload (1–2048 MB — the server cap).'],
+]
+
+/* Batch 24: worker behaviour — concurrency, auto-retry delay and the
+ * default share-link lifetime. Concurrency is capped at 4 server-side;
+ * on Render Free (512 MB RAM) it must stay at 1 — two concurrent
+ * ffmpeg + Whisper jobs can run the box out of memory. */
+const WORKER_LABELS: [keyof PlatformSettingsPayload['worker'], string, string][] = [
+  ['worker_concurrency', 'Worker concurrency', 'Jobs the worker processes at once (1–4). Keep at 1 on Render Free — 512 MB RAM.'],
+  ['auto_retry_delay_seconds', 'Auto-retry delay (seconds)', 'Pause before a transient failure is retried once (60–3600).'],
+  ['share_link_default_expiry_days', 'Share link default expiry (days)', 'Default lifetime of a new clip share link (1–30).'],
 ]
 
 function Toggle({
@@ -178,6 +193,39 @@ export function AdminPlatformPage() {
                     onChange={(e) =>
                       update({
                         limits: { ...form.limits, [key]: Number(e.target.value) },
+                      })
+                    }
+                    className="w-40 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+                  />
+                  <span className="text-xs text-[var(--color-text-muted)]">{hint}</span>
+                </label>
+              ))}
+            </div>
+          </section>
+
+          <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+            <h2 className="text-base font-semibold text-white">Worker</h2>
+            <p className="mt-1 text-sm text-[var(--color-text-muted)]">
+              How the video worker behaves. The worker reads these every poll cycle, so a change here
+              applies without a restart (an env var still wins when one is set on the worker).
+            </p>
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {WORKER_LABELS.map(([key, label, hint]) => (
+                <label key={key} className="flex flex-col gap-1.5 text-sm">
+                  <span className="font-medium text-white">{label}</span>
+                  <input
+                    type="number"
+                    value={form.worker?.[key] ?? (key === 'worker_concurrency' ? 1 : key === 'auto_retry_delay_seconds' ? 300 : 7)}
+                    onChange={(e) =>
+                      update({
+                        worker: {
+                          ...(form.worker ?? {
+                            worker_concurrency: 1,
+                            auto_retry_delay_seconds: 300,
+                            share_link_default_expiry_days: 7,
+                          }),
+                          [key]: Number(e.target.value),
+                        },
                       })
                     }
                     className="w-40 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"

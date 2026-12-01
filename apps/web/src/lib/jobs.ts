@@ -712,6 +712,13 @@ export interface Job {
   clips: JobClip[]
   error_code: string | null
   error_message: string | null
+  /** Batch 24: auto-retry state — how many times the job was
+   * automatically retried after a transient failure (max 1), when
+   * the next attempt becomes eligible, and the original error
+   * history (kept, never overwritten by a retry). */
+  retry_count?: number
+  retry_after_at?: string | null
+  failure_history?: { at: string; reason: string }[] | null
   started_at: string | null
   finished_at: string | null
   created_at: string
@@ -1448,6 +1455,138 @@ export async function toggleClipFavourite(clipId: number): Promise<ClipResult> {
  */
 export async function setClipThumbnail(clipId: number, candidateIndex: number): Promise<ClipResult> {
   return patchClip(clipId, 'thumbnail', { candidate_index: candidateIndex })
+}
+
+/**
+ * Batch 24: shareable clip links (signed, expiring, revocable).
+ * The full URL is returned ONLY at creation — like an API key it is
+ * shown once; the list endpoint never returns it. A link serves
+ * exactly one clip, no login, and answers 410 when expired/revoked.
+ */
+export interface ClipShareLink {
+  id: number
+  clip_id: number
+  /** Present only in the create response — never in the list. */
+  url?: string
+  expires_at: string
+  revoked_at: string | null
+  created_at: string
+}
+
+export type ShareLinkResult =
+  | { ok: true; link: ClipShareLink }
+  | { ok: false; error: string }
+
+export type ShareLinksResult =
+  | { ok: true; links: ClipShareLink[] }
+  | { ok: false; error: string }
+
+export async function createClipShareLink(
+  clipId: number,
+  expiresInDays = 7,
+): Promise<ShareLinkResult> {
+  if (!getToken()) {
+    return { ok: false, error: 'Sign in to do that.' }
+  }
+  const { signal, cancel } = timeoutSignal(15000)
+  try {
+    const res = await fetch(`${API_URL}/clips/${clipId}/share-links`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expires_in_days: expiresInDays }),
+      signal,
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return { ok: false, error: serverMessage(body, `Could not create a share link (HTTP ${res.status})`) }
+    }
+    const link = (body as { share_link?: ClipShareLink }).share_link
+    if (!link || typeof link.id !== 'number' || typeof link.url !== 'string') {
+      return { ok: false, error: 'The server did not return the share link.' }
+    }
+    return { ok: true, link }
+  } catch (err) {
+    return {
+      ok: false,
+      error: isUnreachable(err)
+        ? 'Backend is not reachable — the share link could not be created.'
+        : err instanceof Error
+          ? err.message
+          : 'Could not create a share link.',
+    }
+  } finally {
+    cancel()
+  }
+}
+
+export async function listClipShareLinks(clipId: number): Promise<ShareLinksResult> {
+  if (!getToken()) {
+    return { ok: false, error: 'Sign in to do that.' }
+  }
+  const { signal, cancel } = timeoutSignal(15000)
+  try {
+    const res = await fetch(`${API_URL}/clips/${clipId}/share-links`, {
+      headers: authHeaders(),
+      signal,
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return { ok: false, error: serverMessage(body, `Could not list share links (HTTP ${res.status})`) }
+    }
+    const links = (body as { share_links?: ClipShareLink[] }).share_links
+    if (!Array.isArray(links)) {
+      return { ok: false, error: 'The server did not return the share links.' }
+    }
+    return { ok: true, links }
+  } catch (err) {
+    return {
+      ok: false,
+      error: isUnreachable(err)
+        ? 'Backend is not reachable.'
+        : err instanceof Error
+          ? err.message
+          : 'Could not list share links.',
+    }
+  } finally {
+    cancel()
+  }
+}
+
+export async function revokeClipShareLink(
+  clipId: number,
+  linkId: number,
+): Promise<ShareLinkResult> {
+  if (!getToken()) {
+    return { ok: false, error: 'Sign in to do that.' }
+  }
+  const { signal, cancel } = timeoutSignal(15000)
+  try {
+    const res = await fetch(`${API_URL}/clips/${clipId}/share-links/${linkId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+      signal,
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return { ok: false, error: serverMessage(body, `Could not revoke the share link (HTTP ${res.status})`) }
+    }
+    const link = (body as { share_link?: ClipShareLink }).share_link
+    if (!link || typeof link.id !== 'number') {
+      return { ok: false, error: 'The server did not return the revoked link.' }
+    }
+    return { ok: true, link }
+  } catch (err) {
+    return {
+      ok: false,
+      error: isUnreachable(err)
+        ? 'Backend is not reachable.'
+        : err instanceof Error
+          ? err.message
+          : 'Could not revoke the share link.',
+    }
+  } finally {
+    cancel()
+  }
 }
 
 /**

@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\V1\AvatarProviderSettingController;
 use App\Http\Controllers\Api\V1\BrandAssetController;
 use App\Http\Controllers\Api\V1\CapabilitiesController;
 use App\Http\Controllers\Api\V1\ClipController;
+use App\Http\Controllers\Api\V1\ClipShareController;
 use App\Http\Controllers\Api\V1\CloudStorageController;
 use App\Http\Controllers\Api\V1\EdlController;
 use App\Http\Controllers\Api\V1\ExportController;
@@ -50,6 +51,13 @@ Route::prefix('v1')->group(function () {
     Route::get('/health', function () {
         return response()->json(['status' => 'ok', 'service' => 'magician-clipper-api']);
     });
+
+    // --- Batch 24: public share-link serve (no login). Unknown or
+    // tampered tokens answer 404, expired/revoked answer 410 — never
+    // a login redirect. Throttled: a public file endpoint must not
+    // be a free download hose. ---
+    Route::get('/s/{token}', [ClipShareController::class, 'serve'])
+        ->middleware('throttle:60,1');
 
     // --- Authentication (public, throttled) ---
     Route::post('/auth/register', [AuthController::class, 'register'])
@@ -157,6 +165,11 @@ Route::prefix('v1')->group(function () {
         Route::get('/clips/{clip}', [ClipController::class, 'show']);
         Route::get('/clips/{clip}/download', [ClipController::class, 'download']);
         Route::get('/clips/{clip}/audio', [ClipController::class, 'audio']);
+        // Batch 24: shareable clip links (signed, expiring, revocable).
+        // The full URL is returned only at creation.
+        Route::post('/clips/{clip}/share-links', [ClipShareController::class, 'store']);
+        Route::get('/clips/{clip}/share-links', [ClipShareController::class, 'index']);
+        Route::delete('/clips/{clip}/share-links/{link}', [ClipShareController::class, 'destroy']);
         Route::get('/clips/{clip}/thumbnail', [ClipController::class, 'thumbnail']);
         Route::patch('/clips/{clip}', [ClipController::class, 'update']);
         Route::post('/clips/{clip}/render', [ClipController::class, 'render'])
@@ -311,6 +324,8 @@ Route::prefix('v1')->group(function () {
             Route::delete('/jobs/{job}', [AdminController::class, 'deleteJob']);
             Route::get('/clips', [AdminController::class, 'clips']);
             Route::delete('/clips/{clip}', [AdminController::class, 'deleteClip']);
+            // Batch 24: an admin may revoke any clip's share link.
+            Route::delete('/clips/{clip}/share-links/{link}', [ClipShareController::class, 'destroy']);
             Route::post('/jobs/{job}/retry', [AdminController::class, 'retryJob']);
             Route::post('/jobs/{job}/cancel', [AdminController::class, 'cancelJob']);
             // Batch 10: platform controls (limits, feature + page
@@ -388,6 +403,11 @@ Route::prefix('v1')->group(function () {
         Route::post('/jobs/{job}/transcript', [MuseJobController::class, 'uploadTranscript']);
         Route::get('/brand-assets/{asset}/download', [MuseJobController::class, 'downloadBrandAsset']);
         Route::patch('/jobs/{job}/status', [MuseJobController::class, 'updateStatus']);
+        // Batch 24: the worker's one auto-retry after a transient
+        // failure, and the worker's runtime knobs (concurrency,
+        // retry delay, share-link default expiry).
+        Route::post('/jobs/{job}/auto-retry', [MuseJobController::class, 'autoRetry']);
+        Route::get('/worker-config', [MuseJobController::class, 'workerConfig']);
         Route::post('/jobs/{job}/clips', [MuseJobController::class, 'storeClip'])
             ->middleware('throttle:30,1');
         Route::delete('/jobs/{job}/clips', [MuseJobController::class, 'destroyClips']);

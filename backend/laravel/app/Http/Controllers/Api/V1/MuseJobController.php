@@ -17,6 +17,7 @@ use App\Models\VoiceCloneSetting;
 use App\Support\CampaignChecklist;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
+use App\Support\PlatformSettings;
 use App\Support\WebhookDispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -331,6 +332,13 @@ class MuseJobController extends Controller
             ])->all(),
             'error_code' => $job->error_code,
             'error_message' => $job->error_message,
+            // Batch 24: auto-retry bookkeeping — the worker reads
+            // retry_count to decide whether a transient failure may
+            // be retried once, and failure_history so the original
+            // error is never lost across the re-queue.
+            'retry_count' => (int) ($job->retry_count ?? 0),
+            'retry_after_at' => $job->retry_after_at,
+            'failure_history' => $job->failure_history ?? [],
             // Whether the worker stitched the brand-kit intro/outro
             // onto this job's clips (reported by the worker, read back
             // here so it can confirm what was stored).
@@ -412,12 +420,21 @@ class MuseJobController extends Controller
                 // arm it would sit "Processing" forever and never be
                 // picked up again. Fresh in-flight jobs are NOT included
                 // — only ones untouched for STALE_AFTER_MINUTES.
+                // Batch 24: a job whose auto-retry delay has not
+                // expired yet is NOT claimable — retry_after_at gates
+                // the queued arm only (a stale in-flight job is
+                // unaffected; it was never auto-retried).
                 $query->where(function ($q) use ($states) {
-                    $q->whereIn('state', $states)
-                        ->orWhere(function ($q2) {
-                            $q2->whereIn('state', $this->inFlightStates())
-                                ->where('updated_at', '<', now()->subMinutes(self::STALE_AFTER_MINUTES));
-                        });
+                    $q->where(function ($q2) use ($states) {
+                        $q2->whereIn('state', $states)
+                            ->where(function ($q3) {
+                                $q3->whereNull('retry_after_at')
+                                    ->orWhere('retry_after_at', '<=', now());
+                            });
+                    })->orWhere(function ($q2) {
+                        $q2->whereIn('state', $this->inFlightStates())
+                            ->where('updated_at', '<', now()->subMinutes(self::STALE_AFTER_MINUTES));
+                    });
                 });
             } else {
                 $query->whereIn('state', $states);
@@ -683,6 +700,55 @@ class MuseJobController extends Controller
         }
 
         return response()->json(['job' => $this->toWorkerArray($job->fresh())]);
+    }
+
+    /**
+     * POST /api/v1/muse/jobs/{job}/auto-retry — the worker's one
+     * auto-retry after a transient failure (Batch 24).
+     *
+     * The job must be in-flight (or already failed); terminal and
+     * cancelling jobs are refused, and a job that already used its
+     * one auto-retry gets 422 retry_limit_reached — the worker then
+     * marks it Failed instead. The delay comes from the platform
+     * setting (worker.auto_retry_delay_seconds, default 300s); the
+     * queued listing will not hand the job out again until it
+     * expires. The original error is kept in failure_history.
+     */
+    public function autoRetry(Request $request, ProcessingJob $job)
+    {
+        $validated = $request->validate([
+            'error_reason' => ['required', 'string', 'max:500'],
+        ]);
+
+        try {
+            $job->autoRetry(
+                $validated['error_reason'],
+                PlatformSettings::worker('auto_retry_delay_seconds')
+            );
+        } catch (InvalidArgumentException $e) {
+            return response()->json([
+                'error' => 'invalid_state',
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+
+        return response()->json(['job' => $this->toWorkerArray($job->fresh())]);
+    }
+
+    /**
+     * GET /api/v1/muse/worker-config — the worker's runtime knobs
+     * (Batch 24). The worker reads this once per poll cycle; the
+     * CLIPPER_WORKER_CONCURRENCY env var still wins when it is set
+     * (the deploy is the escape hatch; the admin panel is the
+     * day-to-day control). Nothing here is a secret.
+     */
+    public function workerConfig(Request $request)
+    {
+        return response()->json([
+            'concurrency' => PlatformSettings::worker('worker_concurrency'),
+            'auto_retry_delay_seconds' => PlatformSettings::worker('auto_retry_delay_seconds'),
+            'share_link_default_expiry_days' => PlatformSettings::worker('share_link_default_expiry_days'),
+        ]);
     }
 
     /**

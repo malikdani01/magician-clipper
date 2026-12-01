@@ -170,6 +170,12 @@ class Clip extends Model
         return $this->hasOne(ClipPerformance::class)->latestOfMany();
     }
 
+    /** Batch 24: this clip's public share links (newest first). */
+    public function shareLinks()
+    {
+        return $this->hasMany(ClipShareLink::class)->orderByDesc('id');
+    }
+
     /**
      * A clip is complete only after a real playable output file has been
      * generated and validated (spec §1). 'ready' without an output path

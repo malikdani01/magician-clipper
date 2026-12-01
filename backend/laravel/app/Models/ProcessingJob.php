@@ -52,6 +52,13 @@ class ProcessingJob extends Model
     ];
 
     /**
+     * Batch 24: how many times the worker may auto-retry one job
+     * after a transient failure. One retry only — a second
+     * transient failure is a real failure, not bad luck.
+     */
+    public const MAX_AUTO_RETRIES = 1;
+
+    /**
      * Worker stage names that name a pipeline state. When the worker
      * reports one of these stages, the stored state follows the stage
      * so the job page never shows a stale state (e.g. "probing" while
@@ -150,6 +157,13 @@ class ProcessingJob extends Model
         'disk',
         'started_at',
         'finished_at',
+        // Batch 24: auto-retry bookkeeping — how many times the
+        // worker auto-retried this job, the earliest time it may be
+        // claimed again, and every failure it has ever had (kept
+        // forever; a retry clears the CURRENT error, never history).
+        'retry_count',
+        'retry_after_at',
+        'failure_history',
         // Batch 12: campaign compliance — the server-computed
         // checklist (on completion) and the user's manual brief
         // checks (ticked by hand on the job page).
@@ -177,6 +191,9 @@ class ProcessingJob extends Model
             'transcript_segments' => 'array',
             'started_at' => 'datetime',
             'finished_at' => 'datetime',
+            // Batch 24: retry bookkeeping.
+            'retry_after_at' => 'datetime',
+            'failure_history' => 'array',
         ];
     }
 
@@ -385,6 +402,12 @@ class ProcessingJob extends Model
             'error_code' => $this->error_code,
             'error_message' => $this->error_message,
             'note' => $this->note,
+            // Batch 24: auto-retry bookkeeping — the count, the
+            // earliest re-claim time, and every failure this job
+            // has ever had (the original error survives a retry).
+            'retry_count' => (int) ($this->retry_count ?? 0),
+            'retry_after_at' => $this->retry_after_at,
+            'failure_history' => $this->failure_history ?? [],
             'intro_applied' => (bool) $this->intro_applied,
             'outro_applied' => (bool) $this->outro_applied,
             // Batch 4: title + hashtag suggestions (null when the job
@@ -536,7 +559,10 @@ class ProcessingJob extends Model
             $this->finished_at = now();
         }
 
-        // A retry clears the previous failure record.
+        // A retry clears the previous failure record (the CURRENT
+        // error_code/error_message) — but NEVER the failure history:
+        // Batch 24 keeps every failure in failure_history so a
+        // retried job still shows what originally went wrong.
         if ($to === self::STATE_QUEUED) {
             $this->error_code = null;
             $this->error_message = null;
@@ -551,6 +577,11 @@ class ProcessingJob extends Model
     /**
      * Record a failure: moves to 'failed' (from any non-terminal state)
      * and keeps a safe error code/message. Never expose internals here.
+     *
+     * Batch 24: the failure is ALSO appended to failure_history
+     * (capped at 10 entries) — a later retry clears the current
+     * error fields but the history survives, so the original error
+     * is never lost.
      */
     public function fail(?string $errorCode = null, ?string $errorMessage = null): static
     {
@@ -560,9 +591,80 @@ class ProcessingJob extends Model
             );
         }
 
+        $this->appendFailureHistory([
+            'at' => now()->toIso8601String(),
+            'code' => $errorCode,
+            'message' => $errorMessage,
+            'auto_retry' => false,
+        ]);
+
         $this->error_code = $errorCode;
         $this->error_message = $errorMessage;
 
         return $this->transitionTo(self::STATE_FAILED);
+    }
+
+    /**
+     * Batch 24: append one entry to failure_history (max 10, oldest
+     * dropped first). Does not save — the caller saves with the
+     * transition that follows.
+     */
+    public function appendFailureHistory(array $entry): static
+    {
+        $history = is_array($this->failure_history) ? $this->failure_history : [];
+        $history[] = $entry;
+
+        $this->failure_history = array_values(array_slice($history, -10));
+
+        return $this;
+    }
+
+    /**
+     * Batch 24: re-queue this job after a transient failure.
+     *
+     * The job must be in-flight (or already failed); terminal and
+     * cancelling jobs are never auto-retried. The failure is
+     * recorded in failure_history, the retry is counted, and the
+     * job may not be claimed again until retry_after_at. The note
+     * leads with the retry line so it survives truncation. A second
+     * auto-retry is refused — the caller must mark the job Failed.
+     */
+    public function autoRetry(string $reason, int $delaySeconds): static
+    {
+        if ($this->isTerminal() || $this->state === self::STATE_CANCELLING) {
+            throw new InvalidArgumentException(
+                "Cannot auto-retry a job in state: {$this->state}"
+            );
+        }
+        if ((int) ($this->retry_count ?? 0) >= self::MAX_AUTO_RETRIES) {
+            throw new InvalidArgumentException('Auto-retry limit reached for this job.');
+        }
+
+        $attempt = (int) ($this->retry_count ?? 0) + 1;
+        $this->appendFailureHistory([
+            'at' => now()->toIso8601String(),
+            'code' => 'transient_retry',
+            'message' => $reason,
+            'auto_retry' => true,
+        ]);
+        $this->error_code = 'transient_retry';
+        $this->error_message = $reason;
+
+        // In-flight -> failed -> queued is the only legal walk (the
+        // state machine has no in-flight -> queued edge).
+        // transitionTo(FAILED) sets finished_at; transitionTo(QUEUED)
+        // clears it again, and clears the CURRENT error fields while
+        // failure_history survives.
+        if ($this->state !== self::STATE_FAILED) {
+            $this->transitionTo(self::STATE_FAILED);
+        }
+        $this->retry_count = $attempt;
+        $this->retry_after_at = now()->addSeconds($delaySeconds);
+        $retryNote = "Auto-retry {$attempt}/".self::MAX_AUTO_RETRIES
+            ." after transient error: {$reason} — retrying after {$delaySeconds}s.";
+        $this->note = $this->note ? "{$retryNote} {$this->note}" : $retryNote;
+        $this->transitionTo(self::STATE_QUEUED);
+
+        return $this;
     }
 }
