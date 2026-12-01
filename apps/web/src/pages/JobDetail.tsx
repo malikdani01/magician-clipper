@@ -36,6 +36,11 @@ import {
   type ScheduledPost,
   type ScheduledPostPlatform,
 } from '../lib/schedule'
+import {
+  listConnectedAccounts,
+  type ConnectedAccount,
+  type PlatformConnection,
+} from '../lib/accounts'
 import { VIRAL_TONE_CLASS, viralScore } from '../lib/viralScore'
 import { useVisibleInterval } from '../lib/useVisibleInterval'
 import { downloadJobEdl } from '../lib/exports'
@@ -1948,6 +1953,36 @@ function ClipScheduleForm({
   const [when, setWhen] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Batch 26: the account this post should go out on (Post now on
+  // the schedule page uses it). Empty = schedule only, no account
+  // attached — Post now then refuses honestly until one is picked.
+  const [accounts, setAccounts] = useState<ConnectedAccount[]>([])
+  const [accountId, setAccountId] = useState<number | ''>('')
+
+  useEffect(() => {
+    let cancelled = false
+    void listConnectedAccounts().then((platforms: PlatformConnection[]) => {
+      if (cancelled) return
+      setAccounts(
+        platforms
+          .map((p) => p.account)
+          .filter((a): a is ConnectedAccount => a != null),
+      )
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const platformAccounts = accounts.filter((a) => a.platform === platform)
+  // A picked account that belongs to the other platform cannot
+  // ride along when the platform changes — reset the picker.
+  useEffect(() => {
+    if (accountId !== '' && !platformAccounts.some((a) => a.id === accountId)) {
+      setAccountId('')
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [platform])
 
   const alreadyScheduled = active.some((p) => p.platform === platform)
   // datetime-local needs a LOCAL "now" for its min (an ISO string
@@ -1971,6 +2006,7 @@ function ClipScheduleForm({
       clip.id,
       platform,
       new Date(when).toISOString(),
+      accountId === '' ? null : accountId,
     )
     setSaving(false)
     if (!result.ok) {
@@ -2005,8 +2041,8 @@ function ClipScheduleForm({
     <div className="w-full rounded-xl border border-ink-border bg-ink-panel p-4">
       <h3 className="text-sm font-semibold text-white">Schedule post</h3>
       <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-        Posting is manual — schedule here, post from your phone, then mark
-        Posted on the Posting Schedule page. Nothing is posted automatically.
+        Schedule here, then post from your phone and mark Posted on the Posting Schedule page — or
+        Post now from there through a connected account. Nothing is posted automatically.
       </p>
       {active.length > 0 ? (
         <ul className="mt-3 space-y-1">
@@ -2046,6 +2082,25 @@ function ClipScheduleForm({
           >
             <option value="tiktok">TikTok</option>
             <option value="instagram">Instagram</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-[var(--color-text-muted)]">
+          Account (for Post now)
+          <select
+            value={accountId}
+            onChange={(e) =>
+              setAccountId(e.target.value === '' ? '' : Number(e.target.value))
+            }
+            aria-label="Connected account to post with"
+            className="rounded-xl border border-ink-border bg-ink-panel px-3 py-2 text-sm text-white"
+          >
+            <option value="">No account — schedule only</option>
+            {platformAccounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.account_handle ?? a.account_name ?? 'Connected account'}
+                {a.status !== 'connected' ? ` (${a.status})` : ''}
+              </option>
+            ))}
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-[var(--color-text-muted)]">

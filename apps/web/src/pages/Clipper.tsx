@@ -37,6 +37,7 @@ import {
   CAPTION_POSITION_LABELS,
   CAPTION_TRANSLATION_LABELS,
   COLOUR_GRADE_LABELS,
+  createBulkLinkJobs,
   createJob,
   defaultOstPosition,
   DUBBING_LANGUAGES,
@@ -53,6 +54,7 @@ import {
   type CaptionPosition,
   type CaptionTranslation,
   type ColourGrade,
+  type CreateJobInput,
   type HeadlineStyle,
   type JobSettings,
   type OstLanguage,
@@ -500,6 +502,56 @@ export function ClipperPage() {
   // A validated link source (no file/probe — Step 1's Continue and
   // Step 3's Start Processing accept it in place of a project).
   const [linkSource, setLinkSource] = useState<string | null>(null)
+
+  // Batch 26: bulk links — up to 5 links, one job each, one shared
+  // style spec. The links are the wizard's source in place of a
+  // single file/link; Step 3 creates them with createBulkLinkJobs
+  // and lands on /jobs. Parsed live from the textarea (no submit
+  // step — the Continue button stays disabled until the lines are
+  // valid). Turning bulk on clears the single source (and vice
+  // versa); manual windows / series do not apply to bulk jobs, so
+  // startRealProcessing strips them for a bulk run instead of
+  // letting the server 422.
+  const [bulkMode, setBulkMode] = useState(false)
+  const [bulkText, setBulkText] = useState('')
+  const bulkLinks = bulkMode
+    ? bulkText.split('\n').map((l) => l.trim()).filter(Boolean)
+    : []
+  const bulkLinksError = (() => {
+    if (!bulkMode) return null
+    if (bulkLinks.length === 0) return null
+    if (bulkLinks.length > 5) return 'Bulk jobs take at most 5 links — remove some.'
+    const bad = bulkLinks.filter((u) => {
+      try {
+        new URL(u)
+        return false
+      } catch {
+        return true
+      }
+    })
+    if (bad.length > 0) return `These do not look like links: ${bad.slice(0, 2).join(', ')}`
+    if (new Set(bulkLinks).size !== bulkLinks.length) {
+      return 'Each link can only be used once — remove the duplicate.'
+    }
+    return null
+  })()
+  const hasSource =
+    projectId !== null ||
+    linkSource !== null ||
+    (bulkMode && bulkLinks.length > 0 && bulkLinksError === null)
+
+  const setBulk = (on: boolean) => {
+    setBulkMode(on)
+    if (on) {
+      setFile(null)
+      setProjectId(null)
+      setLinkSource(null)
+      setLinkUrl('')
+      setLinkError(null)
+    } else {
+      setBulkText('')
+    }
+  }
 
   // Step 3 — real processing: creates a Job via the API and navigates
   // to the job page, where the worker renders the clips.
@@ -1584,8 +1636,11 @@ export function ClipperPage() {
    * wizard itself never pretends to render.
    */
   const startRealProcessing = async () => {
-    if ((!file && !linkSource) || processing) return
+    if ((!file && !linkSource && !(bulkMode && bulkLinks.length > 0)) || processing) return
     if (!specValid) return
+    // Batch 26: a bulk run needs valid lines — the Continue button
+    // already enforces this; this is the defence in depth.
+    if (bulkMode && bulkLinksError) return
     // Batch 10: job creation is blocked during maintenance and once
     // the daily limit is used up (the button is disabled too — this
     // is the defence in depth, the backend rejects it as well).
@@ -1602,7 +1657,7 @@ export function ClipperPage() {
       spec.durationMode === 'exact'
         ? spec.durationSeconds
         : Math.round((spec.durationMinSeconds + spec.durationMaxSeconds) / 2)
-    const result = await createJob({
+    const jobInput: CreateJobInput = {
       file: file ?? null,
       sourceUrl: linkSource ?? undefined,
       platform: spec.platform,
@@ -1699,8 +1754,30 @@ export function ClipperPage() {
       layout: spec.layout,
       contentType: spec.contentType,
       quality: spec.quality,
-    },
-    {
+    }
+    // Batch 26: bulk links — one job per link, same style spec;
+    // manual windows / series are stripped (they do not apply to
+    // bulk jobs — the server would 422). Lands on /jobs, where the
+    // new jobs are listed in link order.
+    if (bulkMode) {
+      const bulkResult = await createBulkLinkJobs(bulkLinks, {
+        ...jobInput,
+        file: null,
+        sourceUrl: undefined,
+        manualWindows: undefined,
+        seriesParts: null,
+        seriesTitle: '',
+      })
+      setProcessing(false)
+      setUploadProgress(null)
+      if (!bulkResult.ok) {
+        setProcessingError(bulkResult.error)
+        return
+      }
+      navigate('/jobs')
+      return
+    }
+    const result = await createJob(jobInput, {
       onUploadProgress: (fraction) => setUploadProgress(fraction),
     })
     setProcessing(false)
@@ -2469,62 +2546,117 @@ export function ClipperPage() {
               Import link, then style it on Step 2 — the worker downloads
               the video and the job page shows the real result.
             </p>
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-              <input
-                type="url"
-                value={linkUrl}
-                onChange={(e) => {
-                  setLinkUrl(e.target.value)
-                  setLinkError(null)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') submitLink()
-                }}
-                placeholder="Paste a YouTube, Drive or video link…"
-                aria-label="Video link to import"
-                className="w-full flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
-              />
+            <div className="mt-3 flex gap-2" role="tablist" aria-label="Link import mode">
               <button
                 type="button"
-                onClick={submitLink}
-                className="rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white"
+                role="tab"
+                aria-selected={!bulkMode}
+                onClick={() => setBulk(false)}
+                className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                  !bulkMode
+                    ? 'border-fuchsia-500/60 bg-fuchsia-500/15 text-white'
+                    : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:bg-ink-panel2'
+                }`}
               >
-                Import link
+                One link
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={bulkMode}
+                onClick={() => setBulk(true)}
+                className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                  bulkMode
+                    ? 'border-fuchsia-500/60 bg-fuchsia-500/15 text-white'
+                    : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:bg-ink-panel2'
+                }`}
+              >
+                Bulk links (up to 5)
               </button>
             </div>
-            {linkError ? (
-              <p role="alert" className="mt-3 text-sm text-red-300">
-                {linkError}
-              </p>
-            ) : null}
-            {linkSource ? (
-              <p className="mt-3 text-xs text-white">
-                Link ready: <span className="break-all">{linkSource}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLinkSource(null)
-                    setLinkUrl('')
-                  }}
-                  className="ml-2 text-xs font-medium text-red-300 hover:underline"
-                >
-                  Remove
-                </button>
-              </p>
-            ) : null}
+            {bulkMode ? (
+              <>
+                <p className="mt-3 text-sm text-[var(--color-text-muted)]">
+                  One link per line — each link becomes its own job with the same style from Step 2.
+                  Manual windows and series don&apos;t apply to bulk jobs; every link is auto-selected.
+                </p>
+                <textarea
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                  rows={5}
+                  placeholder={'https://www.youtube.com/watch?v=…\nhttps://www.tiktok.com/@…/video/…'}
+                  aria-label="Video links, one per line"
+                  className="mt-3 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                />
+                <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                  {bulkLinks.length} / 5 links
+                </p>
+                {bulkLinksError ? (
+                  <p role="alert" className="mt-2 text-sm text-red-300">
+                    {bulkLinksError}
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+                  <input
+                    type="url"
+                    value={linkUrl}
+                    onChange={(e) => {
+                      setLinkUrl(e.target.value)
+                      setLinkError(null)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') submitLink()
+                    }}
+                    placeholder="Paste a YouTube, Drive or video link…"
+                    aria-label="Video link to import"
+                    className="w-full flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={submitLink}
+                    className="rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white"
+                  >
+                    Import link
+                  </button>
+                </div>
+                {linkError ? (
+                  <p role="alert" className="mt-3 text-sm text-red-300">
+                    {linkError}
+                  </p>
+                ) : null}
+                {linkSource ? (
+                  <p className="mt-3 text-xs text-white">
+                    Link ready: <span className="break-all">{linkSource}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkSource(null)
+                        setLinkUrl('')
+                      }}
+                      className="ml-2 text-xs font-medium text-red-300 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </p>
+                ) : null}
+              </>
+            )}
           </div>
 
           <div className="mt-6 flex justify-end">
             <button
               type="button"
-              disabled={projectId === null && linkSource === null}
+              disabled={!hasSource}
               onClick={() => goTo(2)}
               className="flex items-center gap-2 rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
             >
               Continue to Style <ArrowRight className="h-4 w-4" />
             </button>
           </div>
-          {projectId === null && linkSource === null ? (
+          {!hasSource ? (
             <p className="mt-2 text-right text-xs text-[var(--color-text-muted)]">
               {probeStatus === 'probing'
                 ? IS_LOCAL_SITE
@@ -2645,14 +2777,14 @@ export function ClipperPage() {
                 </div>
                 <button
                   type="button"
-                  disabled={projectId === null && linkSource === null}
+                  disabled={!hasSource}
                   onClick={() => goTo(2)}
                   className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Continue to Style <ArrowRight className="h-4 w-4" />
                 </button>
                 <p className="mt-2 text-center text-xs text-[var(--color-text-muted)]">
-                  {projectId === null && linkSource === null
+                  {!hasSource
                     ? 'Choose a video first — options save into its project.'
                     : `Live summary: ${summary}`}
                 </p>
@@ -2692,7 +2824,9 @@ export function ClipperPage() {
                 ? `Video: ${file.name} · ${formatBytes(file.size)}`
                 : linkSource
                   ? `Link: ${linkSource}`
-                  : 'Set the style for this job.'}
+                  : bulkMode && bulkLinks.length > 0
+                    ? `${bulkLinks.length} link${bulkLinks.length === 1 ? '' : 's'} (bulk — one job each)`
+                    : 'Set the style for this job.'}
               {project ? ` · Project: ${project.title}` : ''}
             </p>
 
@@ -4303,16 +4437,16 @@ export function ClipperPage() {
               </button>
               <button
                 type="button"
-                disabled={(projectId === null && linkSource === null) || !specValid}
+                disabled={!hasSource || !specValid}
                 onClick={() => goTo(3)}
                 className="flex items-center gap-2 rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Continue to Process <ArrowRight className="h-4 w-4" />
               </button>
             </div>
-            {(projectId === null && linkSource === null) || !specValid ? (
+            {!hasSource || !specValid ? (
               <p className="mt-2 text-right text-xs text-[var(--color-text-muted)]">
-                {projectId === null && linkSource === null
+                {!hasSource
                   ? 'Probe a video on Step 1 first — the style is saved into its project.'
                   : 'Fix the highlighted fields to continue.'}
               </p>

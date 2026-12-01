@@ -31,6 +31,7 @@ export type TranslationKey =
   | 'navExportHistory'
   | 'navPostingSchedule'
   | 'navChannelWatches'
+  | 'navConnectedAccounts'
   | 'navUsageCredits'
   | 'navSettings'
   | 'navHelpSupport'
@@ -206,6 +207,7 @@ const EN: Record<TranslationKey, string> = {
   navExportHistory: 'Export History',
   navPostingSchedule: 'Posting Schedule',
   navChannelWatches: 'Channel Watches',
+  navConnectedAccounts: 'Connected Accounts',
   navUsageCredits: 'Usage & Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Help & Support',
@@ -384,6 +386,7 @@ const UR: Partial<Record<TranslationKey, string>> = {
   navExportHistory: 'Export History',
   navPostingSchedule: 'Posting Schedule',
   navChannelWatches: 'Channel Watches',
+  navConnectedAccounts: 'Connected Accounts',
   navUsageCredits: 'Usage aur Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Madad aur Support',

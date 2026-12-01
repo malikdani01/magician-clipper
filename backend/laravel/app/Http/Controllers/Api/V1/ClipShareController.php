@@ -40,15 +40,29 @@ class ClipShareController extends Controller
     public static function mintToken(Clip $clip, int $days): array
     {
         $expiresAt = now()->addDays($days);
-        $exp = $expiresAt->timestamp;
+
+        return [self::mintTokenForExpiry($clip, $expiresAt), $expiresAt];
+    }
+
+    /**
+     * Mint the token for one clip at an exact expiry. The token is
+     * a pure function of (clip, expiry, APP_KEY) — so a stored
+     * share-link row's plaintext token can be reconstructed from
+     * its expires_at without ever storing the token itself (Batch
+     * 26 uses this to reuse a still-valid link instead of minting
+     * a second row for the same clip + expiry, which would collide
+     * on the token_hash unique index).
+     */
+    public static function mintTokenForExpiry(Clip $clip, \DateTimeInterface $expiresAt): string
+    {
+        $exp = $expiresAt->getTimestamp();
         $signature = hash_hmac(
             'sha256',
             "clip-share|{$clip->id}|{$exp}",
             (string) config('app.key')
         );
-        $token = "v1.{$clip->id}.{$exp}.{$signature}";
 
-        return [$token, $expiresAt];
+        return "v1.{$clip->id}.{$exp}.{$signature}";
     }
 
     /** Verify a token's shape + signature. Null when tampered/unknown. */

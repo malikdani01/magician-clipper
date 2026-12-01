@@ -13,6 +13,7 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  Link2,
   ListVideo,
   LogOut,
   Menu,
@@ -48,6 +49,9 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // Batch 25 (2026-12-01): channel watches — auto-create a job
   // when a watched channel uploads a new video.
   { to: '/channel-watches', labelKey: 'navChannelWatches', icon: Eye },
+  // Batch 26 (2026-12-01): connected accounts — TikTok /
+  // Instagram via OAuth, for posting from the queue.
+  { to: '/accounts', labelKey: 'navConnectedAccounts', icon: Link2 },
   { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   // Batch 21: templates library + stock library (licensed music +

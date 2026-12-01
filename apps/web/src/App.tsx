@@ -13,6 +13,7 @@ import { ExportsPage } from './pages/Exports'
 import { HelpPage } from './pages/Help'
 import { JobDetailPage } from './pages/JobDetail'
 import { ChannelWatchesPage } from './pages/ChannelWatches'
+import { ConnectedAccountsPage } from './pages/ConnectedAccounts'
 import { JobsPage } from './pages/Jobs'
 import { LibraryPage } from './pages/Library'
 import { InstallPrompt } from './components/InstallPrompt'
@@ -85,6 +86,9 @@ export function App() {
                 {/* Batch 25: channel watches — auto-create a job when
                     a watched channel uploads a new video. */}
                 <Route path="channel-watches" element={<ChannelWatchesPage />} />
+                {/* Batch 26: connected accounts — TikTok / Instagram
+                    via OAuth, for posting from the queue. */}
+                <Route path="accounts" element={<ConnectedAccountsPage />} />
                 <Route path="editor" element={<EditorPage />} />
                 <Route path="captions" element={<Navigate to="/settings" replace />} />
                 <Route path="brand-kit" element={<BrandKitPage />} />

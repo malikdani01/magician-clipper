@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\V1\BrandAssetController;
 use App\Http\Controllers\Api\V1\CapabilitiesController;
 use App\Http\Controllers\Api\V1\ClipController;
 use App\Http\Controllers\Api\V1\ClipShareController;
+use App\Http\Controllers\Api\V1\ConnectedAccountController;
 use App\Http\Controllers\Api\V1\ChannelWatchController;
 use App\Http\Controllers\Api\V1\CloudStorageController;
 use App\Http\Controllers\Api\V1\EdlController;
@@ -75,6 +76,11 @@ Route::prefix('v1')->group(function () {
         ->middleware('throttle:10,1');
     Route::get('/auth/google/callback', [GoogleAuthController::class, 'callback'])
         ->middleware('throttle:10,1');
+    // Batch 26: Connected Accounts — the OAuth callback is public
+    // (the platform calls it; the state token carries the user).
+    // It redirects on to the frontend /accounts page.
+    Route::get('/connected-accounts/{platform}/callback', [ConnectedAccountController::class, 'callback'])
+        ->middleware('throttle:10,1');
 
     Route::middleware('auth:sanctum')->group(function () {
 
@@ -128,6 +134,11 @@ Route::prefix('v1')->group(function () {
         // --- Processing jobs (user-facing, Phase 3 Job System) ---
         Route::get('/jobs', [JobController::class, 'index']);
         Route::post('/jobs', [JobController::class, 'store'])
+            ->middleware('throttle:6,1');
+        // Batch 26: bulk LINK jobs — several links, one job each
+        // (max 5). Registered before /jobs/{job} so the literal
+        // segment can never be captured as a job id.
+        Route::post('/jobs/bulk-links', [JobController::class, 'storeBulkLinks'])
             ->middleware('throttle:6,1');
         Route::get('/jobs/{job}', [JobController::class, 'show']);
         Route::post('/jobs/{job}/cancel', [JobController::class, 'cancel']);
@@ -205,6 +216,21 @@ Route::prefix('v1')->group(function () {
         Route::get('/scheduled-posts', [ScheduledPostController::class, 'index']);
         Route::post('/scheduled-posts', [ScheduledPostController::class, 'store']);
         Route::patch('/scheduled-posts/{scheduledPost}', [ScheduledPostController::class, 'update']);
+        // Batch 26: Post now — the user's explicit post attempt for
+        // one row, gated behind its connected account.
+        Route::post('/scheduled-posts/{scheduledPost}/post-now', [ScheduledPostController::class, 'postNow'])
+            ->middleware('throttle:6,1');
+
+        // Batch 26: Connected Accounts — TikTok / Instagram via
+        // OAuth. Honest "not configured" until the user's own
+        // developer-app credentials are saved (see
+        // ConnectedAccountController).
+        Route::get('/connected-accounts', [ConnectedAccountController::class, 'index']);
+        Route::get('/connected-accounts/{platform}/app-settings', [ConnectedAccountController::class, 'showAppSettings']);
+        Route::put('/connected-accounts/{platform}/app-settings', [ConnectedAccountController::class, 'saveAppSettings']);
+        Route::get('/connected-accounts/{platform}/connect', [ConnectedAccountController::class, 'connect'])
+            ->middleware('throttle:10,1');
+        Route::delete('/connected-accounts/{platform}', [ConnectedAccountController::class, 'disconnect']);
 
         // Batch 25: best time to post — general per-platform windows
         // (labelled general) + the honest personalised flag.

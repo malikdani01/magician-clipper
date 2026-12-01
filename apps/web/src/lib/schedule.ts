@@ -9,7 +9,15 @@
 import { API_URL, getToken } from './api'
 
 export type ScheduledPostPlatform = 'tiktok' | 'instagram'
-export type ScheduledPostStatus = 'scheduled' | 'posted' | 'cancelled'
+export type ScheduledPostStatus = 'scheduled' | 'posted' | 'cancelled' | 'failed'
+
+export interface ScheduledPostAccount {
+  id: number
+  platform: ScheduledPostPlatform
+  account_name: string | null
+  account_handle: string | null
+  status: string
+}
 
 export interface ScheduledPost {
   id: number
@@ -17,8 +25,14 @@ export interface ScheduledPost {
   clip_title: string | null
   job_id: number | null
   platform: ScheduledPostPlatform
+  connected_account_id: number | null
+  connected_account: ScheduledPostAccount | null
   scheduled_at: string
   status: ScheduledPostStatus
+  post_attempted_at: string | null
+  posted_at: string | null
+  post_error: string | null
+  post_reference: string | null
   created_at: string
   updated_at: string
 }
@@ -68,18 +82,26 @@ export async function listScheduledPosts(opts?: {
   }
 }
 
-/** POST /api/v1/scheduled-posts — schedule one Ready clip. */
+/** POST /api/v1/scheduled-posts — schedule one Ready clip.
+ * Batch 26: an optional connectedAccountId attaches the account
+ * the post should go out on (must match the platform). */
 export async function createScheduledPost(
   clipId: number,
   platform: ScheduledPostPlatform,
   scheduledAt: string,
+  connectedAccountId?: number | null,
 ): Promise<ScheduledPostResult> {
   if (!getToken()) return { ok: false, error: 'Sign in to schedule a post.' }
   try {
     const res = await fetch(`${API_URL}/scheduled-posts`, {
       method: 'POST',
       headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clip_id: clipId, platform, scheduled_at: scheduledAt }),
+      body: JSON.stringify({
+        clip_id: clipId,
+        platform,
+        scheduled_at: scheduledAt,
+        connected_account_id: connectedAccountId ?? null,
+      }),
     })
     const body: unknown = await res.json().catch(() => null)
     if (!res.ok) {
@@ -100,10 +122,15 @@ export async function createScheduledPost(
 }
 
 /** PATCH /api/v1/scheduled-posts/{id} — reschedule and/or mark
- * Posted / Cancelled. Only a row still 'scheduled' can change. */
+ * Posted / Cancelled, and/or (re)attach a connected account.
+ * Only a row still 'scheduled' or 'failed' can change. */
 export async function updateScheduledPost(
   id: number,
-  patch: { scheduled_at?: string; status?: ScheduledPostStatus },
+  patch: {
+    scheduled_at?: string
+    status?: ScheduledPostStatus
+    connected_account_id?: number | null
+  },
 ): Promise<ScheduledPostResult> {
   if (!getToken()) return { ok: false, error: 'Sign in to change a scheduled post.' }
   try {
@@ -117,6 +144,41 @@ export async function updateScheduledPost(
       return {
         ok: false,
         error: serverMessage(body, `Could not update the scheduled post (HTTP ${res.status})`),
+        status: res.status,
+      }
+    }
+    const post = (body as { scheduled_post?: ScheduledPost }).scheduled_post
+    if (!post || typeof post.id !== 'number') {
+      return { ok: false, error: 'The server did not return the scheduled post.' }
+    }
+    return { ok: true, post }
+  } catch {
+    return { ok: false, error: 'Backend is not reachable.' }
+  }
+}
+
+/**
+ * Batch 26: POST /api/v1/scheduled-posts/{id}/post-now — the
+ * user's explicit "post it now" for one row. Only a 'scheduled'
+ * or 'failed' row. The server attempts the post through the
+ * row's connected account and records the outcome on the row:
+ * success → posted + post_reference; failure → failed + the
+ * exact reason in post_error (retryable). No account, no app
+ * credentials, or a platform rejection all come back as an
+ * honest 422 with the reason — never a fake Posted.
+ */
+export async function postNowScheduledPost(id: number): Promise<ScheduledPostResult> {
+  if (!getToken()) return { ok: false, error: 'Sign in to post.' }
+  try {
+    const res = await fetch(`${API_URL}/scheduled-posts/${id}/post-now`, {
+      method: 'POST',
+      headers: authHeaders(),
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: serverMessage(body, `Could not post now (HTTP ${res.status})`),
         status: res.status,
       }
     }

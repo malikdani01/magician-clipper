@@ -1138,6 +1138,153 @@ function appendSettingsForm(form: FormData, input: CreateJobInput): void {
 }
 
 /**
+ * Batch 26: the JSON settings body shared by the single link-job
+ * path (createJob) and the bulk link-job path (createBulkLinkJobs).
+ * Extracted so the two can never drift apart — the Batch 21
+ * parent fix had to restore five settings the link path dropped.
+ * Undefined values are dropped by JSON.stringify, so an unset
+ * optional never rides (same rule as the FormData path).
+ */
+function linkJobSettings(input: CreateJobInput): Record<string, unknown> {
+  return {
+platform: input.platform,
+aspect_ratio: input.aspectRatio,
+clip_count: input.clipCount,
+duration_mode: input.durationMode,
+duration_seconds: input.durationSeconds,
+duration_min_seconds: input.durationMinSeconds ?? null,
+duration_max_seconds: input.durationMaxSeconds ?? null,
+captions_enabled: input.captionsEnabled,
+captions_language: input.captionsLanguage,
+caption_style: input.captionStyle,
+selection_mode: input.selectionMode ?? 'interesting_only',
+on_screen_text: input.onScreenText,
+auto_zoom: input.autoZoom,
+face_tracking: input.faceTracking,
+silence_removal: input.silenceRemoval,
+filler_removal: input.fillerRemoval,
+headline_style: input.headlineStyle,
+caption_position: input.captionPosition,
+ost_position: input.ostPosition,
+ost_language: input.ostLanguage,
+sfx: input.sfx,
+colour_grade: input.colourGrade,
+beat_sync: input.beatSync,
+caption_translation: input.captionTranslation,
+export_ratios: input.exportRatios,
+// Batch 23: the link (JSON) path must carry the export
+// resolution + AI extras too, with the same semantics as
+// appendSettingsForm above — otherwise a link job would
+// silently lose them. export_quality rides only for
+// 720p/1080p (never 2160p — the old enum rejects it).
+export_resolution: input.exportResolution ?? '720p',
+export_quality:
+  (input.exportResolution ?? '720p') === '2160p'
+    ? undefined
+    : (input.exportResolution ?? '720p'),
+ai_upscale: input.aiUpscale || undefined,
+faceless: input.faceless || undefined,
+faceless_script:
+  input.faceless && input.facelessScript && input.facelessScript.trim()
+    ? input.facelessScript.trim().slice(0, 2000)
+    : null,
+eye_contact: input.eyeContact || undefined,
+avatar_id: input.avatarId ?? null,
+logo_overlay: input.logoOverlay,
+caption_safe_zone: input.captionSafeZone,
+ost_persistent: input.ostPersistent,
+ost_animation: input.ostAnimation,
+end_card: input.endCard,
+end_card_text: input.endCardText.trim()
+  ? input.endCardText.trim().slice(0, 40)
+  : null,
+keyword_popups: input.keywordPopups,
+lower_third_text: input.lowerThirdText.trim()
+  ? input.lowerThirdText.trim().slice(0, 40)
+  : null,
+progress_bar: input.progressBar,
+job_type: input.jobType,
+campaign_requirements:
+  input.jobType === 'campaign' ? (input.campaignRequirements ?? null) : null,
+campaign_brief:
+  input.jobType === 'campaign' ? (input.campaignRequirements ?? null) : null,
+notes: input.notes ?? null,
+layout: input.layout,
+content_type: input.contentType,
+quality: input.quality,
+// Batch 18: the link (JSON) path must carry manual
+// windows / series too — otherwise a link job would
+// silently auto-select instead of using the picked
+// moments (the file path sends them as form fields).
+manual_windows:
+  input.manualWindows && input.manualWindows.length > 0
+    ? input.manualWindows
+    : null,
+series_parts: input.seriesParts ?? null,
+series_title:
+  input.seriesTitle && input.seriesTitle.trim()
+    ? input.seriesTitle.trim().slice(0, 100)
+    : null,
+// Batch 21: the link (JSON) path must carry the picked
+// stock clip + library track too, or a link job would
+// silently drop them (the file path sends them as form
+// fields). Both are opt-in per job, never auto-added.
+b_roll_video_url: input.bRollVideoUrl ?? null,
+library_music_id: input.libraryMusicId ?? null,
+// Parent fix (Batch 21 verify): the link (JSON) path
+// dropped five Batch 15/19 settings the file path sends
+// as form fields — a link job silently lost the prompt,
+// the B-roll toggle, the AI-hook toggle, pattern
+// interrupts and loop-perfect (backend defaults applied
+// instead). Carry them with the same semantics as
+// appendSettingsForm above.
+pattern_interrupts: input.patternInterrupts ?? true,
+loop_perfect: input.loopPerfect ?? false,
+ai_hook_rewrite: input.aiHookRewrite ?? true,
+moment_prompt:
+  input.momentPrompt && input.momentPrompt.trim()
+    ? input.momentPrompt.trim().slice(0, 200)
+    : null,
+// Default-OFF toggles ride only when ON (undefined is
+// dropped by JSON.stringify, so an unset optional never
+// rides — same rule as the FormData path above).
+b_roll: input.bRoll || undefined,
+// Batch 22: the link (JSON) path must carry the voice
+// features too, with the same semantics as
+// appendSettingsForm above — otherwise a link job would
+// silently lose them (the file path sends them as form
+// fields). Empty text = null (narrate the hook/title);
+// the dubbing language rides only when dubbing is on;
+// the background colour rides only for solid + a valid
+// #rrggbb, and the mode defaults to 'blur'.
+voiceover: input.voiceover || undefined,
+voiceover_text:
+  input.voiceoverText && input.voiceoverText.trim()
+    ? input.voiceoverText.trim().slice(0, 500)
+    : null,
+voiceover_voice: input.voiceoverVoice ?? null,
+voice_clone_id: input.voiceCloneId ?? null,
+overdub_text:
+  input.overdubText && input.overdubText.trim()
+    ? input.overdubText.trim().slice(0, 500)
+    : null,
+dubbing: input.dubbing || undefined,
+dubbing_language:
+  input.dubbing && input.dubbingLanguage ? input.dubbingLanguage : null,
+background_removal: input.backgroundRemoval || undefined,
+background_mode:
+  input.backgroundRemoval && input.backgroundMode === 'solid' ? 'solid' : 'blur',
+background_color:
+  input.backgroundRemoval &&
+  input.backgroundMode === 'solid' &&
+  input.backgroundColor &&
+  /^#[0-9a-fA-F]{6}$/.test(input.backgroundColor)
+    ? input.backgroundColor
+    : null,
+  }
+}
+
+/**
  * POST /api/v1/jobs. File source → multipart (via XMLHttpRequest so
  * the upload shows real progress); link source → JSON (fetch).
  * 600s timeout: a big upload can take minutes on a slow connection —
@@ -1168,143 +1315,7 @@ export async function createJob(
       res = await fetch(`${API_URL}/jobs`, {
         method: 'POST',
         headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source_url: input.sourceUrl,
-          platform: input.platform,
-          aspect_ratio: input.aspectRatio,
-          clip_count: input.clipCount,
-          duration_mode: input.durationMode,
-          duration_seconds: input.durationSeconds,
-          duration_min_seconds: input.durationMinSeconds ?? null,
-          duration_max_seconds: input.durationMaxSeconds ?? null,
-          captions_enabled: input.captionsEnabled,
-          captions_language: input.captionsLanguage,
-          caption_style: input.captionStyle,
-          selection_mode: input.selectionMode ?? 'interesting_only',
-          on_screen_text: input.onScreenText,
-          auto_zoom: input.autoZoom,
-          face_tracking: input.faceTracking,
-          silence_removal: input.silenceRemoval,
-          filler_removal: input.fillerRemoval,
-          headline_style: input.headlineStyle,
-          caption_position: input.captionPosition,
-          ost_position: input.ostPosition,
-          ost_language: input.ostLanguage,
-          sfx: input.sfx,
-          colour_grade: input.colourGrade,
-          beat_sync: input.beatSync,
-          caption_translation: input.captionTranslation,
-          export_ratios: input.exportRatios,
-          // Batch 23: the link (JSON) path must carry the export
-          // resolution + AI extras too, with the same semantics as
-          // appendSettingsForm above — otherwise a link job would
-          // silently lose them. export_quality rides only for
-          // 720p/1080p (never 2160p — the old enum rejects it).
-          export_resolution: input.exportResolution ?? '720p',
-          export_quality:
-            (input.exportResolution ?? '720p') === '2160p'
-              ? undefined
-              : (input.exportResolution ?? '720p'),
-          ai_upscale: input.aiUpscale || undefined,
-          faceless: input.faceless || undefined,
-          faceless_script:
-            input.faceless && input.facelessScript && input.facelessScript.trim()
-              ? input.facelessScript.trim().slice(0, 2000)
-              : null,
-          eye_contact: input.eyeContact || undefined,
-          avatar_id: input.avatarId ?? null,
-          logo_overlay: input.logoOverlay,
-          caption_safe_zone: input.captionSafeZone,
-          ost_persistent: input.ostPersistent,
-          ost_animation: input.ostAnimation,
-          end_card: input.endCard,
-          end_card_text: input.endCardText.trim()
-            ? input.endCardText.trim().slice(0, 40)
-            : null,
-          keyword_popups: input.keywordPopups,
-          lower_third_text: input.lowerThirdText.trim()
-            ? input.lowerThirdText.trim().slice(0, 40)
-            : null,
-          progress_bar: input.progressBar,
-          job_type: input.jobType,
-          campaign_requirements:
-            input.jobType === 'campaign' ? (input.campaignRequirements ?? null) : null,
-          campaign_brief:
-            input.jobType === 'campaign' ? (input.campaignRequirements ?? null) : null,
-          notes: input.notes ?? null,
-          layout: input.layout,
-          content_type: input.contentType,
-          quality: input.quality,
-          // Batch 18: the link (JSON) path must carry manual
-          // windows / series too — otherwise a link job would
-          // silently auto-select instead of using the picked
-          // moments (the file path sends them as form fields).
-          manual_windows:
-            input.manualWindows && input.manualWindows.length > 0
-              ? input.manualWindows
-              : null,
-          series_parts: input.seriesParts ?? null,
-          series_title:
-            input.seriesTitle && input.seriesTitle.trim()
-              ? input.seriesTitle.trim().slice(0, 100)
-              : null,
-          // Batch 21: the link (JSON) path must carry the picked
-          // stock clip + library track too, or a link job would
-          // silently drop them (the file path sends them as form
-          // fields). Both are opt-in per job, never auto-added.
-          b_roll_video_url: input.bRollVideoUrl ?? null,
-          library_music_id: input.libraryMusicId ?? null,
-          // Parent fix (Batch 21 verify): the link (JSON) path
-          // dropped five Batch 15/19 settings the file path sends
-          // as form fields — a link job silently lost the prompt,
-          // the B-roll toggle, the AI-hook toggle, pattern
-          // interrupts and loop-perfect (backend defaults applied
-          // instead). Carry them with the same semantics as
-          // appendSettingsForm above.
-          pattern_interrupts: input.patternInterrupts ?? true,
-          loop_perfect: input.loopPerfect ?? false,
-          ai_hook_rewrite: input.aiHookRewrite ?? true,
-          moment_prompt:
-            input.momentPrompt && input.momentPrompt.trim()
-              ? input.momentPrompt.trim().slice(0, 200)
-              : null,
-          // Default-OFF toggles ride only when ON (undefined is
-          // dropped by JSON.stringify, so an unset optional never
-          // rides — same rule as the FormData path above).
-          b_roll: input.bRoll || undefined,
-          // Batch 22: the link (JSON) path must carry the voice
-          // features too, with the same semantics as
-          // appendSettingsForm above — otherwise a link job would
-          // silently lose them (the file path sends them as form
-          // fields). Empty text = null (narrate the hook/title);
-          // the dubbing language rides only when dubbing is on;
-          // the background colour rides only for solid + a valid
-          // #rrggbb, and the mode defaults to 'blur'.
-          voiceover: input.voiceover || undefined,
-          voiceover_text:
-            input.voiceoverText && input.voiceoverText.trim()
-              ? input.voiceoverText.trim().slice(0, 500)
-              : null,
-          voiceover_voice: input.voiceoverVoice ?? null,
-          voice_clone_id: input.voiceCloneId ?? null,
-          overdub_text:
-            input.overdubText && input.overdubText.trim()
-              ? input.overdubText.trim().slice(0, 500)
-              : null,
-          dubbing: input.dubbing || undefined,
-          dubbing_language:
-            input.dubbing && input.dubbingLanguage ? input.dubbingLanguage : null,
-          background_removal: input.backgroundRemoval || undefined,
-          background_mode:
-            input.backgroundRemoval && input.backgroundMode === 'solid' ? 'solid' : 'blur',
-          background_color:
-            input.backgroundRemoval &&
-            input.backgroundMode === 'solid' &&
-            input.backgroundColor &&
-            /^#[0-9a-fA-F]{6}$/.test(input.backgroundColor)
-              ? input.backgroundColor
-              : null,
-        }),
+        body: JSON.stringify({ source_url: input.sourceUrl, ...linkJobSettings(input) }),
         signal,
       })
     }
@@ -1370,6 +1381,59 @@ export async function createBulkJobs(
       method: 'POST',
       headers: authHeaders(),
       body: form,
+      signal,
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: serverMessage(body, `Could not create the jobs (HTTP ${res.status})`),
+        status: res.status,
+      }
+    }
+    const jobs = (body as { jobs?: Job[] }).jobs
+    if (!Array.isArray(jobs) || jobs.some((j) => typeof j.id !== 'number')) {
+      return { ok: false, error: 'The server created the jobs but returned an unusable response.' }
+    }
+    return { ok: true, jobs }
+  } catch (err) {
+    return {
+      ok: false,
+      error: isUnreachable(err)
+        ? unreachableMessage(err instanceof Error && err.name === 'AbortError')
+        : err instanceof Error
+          ? err.message
+          : 'Could not create the jobs.',
+    }
+  } finally {
+    cancel()
+  }
+}
+
+
+/**
+ * Batch 26: POST /api/v1/jobs/bulk-links — up to 5 links, one job
+ * per link, ONE shared settings form (linkJobSettings, the same
+ * body as a single link job). Returns the created jobs in link
+ * order. The backend validates every link before creating any
+ * job, so a bad link fails the whole request with no jobs made.
+ */
+export async function createBulkLinkJobs(
+  urls: string[],
+  input: CreateJobInput,
+): Promise<BulkJobResult> {
+  if (!getToken()) {
+    return { ok: false, error: 'Sign in to create jobs.' }
+  }
+  if (urls.length < 1 || urls.length > 5) {
+    return { ok: false, error: 'Paste between 1 and 5 links.' }
+  }
+  const { signal, cancel } = timeoutSignal(600000)
+  try {
+    const res = await fetch(`${API_URL}/jobs/bulk-links`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_urls: urls, ...linkJobSettings(input) }),
       signal,
     })
     const body: unknown = await res.json().catch(() => null)

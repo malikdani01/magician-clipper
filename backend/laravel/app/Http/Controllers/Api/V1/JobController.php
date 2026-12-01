@@ -509,6 +509,158 @@ class JobController extends Controller
     }
 
     /**
+     * Batch 26: bulk LINK job creation — up to 5 source URLs with
+     * ONE shared settings form, one job per link, identical
+     * settings. Every URL is validated with isAllowedSourceUrl
+     * BEFORE any job is created, so one bad link rejects the whole
+     * request with no jobs made. A project_id puts all jobs in
+     * that project; otherwise each link gets its own project
+     * (title = the link's host). Returns ['jobs' => [...]]; the
+     * single-link response is unchanged. Bulk link jobs take no
+     * music bed (the form has no bed picker for links).
+     */
+    public function storeBulkLinks(Request $request)
+    {
+        // Batch 10: suspended users, maintenance mode and the bulk
+        // feature toggle stop here, before any validation.
+        if (($gateError = PlatformGate::forJobCreation($request->user())) !== null) {
+            return $gateError;
+        }
+        if (! PlatformSettings::feature('bulk_jobs')) {
+            return PlatformGate::featureDenied('bulk_jobs', 'Bulk jobs are disabled by the admin.');
+        }
+
+        $user = $request->user();
+
+        $validated = $request->validate(array_merge([
+            'title' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'project_id' => ['sometimes', 'nullable', 'integer', 'exists:projects,id'],
+            'source_urls' => ['required', 'array', 'min:1', 'max:' . PlatformSettings::limit('max_bulk_files')],
+            'source_urls.*' => ['url', 'max:2048'],
+        ], JobSettingsRules::rules(PlanService::effectiveMaxClips($user))));
+
+        if (! empty($request->input('source_url'))) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Bulk link jobs take source_urls (an array) — a single source_url cannot be shared across multiple jobs.',
+            ], 422);
+        }
+
+        // Batch 18: manual windows and series are per-source
+        // choices — the same windows / parts cannot apply to
+        // several different links. Create one job per link instead.
+        if (! empty($validated['manual_windows']) || ! empty($validated['series_parts'])) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Manual windows and series are not supported for bulk jobs — create one job per link instead.',
+            ], 422);
+        }
+
+        if (($sharedError = $this->checkSharedRules($validated)) !== null) {
+            return $sharedError;
+        }
+
+        // Batch 23: an avatar_id must be an Avatar the user owns.
+        if (($avatarError = $this->checkAvatarOwnership($user, $validated)) !== null) {
+            return $avatarError;
+        }
+
+        // Batch 10: disabled features and the daily limit (counted
+        // across ALL links in this bulk request) are enforced before
+        // any job is created.
+        if (($featureError = PlatformGate::forJobSettings($validated, false)) !== null) {
+            return $featureError;
+        }
+        $urls = array_values($validated['source_urls']);
+        if (($limitError = PlatformGate::dailyLimit($user, count($urls))) !== null) {
+            return $limitError;
+        }
+        // Batch 11: the plan total counts every link in the bulk
+        // request; the export tier is shared across all of them.
+        $expectedRows = QueueEstimate::expectedClipRows([
+            'clip_count' => $validated['clip_count'],
+            'export_ratios' => $validated['export_ratios'] ?? null,
+            'aspect_ratio' => $validated['aspect_ratio'],
+        ]) * count($urls);
+        if (($clipsError = PlatformGate::totalClips($user, $expectedRows)) !== null) {
+            return $clipsError;
+        }
+        if (($tierError = PlatformGate::exportTier($user, $validated['export_resolution'] ?? $validated['export_quality'] ?? null)) !== null) {
+            return $tierError;
+        }
+
+        // No duplicate links in one request — the same source twice
+        // would make two identical jobs.
+        $seen = [];
+        foreach ($urls as $url) {
+            if (isset($seen[$url])) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => "The link '{$url}' appears more than once — each link can only be used once per bulk request.",
+                ], 422);
+            }
+            $seen[$url] = true;
+        }
+
+        // Validate EVERY link first — one bad link rejects the
+        // request before any job is created.
+        $bad = [];
+        foreach ($urls as $url) {
+            if (! self::isAllowedSourceUrl($url)) {
+                $bad[] = $url;
+            }
+        }
+        if ($bad !== []) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'These links are not supported (use a YouTube, TikTok, Google Drive, or direct video-file link): '.implode(', ', $bad),
+            ], 422);
+        }
+
+        $project = null;
+        if (! empty($validated['project_id'])) {
+            $project = Project::findOrFail($validated['project_id']);
+            // Batch 23: same edit check as single-job creation (see
+            // store()).
+            if (! $project->userCanEdit($user)) {
+                return response()->json(['error' => 'forbidden', 'message' => 'You cannot create jobs in this project.'], 403);
+            }
+        }
+
+        $jobs = [];
+        foreach ($urls as $url) {
+            $jobProject = $project ?? $user->projects()->create([
+                'title' => $validated['title'] ?? ('Clip job — '.parse_url($url, PHP_URL_HOST)),
+                'description' => null,
+                'content_type' => $validated['content_type'] ?? 'general',
+                'status' => Project::STATUS_PROCESSING,
+            ]);
+
+            $settings = self::buildSettings($validated, 'link', $url, null, $user);
+
+            $job = ProcessingJob::create([
+                'project_id' => $jobProject->id,
+                'user_id' => $user->id,
+                'media_asset_id' => null,
+                'state' => ProcessingJob::STATE_QUEUED,
+                'stage' => 'Queued',
+                'progress' => 0,
+                'settings' => $settings,
+                'source_type' => 'link',
+                'source_url' => $url,
+                'source_path' => null,
+                'disk' => MediaStorage::DISK_LOCAL,
+                // Batch 12: manual brief checks start unchecked from
+                // job creation (see store()).
+                'campaign_manual_checks' => CampaignChecklist::manualChecksForJob($settings),
+            ]);
+            $jobs[] = $job->fresh()->toUserArray();
+        }
+
+        return response()->json(['jobs' => $jobs], 201);
+    }
+
+    /**
      * Cross-field checks shared by single + bulk creation: a
      * campaign job needs its requirements text, and a min/max
      * duration pair must be ordered. Returns a 422 response or null.

@@ -14,23 +14,26 @@ import { CalendarDays } from 'lucide-react'
 import { PageHeader } from '../components/PageHeader'
 import {
   listScheduledPosts,
+  postNowScheduledPost,
   updateScheduledPost,
   type ScheduledPost,
   type ScheduledPostStatus,
 } from '../lib/schedule'
 import { getBestTimeToPost, type BestTimeResult } from '../lib/bestTime'
 
-type Tab = 'scheduled' | 'posted' | 'cancelled'
+type Tab = 'scheduled' | 'posted' | 'cancelled' | 'failed'
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'scheduled', label: 'Upcoming' },
   { id: 'posted', label: 'Posted' },
+  { id: 'failed', label: 'Failed' },
   { id: 'cancelled', label: 'Cancelled' },
 ]
 
 const EMPTY_TEXT: Record<Tab, string> = {
   scheduled: 'No posts scheduled yet — schedule one from a Ready clip on its job page.',
   posted: 'No posts marked Posted yet — post a scheduled clip from your phone, then mark it Posted here.',
+  failed: 'No failed posts — a Post-now attempt the platform refused lands here with the exact reason.',
   cancelled: 'No cancelled posts.',
 }
 
@@ -93,6 +96,23 @@ export function PostingSchedulePage() {
     void load(tab)
   }
 
+  // Batch 26: Post now — the user's explicit post attempt for one
+  // row, through its connected account. The server records the
+  // outcome on the row (posted + reference, or failed + the exact
+  // reason); the row moves tabs accordingly.
+  const postNow = async (id: number) => {
+    setActingId(id)
+    setActionError(null)
+    const result = await postNowScheduledPost(id)
+    setActingId(null)
+    if (!result.ok) {
+      setActionError(result.error)
+      void load(tab)
+      return
+    }
+    void load(tab)
+  }
+
   const formatWhen = (iso: string) =>
     new Date(iso).toLocaleString(undefined, {
       weekday: 'short',
@@ -113,8 +133,9 @@ export function PostingSchedulePage() {
         subtitle="Your posting queue — schedule here, post from your phone, then mark Posted."
       />
       <p className="mt-3 rounded-xl border border-ink-border bg-ink-panel px-4 py-3 text-sm text-[var(--color-text-muted)]">
-        Posting is manual — schedule here, post from your phone, then mark
-        Posted. Nothing is posted automatically.
+        Post now publishes a clip from here through its connected account — or post from your phone
+        and mark Posted. Nothing is posted automatically, and a post without a connected account is
+        refused with the reason instead of pretending to go out.
       </p>
 
       {/* Batch 25: best time to post — per-platform general
@@ -172,8 +193,11 @@ export function PostingSchedulePage() {
               ))}
             <p className="mt-3 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-xs text-[var(--color-text-muted)]">
               Your account — <span className="font-medium text-white">Not connected yet</span>. Per-account best
-              times need platform analytics connected (coming with Connected Accounts) — until then these are
-              general best times for {bestTime.timezone === 'Asia/Karachi' ? 'Pakistan time (PKT)' : bestTime.timezone},
+              times need platform analytics connected —{' '}
+              <Link to="/accounts" className="text-white underline">
+                connect an account
+              </Link>{' '}
+              — until then these are general best times for {bestTime.timezone === 'Asia/Karachi' ? 'Pakistan time (PKT)' : bestTime.timezone},
               not your audience&apos;s actual habits.
             </p>
           </>
@@ -251,14 +275,55 @@ export function PostingSchedulePage() {
                     <span className="rounded-full border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-semibold text-sky-300">
                       Posted
                     </span>
+                  ) : post.status === 'failed' ? (
+                    <span className="rounded-full border border-red-500/40 bg-red-500/10 px-3 py-1 text-xs font-semibold text-red-300">
+                      Failed
+                    </span>
                   ) : (
                     <span className="rounded-full border border-ink-border bg-ink-panel2 px-3 py-1 text-xs font-semibold text-[var(--color-text-muted)]">
                       Cancelled
                     </span>
                   )}
                 </div>
-                {post.status === 'scheduled' ? (
+                {post.connected_account ? (
+                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                    Account: {post.connected_account.account_handle ?? post.connected_account.account_name ?? 'Connected account'}
+                    {post.connected_account.status !== 'connected' ? ` (${post.connected_account.status})` : ''}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                    No account attached —{' '}
+                    <Link to="/accounts" className="text-white underline">
+                      connect one
+                    </Link>{' '}
+                    to post from here.
+                  </p>
+                )}
+                {post.status === 'failed' && post.post_error ? (
+                  <p className="mt-1 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                    {post.post_error}
+                  </p>
+                ) : null}
+                {post.status === 'posted' && post.post_reference ? (
+                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                    Platform reference: {post.post_reference}
+                  </p>
+                ) : null}
+                {post.status === 'scheduled' || post.status === 'failed' ? (
                   <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={actingId === post.id}
+                      onClick={() => void postNow(post.id)}
+                      title={
+                        post.connected_account
+                          ? `Publish this clip publicly on ${post.platform === 'tiktok' ? 'TikTok' : 'Instagram'} via ${post.connected_account.account_handle ?? post.connected_account.account_name ?? 'the connected account'}`
+                          : 'Attach a connected account first — Post now is refused without one.'
+                      }
+                      className="rounded-xl bg-fuchsia-600 px-4 py-2 text-sm font-semibold text-white hover:bg-fuchsia-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {actingId === post.id ? 'Posting…' : 'Post now'}
+                    </button>
                     {isRescheduling ? (
                       <>
                         <input
