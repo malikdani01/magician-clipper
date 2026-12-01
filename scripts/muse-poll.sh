@@ -78,6 +78,22 @@ fi
 
 if [ "${1:-}" = "--once" ]; then
   shift
+  # Batch 25: check due channel watches on the same API host before the
+  # worker runs (best-effort — a failure here only logs and never blocks
+  # the poll). The endpoint is throttled to 1/min and checks at most 10
+  # watches per call; each watch only fires after its own interval
+  # (30+ min), so a 5-minute poll cannot spam checks or duplicate jobs.
+  # The key is read from backend/laravel/.env, exactly like the worker
+  # reads it, and is never printed.
+  _muse_key="$(grep -E '^MUSE_JOB_API_KEY=' "$REPO_ROOT/backend/laravel/.env" 2>/dev/null | cut -d= -f2- | tr -d '[:space:]' | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")"
+  _muse_base="${LARAVEL_URL:-http://127.0.0.1:8000}"
+  if [ -n "$_muse_key" ]; then
+    _watch_out="$(curl -fsS -m 30 -X POST "$_muse_base/api/v1/muse/channel-watches/check" -H "X-Muse-Api-Key: $_muse_key" 2>&1 || true)"
+    printf '%s\n' "channel-watch check: ${_watch_out:-<no response>}" >>"$LOG_FILE" 2>&1 || true
+  else
+    printf '%s\n' "channel-watch check: skipped (MUSE_JOB_API_KEY not found in backend/laravel/.env)" >>"$LOG_FILE" 2>&1 || true
+  fi
+  unset _muse_key _muse_base _watch_out
   # Forward any extra flags (e.g. --job-id N) to the worker.
   exec "$VENV_PY" "$ENGINE_DIR/workers/muse_worker.py" --once "$@" >>"$LOG_FILE" 2>&1
 fi
