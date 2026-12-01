@@ -12,6 +12,7 @@ import { EditorPage } from './pages/Editor'
 import { ExportsPage } from './pages/Exports'
 import { HelpPage } from './pages/Help'
 import { JobDetailPage } from './pages/JobDetail'
+import { ChannelWatchesPage } from './pages/ChannelWatches'
 import { JobsPage } from './pages/Jobs'
 import { LibraryPage } from './pages/Library'
 import { InstallPrompt } from './components/InstallPrompt'
@@ -81,6 +82,9 @@ export function App() {
                 {/* Batch 18: posting schedule — the queue for
                     scheduled posts (scheduling only, no auto-posting). */}
                 <Route path="schedule" element={<PostingSchedulePage />} />
+                {/* Batch 25: channel watches — auto-create a job when
+                    a watched channel uploads a new video. */}
+                <Route path="channel-watches" element={<ChannelWatchesPage />} />
                 <Route path="editor" element={<EditorPage />} />
                 <Route path="captions" element={<Navigate to="/settings" replace />} />
                 <Route path="brand-kit" element={<BrandKitPage />} />

@@ -350,6 +350,11 @@ class ProcessingJob extends Model
                 'ai_model' => $clip->ai_model,
                 'ai_original_opening' => $clip->ai_original_opening,
                 'ai_fallback_reason' => $clip->ai_fallback_reason,
+                // Batch 25 — hook variants: up to 3 distinct hook
+                // texts the worker derived for this clip. Null on
+                // clips rendered before this batch and on campaign
+                // clips (the guard skips variants there).
+                'hook_variants' => $clip->hook_variants,
                 // Batch 19 — B-roll: whether stock footage was
                 // actually overlaid, the clip-relative spans, and
                 // the Pexels page URL of the stock video used.

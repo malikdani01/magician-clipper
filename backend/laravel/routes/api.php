@@ -5,10 +5,12 @@ use App\Http\Controllers\Api\V1\ApiKeyController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AvatarController;
 use App\Http\Controllers\Api\V1\AvatarProviderSettingController;
+use App\Http\Controllers\Api\V1\BestTimeController;
 use App\Http\Controllers\Api\V1\BrandAssetController;
 use App\Http\Controllers\Api\V1\CapabilitiesController;
 use App\Http\Controllers\Api\V1\ClipController;
 use App\Http\Controllers\Api\V1\ClipShareController;
+use App\Http\Controllers\Api\V1\ChannelWatchController;
 use App\Http\Controllers\Api\V1\CloudStorageController;
 use App\Http\Controllers\Api\V1\EdlController;
 use App\Http\Controllers\Api\V1\ExportController;
@@ -28,6 +30,7 @@ use App\Http\Controllers\Api\V1\ScheduledPostController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\ClonedVoiceController;
 use App\Http\Controllers\Api\V1\StockFootageController;
+use App\Http\Controllers\Api\V1\TrendingSoundController;
 use App\Http\Controllers\Api\V1\VoiceCloneSettingController;
 use App\Http\Controllers\Api\V1\WebhookController;
 use App\Http\Controllers\Api\V1\WorkspaceController;
@@ -174,6 +177,10 @@ Route::prefix('v1')->group(function () {
         Route::patch('/clips/{clip}', [ClipController::class, 'update']);
         Route::post('/clips/{clip}/render', [ClipController::class, 'render'])
             ->middleware('throttle:6,1');
+        // Batch 25: pick one of a clip's hook variants and re-render
+        // with that hook (the caption style stays the clip's own).
+        Route::post('/clips/{clip}/use-hook', [ClipController::class, 'useHook'])
+            ->middleware('throttle:6,1');
         // Batch 9: bulk re-render (before /clips/{clip} captures) +
         // A/B variants of one clip.
         Route::post('/clips/bulk-rerender', [ClipController::class, 'bulkRerender'])
@@ -198,6 +205,23 @@ Route::prefix('v1')->group(function () {
         Route::get('/scheduled-posts', [ScheduledPostController::class, 'index']);
         Route::post('/scheduled-posts', [ScheduledPostController::class, 'store']);
         Route::patch('/scheduled-posts/{scheduledPost}', [ScheduledPostController::class, 'update']);
+
+        // Batch 25: best time to post — general per-platform windows
+        // (labelled general) + the honest personalised flag.
+        Route::get('/best-time-to-post', [BestTimeController::class, 'index']);
+        // Batch 25: TikTok trending sounds — the live list when the
+        // feed answers, available:false with the reason when it does
+        // not; a cached sound saves as a Stock Library track.
+        Route::get('/trending-sounds', [TrendingSoundController::class, 'index']);
+        Route::post('/trending-sounds/{sound}/save', [TrendingSoundController::class, 'save']);
+        // Batch 25: channel watch — poll a channel's public feed and
+        // auto-create a job when a new video appears.
+        Route::get('/channel-watches', [ChannelWatchController::class, 'index']);
+        Route::post('/channel-watches', [ChannelWatchController::class, 'store']);
+        Route::get('/channel-watches/{watch}', [ChannelWatchController::class, 'show']);
+        Route::patch('/channel-watches/{watch}', [ChannelWatchController::class, 'update']);
+        Route::delete('/channel-watches/{watch}', [ChannelWatchController::class, 'destroy']);
+        Route::post('/channel-watches/{watch}/check', [ChannelWatchController::class, 'check']);
 
         // Batch 4: "What works best" — real aggregation of the user's
         // own Ready jobs (never fabricated; <3 jobs → omitted).
@@ -413,6 +437,10 @@ Route::prefix('v1')->group(function () {
         Route::delete('/jobs/{job}/clips', [MuseJobController::class, 'destroyClips']);
         Route::get('/rerenders', [MuseJobController::class, 'listRerenders']);
         Route::patch('/rerenders/{rerender}/status', [MuseJobController::class, 'updateRerenderStatus']);
+        // Batch 25: the bridge poll checks due channel watches here
+        // (one call a minute; a run checks at most 10 watches).
+        Route::post('/channel-watches/check', [MuseJobController::class, 'checkChannelWatches'])
+            ->middleware('throttle:1,1');
         Route::post('/clips/{clip}/file', [MuseJobController::class, 'replaceClipFile'])
             ->middleware('throttle:30,1');
         // Batch 9: an A/B variant render uploads as a NEW clip row

@@ -628,7 +628,13 @@ class JobController extends Controller
      * Defaults mirror the pre-feature behaviour for every key an
      * old client omits.
      */
-    private function buildSettings(array $validated, string $sourceType, ?string $sourceUrl, ?string $sourcePath, User $user): array
+    // Batch 25: public static so ChannelWatchService can build
+    // an auto-job's settings through this exact method — a watch
+    // job must validate and default exactly like a manual job, and
+    // the two must never drift apart. Pure function of its inputs
+    // (no $this use); the static callers pass the same $validated
+    // shape JobController::store validates.
+    public static function buildSettings(array $validated, string $sourceType, ?string $sourceUrl, ?string $sourcePath, User $user): array
     {
         // Batch 12: a required on-screen text implies on-screen text
         // is ON — asking for text on screen while the toggle is off
@@ -909,10 +915,10 @@ class JobController extends Controller
             // Batch 23: export_resolution is the same resolved value
             // (see resolvedExportResolution) — export_quality is
             // kept in sync for old clients and the worker.
-            'export_quality' => $this->resolvedExportResolution($validated, $user),
-            'export_resolution' => $this->resolvedExportResolution($validated, $user),
+            'export_quality' => self::resolvedExportResolution($validated, $user),
+            'export_resolution' => self::resolvedExportResolution($validated, $user),
             'max_export_height' => min(
-                Plan::TIER_HEIGHTS[$this->resolvedExportResolution($validated, $user)] ?? 720,
+                Plan::TIER_HEIGHTS[self::resolvedExportResolution($validated, $user)] ?? 720,
                 PlanService::effectiveMaxExportHeight($user),
             ),
             'source_type' => $sourceType,
@@ -930,7 +936,7 @@ class JobController extends Controller
      * storeBulk() already 422s an above-tier request; this is the
      * belt-and-braces server-side cap for the stored settings.
      */
-    private function resolvedExportResolution(array $validated, User $user): string
+    private static function resolvedExportResolution(array $validated, User $user): string
     {
         $cap = PlanService::effectiveMaxExportHeight($user);
         $capLabel = $cap >= 2160 ? '2160p' : ($cap >= 1080 ? '1080p' : '720p');
@@ -1249,7 +1255,9 @@ class JobController extends Controller
         return $out !== [] ? $out : [$primary];
     }
 
-    private function isAllowedSourceUrl(string $url): bool
+    // Batch 25: public static for the same reuse reason as
+    // buildSettings above (pure function of the URL).
+    public static function isAllowedSourceUrl(string $url): bool
     {
         $host = strtolower(parse_url($url, PHP_URL_HOST) ?? '');
         $host = preg_replace('/^www\./', '', $host);

@@ -81,6 +81,12 @@ class LibraryMusic extends Model
         $title = trim((string) $this->title) !== '' ? $this->title : 'Untitled track';
         $creator = trim((string) $this->creator) !== '' ? $this->creator : 'Unknown artist';
 
+        // Batch 25: a TikTok sound's attribution names the platform
+        // licence instead of a Creative Commons one.
+        if (strtolower((string) $this->license) === 'tiktok-sound') {
+            return "\"{$title}\" by {$creator} — a TikTok sound, licensed for use on TikTok.";
+        }
+
         return "\"{$title}\" by {$creator} is licensed under {$this->licenseName()}.";
     }
 
@@ -101,6 +107,10 @@ class LibraryMusic extends Model
             'by-nc-nd' => 'CC BY-NC-ND',
             'cc0' => 'CC0 (Public Domain)',
             'pdm' => 'Public Domain Mark',
+            // Batch 25: a TikTok trending sound — licensed by TikTok
+            // for use on TikTok, not a Creative Commons track. The
+            // name says so plainly instead of claiming a CC licence.
+            'tiktok-sound' => 'TikTok sound',
         ];
 
         return $names[strtolower($slug)] ?? strtoupper($slug);
@@ -116,6 +126,12 @@ class LibraryMusic extends Model
     public function commercialUseAllowed(): bool
     {
         $slug = strtolower((string) $this->license);
+
+        // Batch 25: a TikTok sound is licensed for TikTok use, not
+        // for commercial use elsewhere — never claim otherwise.
+        if ($slug === 'tiktok-sound') {
+            return false;
+        }
 
         return ! str_contains($slug, 'nc');
     }

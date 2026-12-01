@@ -7303,6 +7303,86 @@ class Batch19Tests(unittest.TestCase):
             server.server_close()
 
 
+class HookVariantsTests(unittest.TestCase):
+    """Batch 25 — hook variants: 3 distinct hooks per clip, all from
+    the clip's own spoken words. The tests pin the three sources
+    (AI hook / later-window headline / derived title), the
+    de-duplication, and the two honest [] cases (campaign, thin
+    transcript) — never a canned hook.
+    """
+
+    def _seg(self, start, end, text):
+        words = text.split()
+        span = (end - start) / max(1, len(words))
+        ws = [{"start": start + i * span, "end": start + (i + 1) * span,
+               "word": w} for i, w in enumerate(words)]
+        return {"start": start, "end": end, "text": text, "words": ws}
+
+    def _segments(self):
+        # Opening window (0-10s) and a DIFFERENT later window
+        # (10-20s) so variant 2 cannot equal variant 1. The source
+        # runs to 30s — past the 20s clip — and the word "secret"
+        # recurs there, so the whole-source title (variant 3) lands
+        # outside the clip.
+        return [self._seg(0.0, 5.0, "Today I will show you the trick nobody tells you about."),
+                self._seg(5.0, 10.0, "It takes ten seconds and it works every single time."),
+                self._seg(10.0, 15.0, "The secret ingredient is patience and a steady hand."),
+                self._seg(15.0, 20.0, "Now watch the final result come together beautifully."),
+                self._seg(20.0, 25.0, "The secret nobody shares is the secret to everything online."),
+                self._seg(25.0, 30.0, "Keep the secret safe and the secret will keep you winning.")]
+
+    def _clip(self):
+        return {"start": 0.0, "end": 20.0, "duration": 20.0,
+                "words": 0, "text": ""}
+
+    def test_three_distinct_variants_from_real_words(self):
+        variants = muse_worker.generate_hook_variants(
+            self._segments(), self._clip(), {})
+        self.assertEqual(len(variants), 3)
+        self.assertEqual(len({v.lower() for v in variants}), 3)
+        for v in variants:
+            self.assertGreaterEqual(len(v.split()), 2)
+            self.assertLessEqual(len(v), 120)
+        # Every word in every variant is a word the transcript
+        # actually spoke (no invented text).
+        spoken = {w.strip(".,!?").lower()
+                  for s in self._segments() for w in s["text"].split()}
+        for v in variants:
+            for word in v.split():
+                self.assertIn(word.strip(".,!?").lower(), spoken)
+
+    def test_ai_hook_becomes_variant_one(self):
+        clip = self._clip()
+        clip["_ai_rewrite"] = {"hook": "Stop scrolling right now"}
+        variants = muse_worker.generate_hook_variants(
+            self._segments(), clip, {})
+        self.assertEqual(variants[0], "Stop scrolling right now")
+        self.assertEqual(len(variants), 3)
+
+    def test_duplicate_sources_collapse(self):
+        # A clip whose later window repeats the opening headline
+        # yields fewer than 3 variants — never a padded duplicate.
+        segs = [self._seg(0.0, 5.0, "Today I will show you the trick nobody tells you about."),
+                self._seg(5.0, 10.0, "Today I will show you the trick nobody tells you about.")]
+        variants = muse_worker.generate_hook_variants(segs, self._clip(), {})
+        self.assertEqual(len(variants), len({v.lower() for v in variants}))
+
+    def test_campaign_job_gets_no_variants(self):
+        clip = self._clip()
+        settings = {"campaign_brief": "Brand: Test. Required OST: \"Buy now\"."}
+        self.assertEqual(
+            muse_worker.generate_hook_variants(self._segments(), clip, settings), [])
+
+    def test_thin_transcript_gets_no_variants(self):
+        segs = [self._seg(0.0, 5.0, "Hello world today.")]
+        self.assertEqual(
+            muse_worker.generate_hook_variants(segs, self._clip(), {}), [])
+
+    def test_silent_clip_gets_no_variants(self):
+        self.assertEqual(
+            muse_worker.generate_hook_variants([], self._clip(), {}), [])
+
+
 class Batch21Tests(unittest.TestCase):
     """Batch 21 (2026-11-29): auto chapters, wider transcription
     languages, and the user-picked B-roll clip (Stock Library).
@@ -8937,9 +9017,12 @@ class Batch23Tests(unittest.TestCase):
         api = FakeApi(job)
         Batch21Tests._run_process_job_note(self, job, api)
         note = self._ready_note(api)
+        # Batch 25: hook variants join the skipped list (the job's
+        # clips had speech, so variants would have existed).
         self.assertIn(
             "AI upscaling, faceless video generation, "
-            "eye-contact correction, AI avatar skipped.", note)
+            "eye-contact correction, AI avatar, hook variants skipped.",
+            note)
         # The guard turned faceless off, so no faceless build ran
         # and no faceless line appears.
         self.assertNotIn("Faceless video:", note)

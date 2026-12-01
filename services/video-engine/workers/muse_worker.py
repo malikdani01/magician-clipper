@@ -5454,6 +5454,70 @@ def rewrite_clip_hook(segments: list[dict], clip: dict,
     return "ok"
 
 
+def generate_hook_variants(segments: list[dict], clip: dict,
+                           settings: dict) -> list[str]:
+    """Batch 25 — up to 3 distinct hook texts for ONE clip, all from
+    the clip's OWN spoken words (never canned text). The client
+    picks the best one on JobDetail and the clip re-renders with it
+    (see `process_rerender` + the backend's use-hook endpoint).
+
+    1. The clip's headline — the AI hook when the rewrite ran, else
+       the transcript-derived headline on the opening window.
+    2. The best headline from the clip's CLOSING window (last 5s)
+       — the payoff line, a genuinely different hook angle from
+       the opening.
+    3. The title derived from the WHOLE SOURCE (not just the clip)
+       — the video's own best phrase, which usually sits outside
+       this clip's window. (A title derived from the clip window
+       would just repeat variant 1 — same function, same window.)
+
+    Returns [] for campaign jobs (brief rules only — the note says
+    so, see process_job) and for thin/silent windows (below
+    MIN_DERIVATION_WORDS spoken words — the same Job 24 guard the
+    title uses). Each variant has at least 2 words and at most 120
+    characters; duplicates are dropped case-insensitively.
+    """
+    if _is_campaign_job(settings):
+        return []
+    if not segments:
+        return []
+    words = _clip_words(segments, clip["start"], clip["end"])
+    if len(words) < MIN_DERIVATION_WORDS:
+        return []
+    ai = clip.get("_ai_rewrite") or {}
+    # Variant 2 is the closing line: the best headline in the
+    # clip's final 5 seconds (never earlier than the clip start).
+    close_start = max(clip["start"], clip["end"] - 5.0)
+    # Variant 3 is the whole-source title: the source's own best
+    # phrase (the clip is one window of a longer video, so this
+    # usually lands outside the clip).
+    source_end = max((float(s.get("end", 0.0)) for s in segments),
+                     default=0.0)
+    title, _tags = derive_title_hashtags(segments, source_end)
+    candidates = [
+        ai.get("hook") or _transcript_headline(clip, segments),
+        _transcript_headline(
+            {"start": close_start, "end": clip["end"]}, segments),
+        title,
+    ]
+    variants: list[str] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        if not cand:
+            continue
+        text = " ".join(str(cand).split())
+        if len(text.split()) < 2 or len(text) > 120:
+            continue
+        key = text.strip(_PUNCT).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        variants.append(text)
+        if len(variants) == 3:
+            break
+    return variants
+
+
 def _campaign_parsed(settings: dict) -> dict:
     """The backend's deterministic parse of the campaign brief
     (settings.campaign_parsed, Batch 14), or {} when the job has
@@ -11839,6 +11903,22 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
                 "model": _orig_clip.get("ai_model"),
                 "original_opening": _orig_clip.get("ai_original_opening"),
             }
+        # Batch 25: a hook the client picked on JobDetail rides into
+        # the re-render as the burned headline — it WINS over the
+        # stored AI hook (same _ai_rewrite path, so the existing
+        # headline code burns it verbatim). A campaign re-render
+        # ignores the override: the brief's OST still wins (the
+        # backend refuses use-hook on campaign clips, so this is
+        # defence in depth).
+        _override = (rerender.get("headline_override") or "").strip()
+        if _override and not _is_campaign_job(settings):
+            clip["_ai_rewrite"] = {
+                "hook": _override,
+                "title": (_orig_clip or {}).get("title_suggestion"),
+                "description": (_orig_clip or {}).get("ai_description"),
+                "model": (_orig_clip or {}).get("ai_model"),
+                "original_opening": (_orig_clip or {}).get("ai_original_opening"),
+            }
         if _is_campaign_job(settings):
             clip["_ai_fallback_reason"] = (
                 "Campaign job — brief rules only, AI hook rewrite skipped")
@@ -12695,6 +12775,19 @@ def process_job(api: JobApi, job: dict) -> None:
         if segments:
             for clip in clips:
                 rewrite_clip_hook(segments, clip, settings)
+                # Batch 25: 3 hook variants per clip, from the clip's
+                # own words (campaign jobs get none — see
+                # generate_hook_variants).
+                clip["_hook_variants"] = generate_hook_variants(
+                    segments, clip, settings)
+            # Batch 25: a campaign job with speakable clips skips
+            # hook variants — say so in the note, once.
+            if (_is_campaign_job(settings)
+                    and "hook variants" not in _campaign_skipped
+                    and any(
+                        len(_clip_words(segments, c["start"], c["end"]))
+                        >= MIN_DERIVATION_WORDS for c in clips)):
+                _campaign_skipped.append("hook variants")
 
         # Batch 19: B-roll — the Pexels key is fetched ONCE per job,
         # only when the toggle is on (the campaign guard already
@@ -12975,6 +13068,11 @@ def process_job(api: JobApi, job: dict) -> None:
                 clip_fields["ai_original_opening"] = ai["original_opening"]
             if clip.get("_ai_fallback_reason"):
                 clip_fields["ai_fallback_reason"] = clip["_ai_fallback_reason"]
+            # Batch 25: the 3 hook variants derived for this clip
+            # (sent as JSON; absent = campaign clip, thin transcript,
+            # or a clip rendered before this batch).
+            if clip.get("_hook_variants"):
+                clip_fields["hook_variants"] = json.dumps(clip["_hook_variants"])
             if campaign["hashtags"]:
                 clip_fields["hashtags"] = json.dumps(campaign["hashtags"])
             if campaign["post_caption"]:

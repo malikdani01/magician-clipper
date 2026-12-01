@@ -82,6 +82,7 @@ import {
   type Sfx,
   type TranscriptSegment,
   updateCampaignChecks,
+  useClipHook,
 } from '../lib/jobs'
 import { listTtsOptions, listVoices } from '../lib/voices'
 import { useAuth } from '../state/auth'
@@ -1152,6 +1153,91 @@ function AiHookCard({ clip }: { clip: JobClip }) {
         <p className="mt-2 text-xs text-[var(--color-text-muted)]">
           AI hook rewrite skipped: <span className="font-medium text-white">{fallback}</span> — used standard text.
         </p>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Batch 25 (2026-12-01): hook variants — up to 3 distinct hooks
+ * derived from this clip's own spoken words. The client picks the
+ * best one and the clip re-renders with it burned as the on-screen
+ * headline (through the existing clip_rerenders machinery — the
+ * re-render control above shows the in-flight state, and this card
+ * polls the queued re-render until it lands). The variant that
+ * matches the text actually burned on the clip is marked Current.
+ * Renders nothing for clips without variants (campaign clips,
+ * thin/silent clips, clips rendered before this batch).
+ */
+function HookVariantsCard({ clip, onRerendered }: { clip: JobClip; onRerendered: () => void }) {
+  const variants = clip.hook_variants ?? []
+  const [usingIndex, setUsingIndex] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [rerenderId, setRerenderId] = useState<number | null>(null)
+
+  const refresh = useCallback(async () => {
+    if (rerenderId == null) return
+    const list = await getClipRerenders(clip.id)
+    const row = list.find((r) => r.id === rerenderId) ?? null
+    if (!row) return
+    if (row.status === 'ready' || row.status === 'failed') {
+      setRerenderId(null)
+      setUsingIndex(null)
+      onRerendered()
+    }
+  }, [rerenderId, clip.id, onRerendered])
+
+  useVisibleInterval(() => void refresh(), 5000, rerenderId != null)
+  useEffect(() => {
+    if (rerenderId != null) void refresh()
+  }, [refresh, rerenderId])
+
+  if (variants.length === 0) return null
+  const current = (clip.ost_burned_text ?? '').trim().toLowerCase()
+
+  return (
+    <div className="w-full rounded-xl border border-ink-border bg-ink-panel p-4">
+      <h3 className="text-sm font-semibold text-white">Hook variants</h3>
+      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+        3 hooks from this clip&apos;s own words — pick the best one and the clip re-renders with it as the on-screen headline.
+      </p>
+      <ul className="mt-3 space-y-2">
+        {variants.map((variant, i) => {
+          const isCurrent = current !== '' && variant.trim().toLowerCase() === current
+          const inFlight = usingIndex === i && rerenderId != null
+          return (
+            <li key={i} className="flex items-center gap-3 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2">
+              <span className="min-w-0 flex-1 break-words text-sm text-white">“{variant}”</span>
+              {isCurrent ? (
+                <span className="shrink-0 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                  Current
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={usingIndex != null}
+                  onClick={async () => {
+                    setUsingIndex(i)
+                    setError(null)
+                    const result = await useClipHook(clip.id, i)
+                    if (!result.ok) {
+                      setError(result.error)
+                      setUsingIndex(null)
+                      return
+                    }
+                    setRerenderId(result.rerender_id)
+                  }}
+                  className="shrink-0 rounded-lg border border-ink-border px-2 py-1 text-xs text-white hover:bg-ink-panel disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {inFlight ? 'Re-rendering…' : 'Use this hook'}
+                </button>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {error ? (
+        <p className="mt-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">{error}</p>
       ) : null}
     </div>
   )
@@ -3119,6 +3205,9 @@ export function JobDetailPage() {
                         Gemini-written hook + description, next to
                         the clip's own original opening line. */}
                     <AiHookCard clip={clip} />
+                    {/* Batch 25: hook variants — pick the best hook
+                        and re-render the clip with it. */}
+                    <HookVariantsCard clip={clip} onRerendered={() => void fetchJob()} />
                     {/* Batch 19: B-roll chip — only when stock footage
                         actually landed in this clip's render. */}
                     {clip.b_roll_applied ? (

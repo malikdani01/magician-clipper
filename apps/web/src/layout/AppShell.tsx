@@ -8,6 +8,7 @@ import {
   Cloud,
   CreditCard,
   Crown,
+  Eye,
   HelpCircle,
   History,
   KeyRound,
@@ -44,6 +45,9 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // Batch 18 (2026-11-28): posting schedule — the queue for
   // scheduled posts (scheduling only, no auto-posting).
   { to: '/schedule', labelKey: 'navPostingSchedule', icon: CalendarDays },
+  // Batch 25 (2026-12-01): channel watches — auto-create a job
+  // when a watched channel uploads a new video.
+  { to: '/channel-watches', labelKey: 'navChannelWatches', icon: Eye },
   { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   // Batch 21: templates library + stock library (licensed music +

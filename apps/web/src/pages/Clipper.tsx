@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -64,6 +64,7 @@ import { getCaptionStyle, isCaptionStyleId, translateLegacyCaptionPreset } from 
 import { usePlatform } from '../lib/platform'
 import { createPreset, getPreset, listPresets, type JobPreset, type PresetSettings } from '../lib/presets'
 import { getSavedMusic, type SavedMusicTrack } from '../lib/mediaLibrary'
+import { listTrendingSounds, saveTrendingSound, type TrendingSoundsResult } from '../lib/trending'
 import { listTtsOptions, listVoices, type ClonedVoice, type TtsVoiceOption } from '../lib/voices'
 import { getCapabilities, type Capabilities } from '../lib/capabilities'
 import { listAvatars, type Avatar } from '../lib/avatars'
@@ -306,6 +307,155 @@ function PickerDropdown({
         <div className="border-t border-ink-border/60 px-2.5 pb-3 pt-3">{children}</div>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * Batch 25 (2026-12-01): trending sounds — live TikTok trending
+ * sounds as a music-bed option, labelled trending. "Use as music
+ * bed" saves the sound once as a library track (licence
+ * 'tiktok-sound': licensed for use on TikTok only) and picks it
+ * for this job. When TikTok's list is unreachable the server's
+ * exact reason is shown with a Stock Library fallback — never a
+ * made-up list. Campaign jobs never see it (brief rules only —
+ * trending sounds are a creative extra the brief did not ask for).
+ */
+function TrendingSoundsPicker({ onPicked }: { onPicked: (track: SavedMusicTrack) => void }) {
+  const [open, setOpen] = useState(false)
+  const [result, setResult] = useState<Extract<TrendingSoundsResult, { ok: true }> | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [savingId, setSavingId] = useState<number | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    const r = await listTrendingSounds()
+    if (!r.ok) setLoadError(r.error)
+    else setResult(r)
+    setLoading(false)
+  }, [])
+
+  const toggle = () => {
+    if (!open && result === null && !loading) void load()
+    setOpen((o) => !o)
+  }
+
+  return (
+    <PickerDropdown
+      label="Trending sounds"
+      open={open}
+      onToggle={toggle}
+      header={(
+        <span className="text-sm font-medium text-white">
+          Trending sounds
+          <span className="ml-2 rounded-full border border-pink-500/40 bg-pink-500/10 px-2 py-0.5 text-[11px] font-semibold text-pink-300">
+            Trending · TikTok
+          </span>
+          <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+            live list — pick one as the music bed
+          </span>
+        </span>
+      )}
+    >
+      {loading ? (
+        <p className="flex items-center gap-2 text-sm text-[var(--color-text-muted)]">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+          Loading trending sounds…
+        </p>
+      ) : loadError ? (
+        <div className="space-y-2">
+          <p className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded-lg border border-ink-border px-2 py-1 text-xs text-white hover:bg-ink-panel2"
+          >
+            Try again
+          </button>
+        </div>
+      ) : result && !result.available ? (
+        <div className="space-y-2">
+          <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            Trending sounds are unavailable right now — {result.reason}
+          </p>
+          <p className="text-xs text-[var(--color-text-muted)]">
+            Pick a track from the{' '}
+            <Link to="/stock-library" className="underline hover:text-white">Stock Library</Link>
+            {' '}instead, or upload your own music.
+          </p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded-lg border border-ink-border px-2 py-1 text-xs text-white hover:bg-ink-panel2"
+          >
+            Try again
+          </button>
+        </div>
+      ) : result && result.available ? (
+        <div className="space-y-2">
+          {result.sounds.length === 0 ? (
+            <p className="text-sm text-[var(--color-text-muted)]">
+              TikTok returned no trending sounds right now — try again in a bit, or pick a track from the Stock Library.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {result.sounds.map((sound) => (
+                <li key={sound.id} className="flex items-center gap-3 rounded-xl border border-ink-border bg-ink-panel px-3 py-2">
+                  {sound.cover_url ? (
+                    <img src={sound.cover_url} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+                  ) : (
+                    <AudioLines className="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" aria-hidden />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-white">{sound.title}</span>
+                    <span className="block truncate text-xs text-[var(--color-text-muted)]">
+                      {sound.author ?? 'Unknown artist'}
+                      {sound.video_count != null ? ` · ${sound.video_count.toLocaleString()} videos` : ''}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingId === sound.id}
+                    onClick={async () => {
+                      setSavingId(sound.id)
+                      setSaveError(null)
+                      const r = await saveTrendingSound(sound.id)
+                      setSavingId(null)
+                      if (!r.ok) {
+                        setSaveError(r.error)
+                        return
+                      }
+                      onPicked(r.track)
+                      setOpen(false)
+                    }}
+                    className="shrink-0 rounded-lg border border-ink-border px-2 py-1 text-xs text-white hover:bg-ink-panel2 disabled:opacity-50"
+                  >
+                    {savingId === sound.id ? 'Saving…' : 'Use as music bed'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {saveError ? (
+            <p className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">{saveError}</p>
+          ) : null}
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-[var(--color-text-muted)]">
+              Live from TikTok · saved as a TikTok-only licensed track
+            </p>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="rounded-lg border border-ink-border px-2 py-1 text-xs text-[var(--color-text-muted)] hover:text-white"
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </PickerDropdown>
   )
 }
 
@@ -3284,6 +3434,12 @@ export function ClipperPage() {
                       ) : null}
                     </div>
                   ) : null}
+                  {/* Batch 25: trending sounds — live TikTok list as
+                      a music-bed option. Campaign jobs never see it
+                      (brief rules only — the note below says so). */}
+                  {spec.jobType === 'campaign' && spec.campaignRequirements.trim() !== '' ? null : (
+                    <TrendingSoundsPicker onPicked={(track) => setPickedMusic(track)} />
+                  )}
                   {pickError ? (
                     <p className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
                       {pickError}
@@ -3297,7 +3453,7 @@ export function ClipperPage() {
                     <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                       Campaign job — extras stay off unless the brief asks for them: AI hook rewrite,
                       B-roll, pattern interrupts, loop-perfect, dynamic headlines, emotion emphasis,
-                      scroll-stopper, music bed, SFX, AI upscaling, faceless video, eye-contact
+                      scroll-stopper, music bed, trending sounds, SFX, AI upscaling, faceless video, eye-contact
                       correction and avatar are skipped. Quality, framing and
                       brief-required captions still apply.
                     </p>

@@ -100,6 +100,10 @@ class Clip extends Model
         // how many sampled frames actually had a face.
         'gaze_score',
         'gaze_faces',
+        // Batch 25 — hook variants: up to 3 distinct hook texts
+        // the worker derived for this clip (null on clips rendered
+        // before this batch and on campaign clips).
+        'hook_variants',
     ];
 
     protected function casts(): array
@@ -128,6 +132,8 @@ class Clip extends Model
             // Batch 23: gaze score + faces sampled (both integers).
             'gaze_score' => 'integer',
             'gaze_faces' => 'integer',
+            // Batch 25: hook variants (array of up to 3 strings).
+            'hook_variants' => 'array',
         ];
     }
 

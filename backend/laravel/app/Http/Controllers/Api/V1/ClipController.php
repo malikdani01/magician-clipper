@@ -393,6 +393,96 @@ class ClipController extends Controller
     }
 
     /**
+     * Batch 25 — POST /api/v1/clips/{clip}/use-hook: pick one of
+     * the clip's hook variants and re-render the clip with that
+     * hook. The clip itself is NOT rendered here: the request is
+     * queued (a ClipRerender row carrying the chosen text as
+     * headline_override) and the worker burns that text as the
+     * clip's headline instead of deriving one. The caption style
+     * stays the clip's own — only the hook changes. Returns 202
+     * with the queued re-render; the job page polls
+     * GET .../rerenders for its status.
+     *
+     * The variant index is validated against the variants the
+     * worker actually derived for THIS clip — a client cannot
+     * invent hook text through this endpoint. A campaign clip has
+     * no variants (the guard skips them), so it answers 422 here.
+     * Only one queued/processing re-render per clip may exist (409
+     * while one is in flight, same as render()).
+     */
+    public function useHook(Request $request, Clip $clip)
+    {
+        $this->authorize('render', $clip);
+
+        if (! PlatformSettings::feature('clip_rerender')) {
+            return PlatformGate::featureDenied('clip_rerender', 'Clip re-render is disabled by the admin.');
+        }
+
+        $validated = $request->validate([
+            'variant_index' => ['required', 'integer', 'min:0', 'max:2'],
+        ]);
+
+        if ($clip->output_path === null) {
+            return response()->json([
+                'error' => 'invalid_state',
+                'message' => 'This clip has no rendered file yet — there is nothing to re-render.',
+            ], 422);
+        }
+
+        $job = $clip->job;
+        $settings = $job?->settings ?? [];
+        $isCampaign = ! empty($settings['campaign_brief'] ?? $settings['campaign_requirements'] ?? null)
+            || ! empty($settings['campaign_parsed']);
+        if ($isCampaign) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'Campaign clips follow the brief only — hook variants are not generated for them.',
+            ], 422);
+        }
+
+        $variants = $clip->hook_variants ?? [];
+        if (! is_array($variants) || ! isset($variants[$validated['variant_index']])) {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'This clip has no hook variant at that index.',
+            ], 422);
+        }
+        $chosen = trim((string) $variants[$validated['variant_index']]);
+        if ($chosen === '') {
+            return response()->json([
+                'error' => 'validation_error',
+                'message' => 'This clip has no hook variant at that index.',
+            ], 422);
+        }
+
+        $inFlight = ClipRerender::where('clip_id', $clip->id)
+            ->whereIn('status', [ClipRerender::STATUS_QUEUED, ClipRerender::STATUS_PROCESSING])
+            ->exists();
+        if ($inFlight) {
+            return response()->json([
+                'error' => 'conflict',
+                'message' => 'A re-render for this clip is already queued or processing.',
+            ], 409);
+        }
+
+        // Effective style: the clip's own, else the job's (clips
+        // rendered before styles were recorded carry null — the
+        // job's style is what the worker burned in).
+        $effectiveStyle = $clip->caption_style
+            ?? ($settings['caption_style'] ?? 'punchy');
+
+        $rerender = ClipRerender::create([
+            'clip_id' => $clip->id,
+            'user_id' => $request->user()->id,
+            'caption_style' => $effectiveStyle,
+            'headline_override' => mb_substr($chosen, 0, 120),
+            'status' => ClipRerender::STATUS_QUEUED,
+        ]);
+
+        return response()->json(['rerender' => $rerender->toUserArray()], 202);
+    }
+
+    /**
      * Batch 19 — POST /api/v1/clips/{clip}/transcript-edit
      * Text-based editing: the user deleted words/phrases from the
      * clip's transcript in the editor, and the clip re-renders

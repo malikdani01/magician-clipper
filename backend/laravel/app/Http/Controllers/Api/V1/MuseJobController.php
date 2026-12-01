@@ -15,6 +15,7 @@ use App\Models\StockFootageSetting;
 use App\Models\UserSetting;
 use App\Models\VoiceCloneSetting;
 use App\Support\CampaignChecklist;
+use App\Support\ChannelWatchService;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
 use App\Support\PlatformSettings;
@@ -323,6 +324,9 @@ class MuseJobController extends Controller
                 'ai_description' => $clip->ai_description,
                 'ai_model' => $clip->ai_model,
                 'ai_original_opening' => $clip->ai_original_opening,
+                // Batch 25: the hook variants, so a re-render of
+                // this clip can offer the same choices.
+                'hook_variants' => $clip->hook_variants,
                 // Batch 19: the B-roll spans + stock source URL, so
                 // a re-render re-applies the same stock overlay
                 // (the stored file URL needs no key to download).
@@ -877,6 +881,11 @@ class MuseJobController extends Controller
             // + how many sampled frames actually had a face.
             'gaze_score' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:100'],
             'gaze_faces' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            // Batch 25 — hook variants as derived by the worker:
+            // up to 3 distinct hook texts (JSON-encoded array of
+            // strings, each max 120 chars). Malformed input is a
+            // 422, never a stored guess.
+            'hook_variants' => ['sometimes', 'nullable', 'string'],
         ]);
 
         $variantOf = null;
@@ -1018,6 +1027,36 @@ class MuseJobController extends Controller
             );
         }
 
+        // Batch 25: decode the hook variants with the same
+        // shape-checking — a JSON array of 1–3 non-empty strings,
+        // each max 120 chars. Malformed input is a 422, never a
+        // stored guess.
+        $hookVariants = null;
+        if ($request->filled('hook_variants')) {
+            $decoded = json_decode($request->input('hook_variants'), true);
+            $valid = is_array($decoded) && array_is_list($decoded)
+                && json_last_error() === JSON_ERROR_NONE
+                && count($decoded) >= 1 && count($decoded) <= 3;
+            if ($valid) {
+                foreach ($decoded as $variant) {
+                    if (! is_string($variant) || trim($variant) === ''
+                        || mb_strlen($variant) > 120) {
+                        $valid = false;
+                        break;
+                    }
+                }
+            }
+            if (! $valid) {
+                return response()->json([
+                    'error' => 'validation_error',
+                    'message' => 'hook_variants must be a JSON array of 1–3 hook texts, each at most 120 characters.',
+                ], 422);
+            }
+            $hookVariants = array_values(array_map(
+                fn ($variant) => trim($variant), $decoded
+            ));
+        }
+
         $file = $request->file('file');
         $filename = Str::uuid()->toString().'.mp4';
         $relativePath = "clips/{$job->id}/{$filename}";
@@ -1138,6 +1177,8 @@ class MuseJobController extends Controller
             // Batch 23 — gaze score as measured by the worker.
             'gaze_score' => $validated['gaze_score'] ?? null,
             'gaze_faces' => $validated['gaze_faces'] ?? null,
+            // Batch 25 — hook variants as derived by the worker.
+            'hook_variants' => $hookVariants,
         ]);
 
         // Batch 11: one rendered clip against the job owner's
@@ -1289,6 +1330,21 @@ class MuseJobController extends Controller
     }
 
     /**
+     * Batch 25 — POST /api/v1/muse/channel-watches/check: check every
+     * due channel watch (the bridge poll calls this on its 5-minute
+     * tick; the per-watch interval is 30+ minutes, so most ticks
+     * check nothing). Throttled to one call a minute — a run is
+     * capped at 10 watches, and a watch whose interval has not
+     * passed is skipped, never re-checked early.
+     */
+    public function checkChannelWatches(Request $request)
+    {
+        $summary = ChannelWatchService::checkDue(10);
+
+        return response()->json($summary);
+    }
+
+    /**
      * POST /api/v1/muse/clips/{clip}/file — replace a clip's rendered
      * file after a re-render. Multipart: file (MP4) + rerender_id +
      * optional thumbnail. The file is ffprobe-validated BEFORE anything
@@ -1394,6 +1450,11 @@ class MuseJobController extends Controller
             'duration_seconds' => (float) ($validated['duration_seconds'] ?? $probe['duration']),
             'caption_style' => $rerender->caption_style,
             'status' => Clip::STATUS_READY,
+            // Batch 25: a hook re-render burned the picked variant
+            // as the headline — record the exact text burned, so the
+            // clip page shows the hook that is actually on the file.
+            // (Style-only re-renders leave the burned text alone.)
+            'ost_burned_text' => $rerender->headline_override ?? $clip->ost_burned_text,
         ]);
         $rerender->update(['status' => ClipRerender::STATUS_READY, 'error_message' => null]);
 
@@ -1566,6 +1627,9 @@ class MuseJobController extends Controller
             'ai_model' => $clip->ai_model,
             'ai_original_opening' => $clip->ai_original_opening,
             'ai_fallback_reason' => $clip->ai_fallback_reason,
+            // Batch 25: same window, so the hook variants carry
+            // over exactly.
+            'hook_variants' => $clip->hook_variants,
             'caption_style' => $rerender->caption_style,
             'face_tracked' => (bool) ($validated['face_tracked'] ?? false),
             'variant_of_clip_id' => $clip->id,

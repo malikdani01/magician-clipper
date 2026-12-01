@@ -595,6 +595,12 @@ export interface JobClip {
   /** Batch 15: the latest user-entered posted results for this
    * clip (null = none yet — never fabricated). */
   performance?: ClipPerformance | null
+  /** Batch 25 (2026-12-01): hook variants — up to 3 distinct hook
+   * texts derived from this clip's own spoken words (opening
+   * headline, closing line, whole-source title). Null/empty on
+   * clips rendered before this batch, on campaign clips (brief
+   * rules only), and on thin/silent clips. */
+  hook_variants?: string[] | null
   /** Batch 23 (2026-11-30): gaze (eye-contact) score 0–100,
    * measured by the worker for this clip. Null = not measured —
    * never a made-up number. Absent on clips rendered before
@@ -2053,6 +2059,53 @@ export async function getClipRerenders(clipId: number): Promise<ClipRerender[]> 
     return Array.isArray(body?.rerenders) ? body.rerenders : []
   } catch {
     return []
+  } finally {
+    cancel()
+  }
+}
+
+/**
+ * Batch 25 (2026-12-01): POST /api/v1/clips/{id}/use-hook — pick
+ * one of a clip's hook variants and re-render the clip with that
+ * hook burned as its on-screen headline (through the existing
+ * clip_rerenders machinery; the JobDetail rerender control shows
+ * the in-flight state). 202 = queued. 422 = no such variant, or a
+ * campaign clip (brief rules only). 409 = a re-render is already
+ * running for this clip.
+ */
+export async function useClipHook(
+  clipId: number,
+  variantIndex: number,
+): Promise<{ ok: true; rerender_id: number } | { ok: false; error: string; status?: number }> {
+  if (!getToken()) return { ok: false, error: 'Sign in to pick a hook.' }
+  const { signal, cancel } = timeoutSignal(15000)
+  try {
+    const res = await fetch(`${API_URL}/clips/${clipId}/use-hook`, {
+      method: 'POST',
+      headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ variant_index: variantIndex }),
+      signal,
+    })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      const message =
+        body && typeof body === 'object' && typeof (body as { message?: unknown }).message === 'string'
+          ? (body as { message: string }).message
+          : `Could not use this hook (HTTP ${res.status})`
+      return { ok: false, error: message, status: res.status }
+    }
+    const data = body as { rerender_id?: unknown }
+    return { ok: true, rerender_id: typeof data.rerender_id === 'number' ? data.rerender_id : 0 }
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof DOMException && err.name === 'TimeoutError'
+          ? 'Backend is not reachable.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not use this hook.',
+    }
   } finally {
     cancel()
   }

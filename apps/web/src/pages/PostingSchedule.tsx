@@ -18,6 +18,7 @@ import {
   type ScheduledPost,
   type ScheduledPostStatus,
 } from '../lib/schedule'
+import { getBestTimeToPost, type BestTimeResult } from '../lib/bestTime'
 
 type Tab = 'scheduled' | 'posted' | 'cancelled'
 
@@ -42,6 +43,21 @@ export function PostingSchedulePage() {
   const [rescheduleWhen, setRescheduleWhen] = useState('')
   const [actingId, setActingId] = useState<number | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  // Batch 25: best time to post — general guidance, labelled as
+  // such; per-account learning needs connected analytics (not
+  // connected yet — the card says so honestly).
+  const [bestTime, setBestTime] = useState<BestTimeResult | null>(null)
+  const [bestTimeTab, setBestTimeTab] = useState<'tiktok' | 'instagram' | 'youtube_shorts'>('tiktok')
+
+  useEffect(() => {
+    let cancelled = false
+    void getBestTimeToPost().then((r) => {
+      if (!cancelled) setBestTime(r)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const load = useCallback(async (status: ScheduledPostStatus) => {
     setLoading(true)
@@ -100,6 +116,69 @@ export function PostingSchedulePage() {
         Posting is manual — schedule here, post from your phone, then mark
         Posted. Nothing is posted automatically.
       </p>
+
+      {/* Batch 25: best time to post — per-platform general
+          guidance, labelled as general; per-account learning only
+          when analytics is connected (it is not — the card says
+          "Not connected yet" instead of inventing numbers). */}
+      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-white">Best time to post</h2>
+          <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+            General guidance
+          </span>
+        </div>
+        {bestTime == null ? (
+          <p className="mt-2 text-sm text-[var(--color-text-muted)]">Loading best times…</p>
+        ) : !bestTime.ok ? (
+          <p className="mt-2 text-sm text-red-400">{bestTime.error}</p>
+        ) : (
+          <>
+            <div className="mt-3 flex gap-2" role="tablist" aria-label="Best time platform">
+              {bestTime.platforms.map((p) => (
+                <button
+                  key={p.platform}
+                  type="button"
+                  role="tab"
+                  aria-selected={bestTimeTab === p.platform}
+                  onClick={() => setBestTimeTab(p.platform)}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                    bestTimeTab === p.platform
+                      ? 'border-fuchsia-500/60 bg-fuchsia-500/15 text-white'
+                      : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:bg-ink-panel2'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            {bestTime.platforms
+              .filter((p) => p.platform === bestTimeTab)
+              .map((p) => (
+                <div key={p.platform} className="mt-3">
+                  <ul className="space-y-1.5">
+                    {p.windows.map((w) => (
+                      <li key={`${w.days}-${w.times}`} className="flex items-baseline gap-2 text-sm">
+                        <span className="w-36 shrink-0 font-medium text-white">{w.days}</span>
+                        <span className="text-[var(--color-text-muted)]">
+                          {w.times}
+                          {w.note ? ` — ${w.note}` : ''}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-xs text-[var(--color-text-muted)]">{p.note}</p>
+                </div>
+              ))}
+            <p className="mt-3 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-xs text-[var(--color-text-muted)]">
+              Your account — <span className="font-medium text-white">Not connected yet</span>. Per-account best
+              times need platform analytics connected (coming with Connected Accounts) — until then these are
+              general best times for {bestTime.timezone === 'Asia/Karachi' ? 'Pakistan time (PKT)' : bestTime.timezone},
+              not your audience&apos;s actual habits.
+            </p>
+          </>
+        )}
+      </div>
 
       <div className="mt-4 flex gap-2" role="tablist" aria-label="Scheduled posts filter">
         {TABS.map((t) => (

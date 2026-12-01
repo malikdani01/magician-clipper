@@ -30,6 +30,7 @@ export type TranslationKey =
   | 'navBrandKit'
   | 'navExportHistory'
   | 'navPostingSchedule'
+  | 'navChannelWatches'
   | 'navUsageCredits'
   | 'navSettings'
   | 'navHelpSupport'
@@ -204,6 +205,7 @@ const EN: Record<TranslationKey, string> = {
   navBrandKit: 'Brand Kit',
   navExportHistory: 'Export History',
   navPostingSchedule: 'Posting Schedule',
+  navChannelWatches: 'Channel Watches',
   navUsageCredits: 'Usage & Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Help & Support',
@@ -381,6 +383,7 @@ const UR: Partial<Record<TranslationKey, string>> = {
   navBrandKit: 'Brand Kit',
   navExportHistory: 'Export History',
   navPostingSchedule: 'Posting Schedule',
+  navChannelWatches: 'Channel Watches',
   navUsageCredits: 'Usage aur Credits',
   navSettings: 'Settings',
   navHelpSupport: 'Madad aur Support',
