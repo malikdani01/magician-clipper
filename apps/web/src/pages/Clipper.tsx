@@ -2671,125 +2671,11 @@ export function ClipperPage() {
           ) : null}
             </div>
 
-            {/* Right rail — design-reference Clipping Options + Why card.
-                The controls below edit the same spec as Step 2 (Style);
-                Step 2 stays the full form. */}
+            {/* Right rail — Why card only. Step 1 has no settings
+                (removed 2026-12-02 at the user's request — the
+                Clipping Options card duplicated Step 2; all settings
+                live on Step 2 / Style). */}
             <aside className="space-y-4">
-              <div className="panel-royal p-6">
-                <h2 className="font-display text-lg font-semibold text-white">Clipping Options</h2>
-                <div className="mt-4 block">
-                  <span className="text-sm font-medium text-white">Number of Clips</span>
-                  <Dropdown
-                    value={String(gatedClipCount)}
-                    ariaLabel="Number of clips"
-                    options={[
-                      ...[1, 3, 5, 10]
-                        .filter((n) => n <= effectiveMaxClips)
-                        .map((n) => ({ value: String(n), label: `${n} clip${n === 1 ? '' : 's'}` })),
-                      ...(![1, 3, 5, 10].includes(gatedClipCount)
-                        ? [{ value: String(gatedClipCount), label: `${gatedClipCount} clips (custom)` }]
-                        : []),
-                    ]}
-                    onChange={(v) => applyClipCount(Number(v))}
-                  />
-                  <span className="mt-1 block text-xs text-[var(--color-text-muted)]">
-                    Max {effectiveMaxClips} clips per job.
-                  </span>
-                </div>
-                <label className="mt-4 block">
-                  <span className="text-sm font-medium text-white">Clip Duration</span>
-                  {spec.durationMode === 'exact' ? (
-                    <Dropdown
-                      value={String(spec.durationSeconds)}
-                      ariaLabel="Clip duration in seconds"
-                      options={[
-                        ...[15, 20, 30, 45, 60].map((n) => ({
-                          value: String(n),
-                          label: `${n} seconds`,
-                        })),
-                        ...(![15, 20, 30, 45, 60].includes(spec.durationSeconds)
-                          ? [{ value: String(spec.durationSeconds), label: `${spec.durationSeconds} seconds (custom)` }]
-                          : []),
-                      ]}
-                      onChange={(v) => applyDuration(Number(v))}
-                    />
-                  ) : (
-                    <p className="mt-2 text-sm text-white">
-                      {spec.durationMinSeconds}–{spec.durationMaxSeconds}s (Min/Max)
-                      <span className="block text-xs text-[var(--color-text-muted)]">
-                        Set the range on Step 2.
-                      </span>
-                    </p>
-                  )}
-                </label>
-                <div className="mt-4 block">
-                  <span className="text-sm font-medium text-white">Clip selection</span>
-                  <Dropdown
-                    value={spec.selectionMode ?? 'interesting_only'}
-                    ariaLabel="Clip selection"
-                    options={(Object.keys(SELECTION_MODE_LABELS) as SelectionMode[]).map((id) => ({
-                      value: id,
-                      label: SELECTION_MODE_LABELS[id],
-                    }))}
-                    onChange={(v) => updateSpec({ selectionMode: v as SelectionMode })}
-                  />
-                  <span className="mt-1 block text-xs text-[var(--color-text-muted)]">
-                    {SELECTION_MODE_DESCRIPTIONS[spec.selectionMode ?? 'interesting_only']}
-                  </span>
-                </div>
-                <div className="mt-5 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-white">Vertical (9:16)</span>
-                    <Toggle
-                      checked={spec.aspect === '9:16'}
-                      onChange={(v) => applyAspect(v ? '9:16' : '16:9')}
-                      label="Vertical 9:16 on or off"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-white">Add Animated Captions</span>
-                    {captionsOff ? (
-                      <span className="text-xs text-[var(--color-text-muted)]">
-                        Captions are disabled by the admin
-                      </span>
-                    ) : (
-                      <Toggle
-                        checked={spec.captions}
-                        onChange={(v) => updateSpec({ captions: v })}
-                        label="Animated captions on or off"
-                      />
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-sm text-white">On-screen text</span>
-                    {ostOff ? (
-                      <span className="text-xs text-[var(--color-text-muted)]">
-                        On-screen text is disabled by the admin
-                      </span>
-                    ) : (
-                      <Toggle
-                        checked={spec.onScreenText}
-                        onChange={(v) => updateSpec({ onScreenText: v })}
-                        label="On-screen text on or off"
-                      />
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={!hasSource}
-                  onClick={() => goTo(2)}
-                  className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Continue to Style <ArrowRight className="h-4 w-4" />
-                </button>
-                <p className="mt-2 text-center text-xs text-[var(--color-text-muted)]">
-                  {!hasSource
-                    ? 'Choose a video first — options save into its project.'
-                    : `Live summary: ${summary}`}
-                </p>
-              </div>
-
               <div className="panel-royal p-6">
                 <h2 className="font-display text-lg font-semibold text-white">Why Magician Clipper?</h2>
                 <ul className="mt-4 space-y-3 text-sm text-white">
@@ -3502,22 +3388,26 @@ export function ClipperPage() {
                       AI hook rewrite — Gemini rewrites the opening hook, title + description for each clip
                     </span>
                   </div>
-                  {/* Batch 19: B-roll — free Pexels stock footage over
+                  {/* Hidden 2026-12-02 at the user's request — B-roll toggle;
+                      code stays, can be shown again by flipping this back.
+                      Batch 19: B-roll — free Pexels stock footage over
                       parts of the clip. Default OFF — only on when
                       the user turns it on for this video. Needs a
                       free Pexels key on the Stock Library page;
                       without one the job renders without B-roll and
                       the job note says so. */}
-                  <div className="flex items-center gap-3">
-                    <Toggle
-                      checked={spec.bRoll ?? false}
-                      onChange={(v) => updateSpec({ bRoll: v })}
-                      label="B-roll on or off"
-                    />
-                    <span className="text-sm text-[var(--color-text-muted)]">
-                      B-roll — free stock footage over parts of the clip (needs a free Pexels key — add one on the Stock Library page)
-                    </span>
-                  </div>
+                  {false && (
+                    <div className="flex items-center gap-3">
+                      <Toggle
+                        checked={spec.bRoll ?? false}
+                        onChange={(v) => updateSpec({ bRoll: v })}
+                        label="B-roll on or off"
+                      />
+                      <span className="text-sm text-[var(--color-text-muted)]">
+                        B-roll — free stock footage over parts of the clip (needs a free Pexels key — add one on the Stock Library page)
+                      </span>
+                    </div>
+                  )}
                   {/* Batch 21: Stock Library picks for this job —
                       a saved music track and/or one picked stock
                       clip (arrive over ?music= / ?broll= from the
@@ -3568,10 +3458,10 @@ export function ClipperPage() {
                       ) : null}
                     </div>
                   ) : null}
-                  {/* Batch 25: trending sounds — live TikTok list as
-                      a music-bed option. Campaign jobs never see it
-                      (brief rules only — the note below says so). */}
-                  {spec.jobType === 'campaign' && spec.campaignRequirements.trim() !== '' ? null : (
+                  {/* Hidden 2026-12-02 at the user's request — the feature
+                      stays in the code (TrendingSoundsPicker below) and
+                      can be shown again by flipping this back. */}
+                  {false && (
                     <TrendingSoundsPicker onPicked={(track) => setPickedMusic(track)} />
                   )}
                   {pickError ? (
@@ -3705,6 +3595,8 @@ export function ClipperPage() {
                 </PickerDropdown>
               </div>
 
+              {/* Hidden 2026-12-02 at the user's request — Make it a series section; code stays, can be shown again. */}
+              {false && (
               <div className="mt-3">
                 <PickerDropdown
                   label="Make it a series"
@@ -3768,6 +3660,7 @@ export function ClipperPage() {
                   ) : null}
                 </PickerDropdown>
               </div>
+              )}
 
               {/* Batch 19 (2026-11-29): prompt moment search —
                   a collapsible field (collapsed by default, like
@@ -3821,6 +3714,8 @@ export function ClipperPage() {
                   manual windows / series / find a moment). All four
                   features default OFF. Music is untouched — only
                   when the user adds it. */}
+              {/* Hidden 2026-12-02 at the user's request — Voice & background section; code stays, can be shown again. */}
+              {false && (
               <div className="mt-3">
                 <PickerDropdown
                   label={t('voiceBackground')}
@@ -4034,6 +3929,7 @@ export function ClipperPage() {
                   </div>
                 </PickerDropdown>
               </div>
+              )}
 
               {/* Batch 23 (2026-11-30): Export & AI extras — a
                   collapsible section (collapsed by default, like
@@ -4044,6 +3940,8 @@ export function ClipperPage() {
                   one, its toggle is disabled with the server's
                   honest reason, never a working-looking control
                   that fails. */}
+              {/* Hidden 2026-12-02 at the user's request — Export & AI extras section; code stays, can be shown again. */}
+              {false && (
               <div className="mt-3">
                 <PickerDropdown
                   label={t('exportAiExtras')}
@@ -4083,7 +3981,7 @@ export function ClipperPage() {
                           {capabilities === null
                             ? (capabilitiesError ??
                               'Checking whether AI upscaling is available on this server…')
-                            : (capabilities.ai_upscale_reason ??
+                            : (capabilities?.ai_upscale_reason ??
                               'AI upscaling is unavailable on this server — needs GPU/VPS.')}
                         </p>
                       )}
@@ -4174,7 +4072,7 @@ export function ClipperPage() {
                           {capabilities === null
                             ? (capabilitiesError ??
                               'Checking whether eye-contact correction is available on this server…')
-                            : (capabilities.eye_contact_correction_reason ??
+                            : (capabilities?.eye_contact_correction_reason ??
                               'Eye-contact correction is unavailable on this server.')}
                         </p>
                       )}
@@ -4236,6 +4134,7 @@ export function ClipperPage() {
                   </div>
                 </PickerDropdown>
               </div>
+              )}
 
               <div className="mt-3 block">
                 <span className="text-sm font-medium text-white">Content type</span>

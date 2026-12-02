@@ -1,14 +1,10 @@
 import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  Bookmark,
-  Bot,
   CalendarDays,
-  Clapperboard,
   Cloud,
   CreditCard,
   Crown,
-  Eye,
   HelpCircle,
   History,
   KeyRound,
@@ -17,9 +13,7 @@ import {
   ListVideo,
   LogOut,
   Menu,
-  Mic,
   Moon,
-  Palette,
   Scissors,
   Settings,
   Sun,
@@ -46,9 +40,13 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // Batch 18 (2026-11-28): posting schedule — the queue for
   // scheduled posts (scheduling only, no auto-posting).
   { to: '/schedule', labelKey: 'navPostingSchedule', icon: CalendarDays },
+  // Hidden 2026-12-02 at the user's request — sidebar entries for
+  // Channel Watches, Templates, Stock Library, Voices, Avatars and
+  // Brand Kit. Routes stay live (reachable by URL); only the
+  // navigation links are hidden. Uncomment to bring one back.
   // Batch 25 (2026-12-01): channel watches — auto-create a job
   // when a watched channel uploads a new video.
-  { to: '/channel-watches', labelKey: 'navChannelWatches', icon: Eye },
+  // { to: '/channel-watches', labelKey: 'navChannelWatches', icon: Eye },
   // Batch 26 (2026-12-01): connected accounts — TikTok /
   // Instagram via OAuth, for posting from the queue.
   { to: '/accounts', labelKey: 'navConnectedAccounts', icon: Link2 },
@@ -56,13 +54,13 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   // Batch 21: templates library + stock library (licensed music +
   // stock clips) — next to the Video Library, same section.
-  { to: '/templates', labelKey: 'navTemplates', icon: Bookmark },
-  { to: '/stock-library', labelKey: 'navStockLibrary', icon: Clapperboard },
+  // { to: '/templates', labelKey: 'navTemplates', icon: Bookmark },
+  // { to: '/stock-library', labelKey: 'navStockLibrary', icon: Clapperboard },
   // Batch 22: voices — cloned voices library + TTS picker.
-  { to: '/voices', labelKey: 'navVoices', icon: Mic },
+  // { to: '/voices', labelKey: 'navVoices', icon: Mic },
   // Batch 23: avatars — AI presenter avatars.
-  { to: '/avatars', labelKey: 'navAvatars', icon: Bot },
-  { to: '/brand-kit', labelKey: 'navBrandKit', icon: Palette },
+  // { to: '/avatars', labelKey: 'navAvatars', icon: Bot },
+  // { to: '/brand-kit', labelKey: 'navBrandKit', icon: Palette },
   { to: '/exports', labelKey: 'navExportHistory', icon: History },
   { to: '/usage', labelKey: 'navUsageCredits', icon: CreditCard },
   // Batch 11: plans (current plan, limits, upgrade requests).
