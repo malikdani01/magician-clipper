@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\V1\AvatarController;
 use App\Http\Controllers\Api\V1\AvatarProviderSettingController;
 use App\Http\Controllers\Api\V1\BestTimeController;
 use App\Http\Controllers\Api\V1\BrandAssetController;
+use App\Http\Controllers\Api\V1\CampaignBriefController;
 use App\Http\Controllers\Api\V1\CapabilitiesController;
 use App\Http\Controllers\Api\V1\ClipController;
 use App\Http\Controllers\Api\V1\ClipShareController;
@@ -148,6 +149,13 @@ Route::prefix('v1')->group(function () {
         Route::get('/jobs/{job}/transcript', [JobController::class, 'transcript']);
         // Batch 12: tick the manual campaign brief checks.
         Route::patch('/jobs/{job}/campaign-checks', [JobController::class, 'updateCampaignChecks']);
+
+        // Campaign brief file attach (2026-12-02): extract the text of
+        // an attached .pdf / .docx / .txt brief into the wizard
+        // textarea. The file itself is never stored — only its text
+        // is returned.
+        Route::post('/campaign-brief/extract', [CampaignBriefController::class, 'extract'])
+            ->middleware('throttle:10,1');
 
         // --- Job presets (saved job settings) ---
         Route::get('/presets', [JobPresetController::class, 'index']);

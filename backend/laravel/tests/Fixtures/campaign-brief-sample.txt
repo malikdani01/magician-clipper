@@ -1,0 +1,7 @@
+Campaign: Bruiser Wolf — Ain't Got Time
+Platform: Genni
+Song: Ain't Got Time (8525)
+Required on-screen text: "AIN'T GOT TIME"
+Required hashtags: #BruiserWolf #AintGotTime #NewMusic
+Do: Use the song. Show the artist name.
+Don't: No other music. No off-brand captions.

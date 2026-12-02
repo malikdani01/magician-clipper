@@ -14,6 +14,7 @@ import {
   FileVideo,
   Link2,
   Loader2,
+  Paperclip,
   RotateCcw,
   Send,
   SlidersHorizontal,
@@ -31,6 +32,7 @@ import {
 import { CaptionStylePreview } from '../components/CaptionStylePreview'
 import { Dropdown } from '../components/Dropdown'
 import { API_URL, ENGINE_URL, extractAudio, fetchMyPlan, probeVideo, type ProbeResult } from '../lib/api'
+import { extractCampaignBriefFile } from '../lib/campaignBrief'
 import { formatBytes, formatDuration, parseMmss } from '../lib/format'
 import {
   CAPTION_LANGUAGES,
@@ -570,6 +572,14 @@ export function ClipperPage() {
 
   // Step 2 — style form (bound to the project's ClipSpec)
   const [spec, setSpec] = useState<ClipSpec>(() => defaultClipSpec())
+  // Campaign brief file attach (2026-12-02): the attached file's
+  // extracted text goes into spec.campaignRequirements (the same
+  // textarea); the file itself is never stored. briefFile is just
+  // the attachment chip (name + extracted count).
+  const [briefFile, setBriefFile] = useState<{ name: string; characters: number; truncated: boolean } | null>(null)
+  const [extractingBrief, setExtractingBrief] = useState(false)
+  const [briefError, setBriefError] = useState<string | null>(null)
+  const briefFileInputRef = useRef<HTMLInputElement>(null)
   // Batch 13: a ref mirror of the spec, so async callbacks always
   // merge onto the LATEST spec. updateSpec used to close over a stale
   // render's spec: if the /settings fetch (saved caption style)
@@ -1124,6 +1134,27 @@ export function ClipperPage() {
     if (projectId) {
       updateProject(projectId, { spec: next })
     }
+  }
+
+  /** Campaign brief file attach (2026-12-02): extract the file's text
+   * into the brief textarea. Replacing existing text asks first — a
+   * pasted brief is the user's work. Remove clears the chip only;
+   * the text stays in the box (it is the brief now). */
+  const onBriefFileChosen = async (file: File | null) => {
+    if (!file) return
+    setBriefError(null)
+    if (specRef.current.campaignRequirements.trim() !== '') {
+      if (!window.confirm('Replace the current brief text with the text from this file?')) return
+    }
+    setExtractingBrief(true)
+    const result = await extractCampaignBriefFile(file)
+    setExtractingBrief(false)
+    if (!result.ok) {
+      setBriefError(result.error)
+      return
+    }
+    updateSpec({ campaignRequirements: result.text })
+    setBriefFile({ name: result.filename, characters: result.characters, truncated: result.truncated })
   }
 
   /** Batch 13: changing the aspect ratio keeps the layout only when
@@ -4301,6 +4332,60 @@ export function ClipperPage() {
                         </span>
                       </span>
                     </label>
+                    {/* Campaign brief file attach (2026-12-02): a PDF,
+                        DOCX or TXT brief can be attached instead of
+                        pasted — its text lands in the box above. */}
+                    <div className="mt-3">
+                      <input
+                        ref={briefFileInputRef}
+                        type="file"
+                        accept=".pdf,.docx,.txt"
+                        className="hidden"
+                        aria-label="Attach a campaign brief file"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] ?? null
+                          e.target.value = ''
+                          void onBriefFileChosen(file)
+                        }}
+                      />
+                      {briefFile ? (
+                        <div className="flex items-start justify-between gap-3 rounded-xl border border-ink-border bg-ink-panel px-3 py-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm text-white">{briefFile.name}</p>
+                            <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
+                              {briefFile.characters} characters extracted
+                              {briefFile.truncated ? ' — truncated to 5000 (the brief limit)' : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setBriefFile(null)}
+                            className="shrink-0 rounded-lg border border-ink-border px-2 py-1 text-xs text-[var(--color-text-muted)] hover:text-white"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => briefFileInputRef.current?.click()}
+                          disabled={extractingBrief}
+                          className="flex items-center gap-2 btn-ghost disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Paperclip className="h-4 w-4" />
+                          {extractingBrief ? 'Extracting text…' : 'Attach a brief file'}
+                        </button>
+                      )}
+                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                        PDF, DOCX or TXT — max 10 MB. The text is read into the box above; you can
+                        edit it before continuing. The file itself is not stored.
+                      </p>
+                      {briefError ? (
+                        <p role="alert" className="mt-2 text-xs text-red-300">
+                          {briefError}
+                        </p>
+                      ) : null}
+                    </div>
                   </div>
                 ) : null}
                 {campaignInvalid ? (
