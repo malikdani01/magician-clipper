@@ -2524,6 +2524,56 @@ class Batch4Tests(unittest.TestCase):
         self.assertIsNone(muse_worker.derive_on_screen_text(
             {"start": 0.0, "end": 5.0}, thin, {}))
 
+    def test_top_hashtags_drop_generic_filler(self):
+        # Job 25 clip 1 (live, 2026-12-02): the old tags were raw
+        # transcript words — #story #started #long #ago #feel
+        # #things #cannot #explained. None of those is a topic.
+        segs = [
+            _segment(14.5, 17.5, "The story started long ago."),
+            _segment(19.7, 23.1,
+                     "Don't you feel that there are things "
+                     "that cannot be explained?"),
+            _segment(24.5, 28.5, "How should I go?"),
+            _segment(29.5, 32.6,
+                     "If you need me to do this, I will. "
+                     "And we'll go with you."),
+        ]
+        _title, tags = muse_worker.derive_clip_title_hashtags(segs, 14.5, 34.5)
+        for filler in ("#story", "#started", "#long", "#ago", "#feel",
+                       "#things", "#cannot", "#explained", "#need"):
+            self.assertNotIn(filler, tags, tags)
+        self.assertLessEqual(len(tags), 8)
+        self.assertEqual(len(tags), len(set(tags)))
+
+    def test_top_hashtags_boost_title_words(self):
+        # A word from the clip's own title outranks a more frequent
+        # plain word — tags stay about what the clip is about.
+        # (Words are _clip_words-style: whitespace already stripped.)
+        words = [
+            {"word": "battery", "start": 0.0, "end": 0.5},
+            {"word": "battery", "start": 0.5, "end": 1.0},
+            {"word": "battery", "start": 1.0, "end": 1.5},
+            {"word": "laptop", "start": 1.5, "end": 2.0},
+            {"word": "drains", "start": 2.0, "end": 2.5},
+        ]
+        tags = muse_worker._top_hashtags(words, boost=frozenset({"laptop"}))
+        self.assertEqual(tags[0], "#laptop")
+        self.assertIn("#battery", tags)
+
+    def test_top_hashtags_never_invent_and_cap_at_eight(self):
+        # Only the window's own words, de-duplicated, at most 8.
+        segs = [
+            _segment(0.0, 10.0,
+                     "tomatoes garden sunlight watering morning leaves "
+                     "harvest soil seeds sprout vines peppers basil"),
+        ]
+        _title, tags = muse_worker.derive_clip_title_hashtags(segs, 0.0, 10.0)
+        self.assertLessEqual(len(tags), 8)
+        self.assertEqual(len(tags), len(set(tags)))
+        for tag in tags:
+            self.assertTrue(tag.startswith("#"))
+            self.assertNotIn(" ", tag)
+
     def test_headline_needs_two_content_words(self):
         # One content word repeated is still a fragment.
         segs = [_segment(0.0, 20.0, "By by by by by")]
@@ -4668,6 +4718,98 @@ class CampaignBatch12Tests(unittest.TestCase):
         self.assertEqual(out["caption_source"], "auto")
         self.assertEqual(out["hashtags"], [])
 
+    # --- Structured auto caption (Job 25 fix) --------------------------
+
+    def _story_segs(self):
+        # Job 25 clip 1 (live, 2026-12-02): the old auto caption was
+        # just the title, "Story Started Long Ago".
+        return [
+            _segment(14.5, 17.5, "The story started long ago."),
+            _segment(19.7, 23.1,
+                     "Don't you feel that there are things "
+                     "that cannot be explained?"),
+            _segment(24.5, 28.5, "How should I go?"),
+            _segment(29.5, 32.6,
+                     "If you need me to do this, I will. "
+                     "And we'll go with you."),
+        ]
+
+    def test_auto_caption_is_structured_not_the_title(self):
+        segs = self._story_segs()
+        title, tags = muse_worker.derive_clip_title_hashtags(segs, 14.5, 34.5)
+        self.assertIsNotNone(title)
+        out = muse_worker.apply_campaign_caption(
+            {}, title, tags, segments=segs, start=14.5, end=34.5)
+        caption = out["post_caption"]
+        self.assertEqual(out["caption_source"], "auto")
+        # Not the bare title, and longer than it.
+        self.assertNotEqual(caption, title)
+        self.assertGreater(len(caption), len(title))
+        # Hook + supporting + CTA: the strongest spoken lines lead.
+        self.assertIn("The story started long ago.", caption)
+        self.assertIn(
+            "Don't you feel that there are things "
+            "that cannot be explained?", caption)
+        self.assertTrue(
+            caption.endswith(muse_worker._CLIP_CAPTION_CTAS),
+            caption)
+        # Every word outside the CTA is a word the clip actually
+        # spoke — nothing invented.
+        spoken = {
+            w["word"].strip(".,!?\"'").lower()
+            for seg in segs for w in seg["words"]
+        }
+        cta = next(c for c in muse_worker._CLIP_CAPTION_CTAS
+                   if caption.endswith(c))
+        body = caption[:-len(cta)].strip()
+        for word in body.split():
+            clean = word.strip(".,!?\"'").lower()
+            self.assertIn(clean, spoken, word)
+
+    def test_auto_caption_thin_window_is_none(self):
+        thin = [_segment(0.0, 5.0, "And by this")]
+        self.assertIsNone(
+            muse_worker.derive_clip_caption(thin, 0.0, 5.0, "And By This"))
+        out = muse_worker.apply_campaign_caption(
+            {}, None, [], segments=thin, start=0.0, end=5.0)
+        self.assertIsNone(out["post_caption"])
+        self.assertEqual(out["caption_source"], "auto")
+
+    def test_auto_caption_keeps_only_sentence_when_it_is_the_title(self):
+        # One usable sentence, and it IS the title line: the
+        # caption is still that sentence plus a CTA, never the
+        # bare title alone.
+        segs = [_segment(89.2, 95.0,
+                         "I'm not using possible for God. "
+                         "But this is it.")]
+        title, tags = muse_worker.derive_clip_title_hashtags(segs, 89.2, 109.2)
+        out = muse_worker.apply_campaign_caption(
+            {}, title, tags, segments=segs, start=89.2, end=109.2)
+        caption = out["post_caption"]
+        self.assertIsNotNone(caption)
+        self.assertNotEqual(caption, title)
+        self.assertIn("I'm not using possible for God.", caption)
+
+    def test_required_caption_still_wins_over_structured(self):
+        segs = self._story_segs()
+        title, tags = muse_worker.derive_clip_title_hashtags(segs, 14.5, 34.5)
+        settings = {
+            "campaign_caption": "The laptop that changed my workflow.",
+            "campaign_caption_required": True,
+        }
+        out = muse_worker.apply_campaign_caption(
+            settings, title, tags, segments=segs, start=14.5, end=34.5)
+        self.assertEqual(out["post_caption"],
+                         "The laptop that changed my workflow.")
+        self.assertEqual(out["caption_source"], "required")
+
+    def test_auto_caption_without_segments_falls_back_to_title(self):
+        # Callers that pass no segments (older paths, unit callers)
+        # keep the old title-only behaviour.
+        out = muse_worker.apply_campaign_caption(
+            {}, "Why This Laptop Wins", ["#laptop"])
+        self.assertEqual(out["post_caption"], "Why This Laptop Wins")
+
     # --- Per-clip derivation --------------------------------------------
 
     def test_per_clip_derivation_uses_own_window(self):
@@ -5907,6 +6049,28 @@ class Batch17QualityTests(unittest.TestCase):
                str(path)]
         subprocess.run(cmd, check=True, timeout=120)
 
+    def _make_noisy_clip(self, path, duration=10, size="1280x720"):
+        """A real MP4 at the given size with heavy sensor-style noise
+        (noise score ~15, well above the strong-denoise threshold).
+        The noise is made BLOCKY on purpose: measure_clip_noise
+        downsamples frames to 160px wide first, so per-pixel noise
+        averages away (alls=25 at full res scored 1.4). Noise drawn
+        at 160x90 and neighbour-upscaled survives the downsample."""
+        cmd = [muse_worker.FFMPEG, "-y", "-v", "error",
+               "-f", "lavfi", "-i",
+               f"color=c=green:s=160x90:d={duration}:r=30",
+               "-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}",
+               "-filter_complex",
+               "[0:v]noise=alls=40:allf=t,"
+               f"scale={size}:flags=neighbor[v]",
+               "-map", "[v]", "-map", "1:a",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+               "-shortest", str(path)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(Path(path).exists())
+
     # -- stabilization -------------------------------------------
     def test_stabilization_method_detects_vidstab(self):
         # This ffmpeg (8.1.2) ships vidstab — the two-pass path is
@@ -5983,7 +6147,11 @@ class Batch17QualityTests(unittest.TestCase):
         # (13.43 at 400-420s), a clean rendered clip 3.28.
         self.assertGreaterEqual(score, muse_worker.NOISE_SCORE_THRESHOLD)
 
-    def test_render_clip_strong_denoise_on_noisy_source(self):
+    def test_render_clip_strong_denoise_skipped_on_noisy_360p_source(self):
+        # The 360p job21 source IS noisy (score ~7.6 > threshold) but
+        # strong hqdn3d would smear the 2x upscale, so the gate keeps
+        # the light pass and says so honestly — never "strong", never
+        # "measured clean".
         src = Path("/home/hatch/workspace/clipper-job21/job21-source.mp4")
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -5991,6 +6159,32 @@ class Batch17QualityTests(unittest.TestCase):
             clip = {"start": 0.0, "end": 20.0}
             out = tmp / "clip.mp4"
             settings = _settings(duration_seconds=20, clip_count=1,
+                                 layout="center_crop", captions_enabled=False,
+                                 auto_zoom=False, silence_removal=False,
+                                 filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, [], out, info, tmp)
+            self.assertTrue(out.exists())
+            stats = clip["_batch1_stats"]
+            self.assertTrue(
+                (stats["denoise_video"] or "").startswith("light"),
+                stats["denoise_video"])
+            self.assertIn("strong skipped", stats["denoise_video"])
+            self.assertIn(
+                f"hqdn3d={muse_worker.DENOISE_LIGHT_PARAMS}",
+                stats["filter_complex"])
+            self.assertGreaterEqual(
+                stats["denoise_score"], muse_worker.NOISE_SCORE_THRESHOLD)
+
+    def test_render_clip_strong_denoise_on_noisy_720p_source(self):
+        # Same noise, but a 720p source: the strong pass is allowed.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_noisy_clip(src, duration=10, size="1280x720")
+            info = muse_worker.probe_summary(src)
+            clip = {"start": 0.0, "end": 10.0}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_seconds=10, clip_count=1,
                                  layout="center_crop", captions_enabled=False,
                                  auto_zoom=False, silence_removal=False,
                                  filler_removal=False)
@@ -6210,7 +6404,11 @@ class Batch17QualityTests(unittest.TestCase):
             src = tmp / "src.mp4"
             self._make_two_voice_clip(src)
             info = muse_worker.probe_summary(src)
-            segments = self._two_voice_segments()
+            # Speech only at the edges (0-2s, 18-20s): the ramp centres
+            # 5.0/15.0 sit in speech-free stretches, so the speech
+            # guard lets them through and the ramps fire.
+            segments = [self._seg(0.0, 2.0, "We begin here now."),
+                        self._seg(18.0, 20.0, "And we end here.")]
             clip = {"start": 0.0, "end": 20.0,
                     "_speed_ramp_centres": [5.0, 15.0]}
             out = tmp / "clip.mp4"
@@ -6257,6 +6455,118 @@ class Batch17QualityTests(unittest.TestCase):
             self.assertNotIn("atempo=0.5", stats["filter_complex"])
             self.assertNotIn("setpts=(PTS-STARTPTS)*2",
                              stats["filter_complex"])
+
+    # -- speech-aware speed ramps ----------------------------------
+    def test_speech_intervals_from_word_timings(self):
+        segments = [self._seg(0.0, 4.0, "One two three four."),
+                    self._seg(10.0, 14.0, "Five six seven eight.")]
+        # Words 1s apart merge into one phrase interval each.
+        self.assertEqual(
+            muse_worker.speech_intervals(segments, 0.0, 20.0),
+            [(0.0, 4.0), (10.0, 14.0)])
+        # Clipped to the requested window.
+        self.assertEqual(
+            muse_worker.speech_intervals(segments, 2.0, 12.0),
+            [(2.0, 4.0), (10.0, 12.0)])
+        self.assertEqual(muse_worker.speech_intervals([], 0.0, 20.0), [])
+
+    def test_speech_intervals_fall_back_to_segment_spans(self):
+        # Segments without word timings still mean someone spoke.
+        segments = [{"start": 3.0, "end": 6.0, "text": "Hello there.",
+                     "words": []},
+                    {"start": 6.2, "end": 9.0, "text": "And more.",
+                     "words": []}]
+        # 0.2s apart: merged into one stretch.
+        self.assertEqual(
+            muse_worker.speech_intervals(segments, 0.0, 20.0),
+            [(3.0, 9.0)])
+
+    def test_speed_ramp_centres_drop_speech_overlapping(self):
+        energy = [0.1] * 20
+        energy[7] = 0.9
+        energy[16] = 0.7
+        moments = [(5.0, 9.0), (14.0, 18.0)]
+        # Speech covers the first centre's whole slow zone (7.5 ±
+        # 1.25s) but ends before the second centre's zone.
+        speech = [(0.0, 9.0)]
+        centres = muse_worker.speed_ramp_centres(
+            energy, 0.0, 20.0, moments, speech)
+        self.assertEqual(centres, [16.5])
+        # Speech over both centres: no ramp at all.
+        centres = muse_worker.speed_ramp_centres(
+            energy, 0.0, 20.0, moments, [(0.0, 20.0)])
+        self.assertEqual(centres, [])
+        # No speech info: the old behaviour stands.
+        centres = muse_worker.speed_ramp_centres(energy, 0.0, 20.0, moments)
+        self.assertEqual(centres, [7.5, 16.5])
+        # A centre whose zone only touches the ramp-in edge of the
+        # speech is still dropped (the 0.75x ramps drag the voice too).
+        centres = muse_worker.speed_ramp_centres(
+            energy, 0.0, 20.0, moments, [(8.6, 9.5)])
+        self.assertEqual(centres, [16.5])
+
+    def test_speed_ramp_video_filters_force_fps_30(self):
+        chains, label = muse_worker.speed_ramp_video_filters(
+            [(0.0, 2.0, 1.0), (2.0, 4.0, 0.5), (4.0, 6.0, 1.0)], "[v]")
+        self.assertEqual(label, "[vramp]")
+        joined = " ".join(chains)
+        self.assertIn("fps=30", joined)
+        self.assertIn("concat=n=3:v=1:a=0", joined)
+
+    def test_render_clip_no_ramps_over_speech(self):
+        # The render-time guard: centres stashed over speech (the
+        # exact Job 25 shape — loudest moments are the vocals) are
+        # dropped even when they reach render_clip.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_two_voice_clip(src)
+            info = muse_worker.probe_summary(src)
+            segments = self._two_voice_segments()
+            clip = {"start": 0.0, "end": 20.0,
+                    "_speed_ramp_centres": [5.0, 15.0]}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_seconds=20, clip_count=1,
+                                 layout="blur_fill", captions_enabled=False,
+                                 auto_zoom=False, silence_removal=False,
+                                 filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, segments,
+                                    out, info, tmp)
+            self.assertTrue(out.exists())
+            stats = clip["_batch1_stats"]
+            self.assertEqual(stats["speed_ramps"], 0)
+            self.assertEqual(stats["speed_ramp_centres"], [])
+            self.assertNotIn("atempo=0.5", stats["filter_complex"])
+            self.assertNotIn("setpts=(PTS-STARTPTS)*2",
+                             stats["filter_complex"])
+            validated = muse_worker.validate_clip(
+                out, {"settings": settings}, info)
+            self.assertAlmostEqual(validated["duration"], 20.0, delta=0.5)
+
+    def test_render_clip_ramped_output_is_30fps(self):
+        # A ramped render must come back as CFR 30: before the fix
+        # the setpts-stretched concat reported avg_frame_rate ~24.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "src.mp4"
+            self._make_two_voice_clip(src)
+            info = muse_worker.probe_summary(src)
+            segments = [self._seg(0.0, 2.0, "We begin here now."),
+                        self._seg(18.0, 20.0, "And we end here.")]
+            clip = {"start": 0.0, "end": 20.0,
+                    "_speed_ramp_centres": [5.0, 15.0]}
+            out = tmp / "clip.mp4"
+            settings = _settings(duration_seconds=20, clip_count=1,
+                                 layout="blur_fill", captions_enabled=False,
+                                 auto_zoom=False, silence_removal=False,
+                                 filler_removal=False)
+            muse_worker.render_clip(src, clip, settings, segments,
+                                    out, info, tmp)
+            self.assertTrue(out.exists())
+            stats = clip["_batch1_stats"]
+            self.assertEqual(stats["speed_ramps"], 2)
+            out_info = muse_worker.probe_summary(out)
+            self.assertAlmostEqual(out_info["fps"], 30.0, delta=0.5)
 
 
 class Batch18WorkflowTests(unittest.TestCase):
@@ -7069,15 +7379,17 @@ class Batch19Tests(unittest.TestCase):
             self._campaign_settings("Make a 30s video. Use the official sound."))
         for key in ("ai_hook_rewrite", "b_roll", "pattern_interrupts",
                     "loop_perfect", "dynamic_headline", "emotion_emphasis",
-                    "scroll_stopper"):
+                    "scroll_stopper", "speed_ramps"):
             self.assertFalse(guarded[key], key)
         self.assertEqual(guarded["sfx"], "none")
         for label in ("AI hook rewrite", "B-roll", "pattern interrupts",
                       "loop-perfect", "dynamic headlines", "emotion emphasis",
-                      "scroll-stopper first frame", "SFX"):
+                      "scroll-stopper first frame", "speed ramps", "SFX"):
             self.assertIn(label, skipped)
-        # Neutral quality + framing are untouched by the guard.
-        for key in ("stabilization", "denoise_cleanup", "speed_ramps",
+        # Neutral quality + framing are untouched by the guard. Speed
+        # ramps are NOT neutral: they are a creative effect that drags
+        # the vocals on a singing video, so campaign jobs never get them.
+        for key in ("stabilization", "denoise_cleanup",
                     "face_tracking", "auto_zoom"):
             self.assertTrue(guarded[key], key)
         self.assertEqual(guarded["colour_grade"], "auto")

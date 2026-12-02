@@ -4855,16 +4855,73 @@ def _title_case_headline(text: str) -> str:
     return " ".join(out)
 
 
-def _top_hashtags(words: list[dict], limit: int = 8) -> list[str]:
+#: Words that carry no topic as a hashtag — vague verbs, discourse
+#: words, time/quantity words and filler nouns. Job 25 (live,
+#: 2026-12-02) proved the old rule let them through as tags
+#: (#story #started #long #ago #feel #things #cannot #explained),
+#: which read as generic filler, not topics. Words that CAN be a
+#: topic (love, life, god, sister, destiny, purpose, drama, music,
+#: garden, sunlight ...) are deliberately NOT in this set.
+_HASHTAG_GENERIC = frozenset({
+    "story", "stories", "started", "starting", "start", "begin",
+    "begins", "began", "beginning", "end", "ends", "ended", "ending",
+    "long", "ago", "feel", "feels", "feeling", "felt", "think",
+    "thinks", "thought", "know", "knows", "knew", "say", "says",
+    "said", "tell", "tells", "told", "get", "gets", "got", "make",
+    "makes", "made", "take", "takes", "took", "see", "sees", "saw",
+    "look", "looks", "looked", "looking", "come", "comes", "came",
+    "coming", "want", "wants", "wanted", "need", "needs", "needed",
+    "keep", "keeps", "kept", "let", "lets", "try", "tries", "tried",
+    "use", "uses", "used", "using", "give", "gives", "gave", "given",
+    "leave", "leaves", "left", "put", "puts", "ask", "asks", "asked",
+    "call", "called", "help", "helped", "turn", "turned", "move",
+    "moved", "show", "shows", "showed", "find", "finds", "found",
+    "hear", "hears", "heard", "watch", "watched", "wait", "waits",
+    "waited", "waiting", "stay", "stayed", "work", "works", "worked",
+    "play", "plays", "played", "live", "lives", "lived", "explain",
+    "explains", "explained", "understand", "understood", "mean",
+    "means", "meant", "seem", "seems", "seemed", "become", "becomes",
+    "became", "thing", "things", "stuff", "way", "ways", "lot",
+    "lots", "time", "times", "day", "days", "week", "weeks", "month",
+    "months", "year", "years", "moment", "moments", "part", "parts",
+    "side", "sides", "kind", "kinds", "sort", "sorts", "place",
+    "places", "reason", "reasons", "problem", "problems", "question",
+    "questions", "answer", "answers", "point", "points", "fact",
+    "facts", "idea", "ideas", "cannot", "cant", "wont", "dont",
+    "now", "today", "tonight", "yesterday", "tomorrow", "always",
+    "never", "sometimes", "often", "still", "already", "yet",
+    "first", "last", "next", "before", "after", "again", "once",
+    "soon", "later", "early", "late", "much", "many", "more",
+    "most", "little", "few", "less", "least", "enough", "plenty",
+    "several", "good", "great", "bad", "nice", "big", "small", "new",
+    "old", "right", "wrong", "sure", "different", "same", "other",
+    "another", "own", "real", "true", "whole", "full", "someone",
+    "anyone", "everyone", "nobody", "somebody", "anybody",
+    "something", "anything", "everything", "nothing", "whatever",
+    "whoever", "really", "just", "actually", "basically",
+    "literally", "honestly", "probably", "maybe", "perhaps",
+    "quite", "rather", "pretty", "well", "anymore",
+})
+
+
+def _top_hashtags(words: list[dict], limit: int = 8,
+                  boost: frozenset | set | None = None) -> list[str]:
     """Top content words by frequency as #tags (lowercase,
-    #prefixed, de-duplicated, stopwords and fillers removed, 3–20
-    chars, at most ``limit``). The one hashtag rule shared by the
-    job-level and per-clip derivations, so the two can never drift
-    apart. ``words`` are the 0-based word dicts ``_clip_words``
-    returns. ``_clip_words`` strips the whitespace Whisper puts on
-    every word (" Come") — raw segment words would fail the isalnum
-    check and yield zero hashtags (Job #44 proved it: 0 tags).
+    #prefixed, de-duplicated, stopwords, fillers and generic words
+    removed, 3–20 chars, at most ``limit``). Words in ``boost``
+    (the clip's own title words) rank ahead of all other words,
+    so tags stay about what the clip is actually about instead of
+    its most repeated filler.
+    The one hashtag rule shared by the job-level and per-clip
+    derivations, so the two can never drift apart. ``words`` are the
+    0-based word dicts ``_clip_words`` returns. ``_clip_words``
+    strips the whitespace Whisper puts on every word (" Come") — raw
+    segment words would fail the isalnum check and yield zero
+    hashtags (Job #44 proved it: 0 tags). A window whose own words
+    are all generic honestly yields FEWER tags (possibly none) —
+    never an invented topic word.
     """
+    boost = boost or frozenset()
     counts: dict[str, int] = {}
     first_seen: dict[str, int] = {}
     order = 0
@@ -4873,14 +4930,17 @@ def _top_hashtags(words: list[dict], limit: int = 8) -> list[str]:
         if (not clean or len(clean) < 3 or len(clean) > 20
                 or not clean.isalnum()
                 or clean in _ON_SCREEN_STOPWORDS
-                or clean in FILLER_WORDS):
+                or clean in FILLER_WORDS
+                or clean in _HASHTAG_GENERIC):
             continue
         if clean not in counts:
             counts[clean] = 0
             first_seen[clean] = order
             order += 1
         counts[clean] += 1
-    ranked = sorted(counts, key=lambda w: (-counts[w], first_seen[w]))
+    ranked = sorted(
+        counts,
+        key=lambda w: (0 if w in boost else 1, -counts[w], first_seen[w]))
     return [f"#{w}" for w in ranked[:limit]]
 
 
@@ -4915,7 +4975,10 @@ def derive_title_hashtags(segments: list[dict],
     # _clip_words strips the whitespace Whisper puts on every word
     # (" Come") — the raw segment words would fail the isalnum check
     # below and yield zero hashtags (Job #44 proved it: 0 tags).
-    return title, _top_hashtags(words)
+    # Title words boost the tags, so the set stays about the title.
+    title_words = frozenset(
+        w.strip(_PUNCT).lower() for w in (title or "").split())
+    return title, _top_hashtags(words, boost=title_words)
 
 
 def derive_clip_title_hashtags(segments: list[dict], start: float,
@@ -4941,7 +5004,163 @@ def derive_clip_title_hashtags(segments: list[dict], start: float,
     title_raw = _transcript_headline({"start": start, "end": end}, segments)
     title = _title_case_headline(title_raw).rstrip(_PUNCT).strip() \
         if title_raw else None
-    return title, _top_hashtags(words)
+    title_words = frozenset(
+        w.strip(_PUNCT).lower() for w in (title or "").split())
+    return title, _top_hashtags(words, boost=title_words)
+
+
+#: Generic call-to-action closers for the structured auto caption.
+#: Fixed, generic lines only — no claims about the clip, the
+#: creator or the campaign, so they can never invent a fact. The
+#: clip's start second picks one, deterministically, so clips in
+#: one job do not all close on the same line.
+_CLIP_CAPTION_CTAS = (
+    "Follow for more moments like this.",
+    "Save this for later — you'll want it again.",
+    "Comment what hit you hardest.",
+)
+#: A caption sentence must carry at least this many words and this
+#: many content words, or it is a fragment, not a line.
+_CAPTION_MIN_WORDS = 4
+_CAPTION_MIN_CONTENT_WORDS = 2
+#: One caption sentence is capped at this many characters (word
+#: boundary) — a long spoken ramble still reads as a caption.
+_CAPTION_MAX_SENTENCE_CHARS = 140
+
+
+def _caption_content_word_count(text: str) -> int:
+    """Content words in caption ``text`` — words that are not
+    stopwords, fillers or non-words (contractions such as "don't"
+    are not words a caption can count on). Distinct from the
+    shared list-based ``_content_word_count`` guard — same idea,
+    plain-text input for caption sentences."""
+    count = 0
+    for word in text.split():
+        clean = word.strip(_PUNCT).lower()
+        if (clean and clean.isalnum()
+                and clean not in _ON_SCREEN_STOPWORDS
+                and clean not in FILLER_WORDS):
+            count += 1
+    return count
+
+
+def _clip_sentences(segments: list[dict], start: float,
+                    end: float) -> list[str]:
+    """Spoken sentences inside [start, end] (source times), in
+    order. The overlapping segments' text is joined first, so a
+    sentence split across two Whisper segments ("If you need me to
+    do this," / "I will.") comes back whole, then split on
+    sentence punctuation. A sentence is kept only when it has at
+    least ``_CAPTION_MIN_WORDS`` words and
+    ``_CAPTION_MIN_CONTENT_WORDS`` content words — fragments and
+    one-word exclamations are not caption lines. A sentence cut
+    at a segment boundary (no terminal punctuation) gets a period.
+    Only the clip's own spoken words, never invented text."""
+    texts = []
+    for seg in segments:
+        if seg["end"] > start and seg["start"] < end:
+            text = (seg.get("text") or "").strip()
+            if text:
+                texts.append(text)
+    if not texts:
+        return []
+    joined = " ".join(" ".join(texts).split())
+    out: list[str] = []
+    for piece in re.split(r"(?<=[.!?…])\s+", joined):
+        sentence = piece.strip()
+        if not sentence:
+            continue
+        if sentence[-1] not in ".!?…":
+            sentence += "."
+        if (len(sentence.split()) < _CAPTION_MIN_WORDS
+                or _caption_content_word_count(sentence) < _CAPTION_MIN_CONTENT_WORDS):
+            continue
+        out.append(sentence)
+    return out
+
+
+def _strip_leading_conjunction(sentence: str) -> str:
+    """Drop a leading "But / And / So" from a caption line — the
+    spoken sentence keeps its words, it just stops opening on a
+    conjunction. Only when enough words survive."""
+    words = sentence.split()
+    if (len(words) > _CAPTION_MIN_WORDS
+            and words[0].strip(_PUNCT).lower() in _CONJUNCTIONS):
+        rest = " ".join(words[1:])
+        return rest[0].upper() + rest[1:] if rest else sentence
+    return sentence
+
+
+def _cap_sentence(sentence: str,
+                  limit: int = _CAPTION_MAX_SENTENCE_CHARS) -> str:
+    """Cap one sentence at ``limit`` chars on a word boundary."""
+    if len(sentence) <= limit:
+        return sentence
+    cut = sentence[:limit]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return (cut.strip() or sentence[:limit]).rstrip(",;:") + "…"
+
+
+def derive_clip_caption(segments: list[dict], start: float, end: float,
+                        title: str | None = None) -> str | None:
+    """Structured auto caption for ONE clip — hook + supporting
+    line(s) + CTA, built ONLY from the clip's own spoken words.
+
+    The hook is the clip's strongest spoken sentence (most content
+    words, earliest on a tie); up to two more sentences support
+    it; a generic CTA closes. A sentence that only restates the
+    clip's title is skipped when another usable sentence exists
+    (the title is already shown above the caption on the job page
+    — repeating it is what made the old caption just the title
+    again); when it is the clip's ONLY sentence it is kept, as a
+    sentence plus CTA. Returns None when the window is too thin
+    (the same MIN_DERIVATION_WORDS guard as the title) or has no
+    usable sentence — a silent clip gets no invented caption.
+    The result is one flowing paragraph (sentences separated by
+    spaces): the job page renders the caption in a plain paragraph,
+    so embedded newlines would collapse.
+    """
+    words = _clip_words(segments, start, end)
+    if len(words) < MIN_DERIVATION_WORDS:
+        return None
+    sentences = _clip_sentences(segments, start, end)
+    if not sentences:
+        return None
+    title_content = {
+        w.strip(_PUNCT).lower()
+        for w in (title or "").split()
+        if w.strip(_PUNCT).lower().isalnum()
+    }
+
+    def content_set(sentence: str) -> set[str]:
+        return {
+            w.strip(_PUNCT).lower()
+            for w in sentence.split()
+            if w.strip(_PUNCT).lower().isalnum()
+            and w.strip(_PUNCT).lower() not in _ON_SCREEN_STOPWORDS
+            and w.strip(_PUNCT).lower() not in FILLER_WORDS
+        }
+
+    def is_title_restatement(sentence: str) -> bool:
+        if not title_content:
+            return False
+        words_in_sentence = content_set(sentence)
+        return bool(words_in_sentence) and words_in_sentence <= title_content
+
+    pool = [s for s in sentences if not is_title_restatement(s)]
+    if not pool:
+        pool = sentences
+    ranked = sorted(
+        pool,
+        key=lambda s: (-_caption_content_word_count(s), sentences.index(s)))
+    hook = _strip_leading_conjunction(_cap_sentence(ranked[0]))
+    supporting = [
+        _strip_leading_conjunction(_cap_sentence(s))
+        for s in ranked[1:3]
+    ]
+    cta = _CLIP_CAPTION_CTAS[(int(start) // 7) % len(_CLIP_CAPTION_CTAS)]
+    return " ".join([hook, *supporting, cta])
 
 
 # ---------------------------------------------------------------------------
@@ -5551,6 +5770,12 @@ _CAMPAIGN_GUARD_LABELS = {
     "dynamic_headline": "dynamic headlines",
     "emotion_emphasis": "emotion emphasis",
     "scroll_stopper": "scroll-stopper first frame",
+    # Speed ramps are a creative effect (0.5x slow motion over the
+    # loudest moments), not neutral quality: on a singing/music
+    # video the loudest moments ARE the vocals, so the singing plays
+    # dragged at 0.5x and sounds slurred. A campaign job must never
+    # get them — the brief never asks for slow motion.
+    "speed_ramps": "speed ramps",
     # Batch 22: voiceover / dubbing / background removal are
     # OFF-by-default extras too — a campaign job that turned one
     # on gets it skipped unless the brief explicitly asks for it
@@ -5709,7 +5934,7 @@ def apply_campaign_guard(settings: dict) -> tuple[dict, list[str]]:
     defaults_on = {
         "ai_hook_rewrite": True, "pattern_interrupts": True,
         "dynamic_headline": True, "emotion_emphasis": True,
-        "scroll_stopper": True,
+        "scroll_stopper": True, "speed_ramps": True,
     }
     # A brief mention that explicitly asks for a feature exempts it
     # from the guard (same rule as B-roll).
@@ -5777,7 +6002,10 @@ def parse_required_hashtags(raw: str | None) -> list[str]:
 
 def apply_campaign_caption(settings: dict, title: str | None,
                            auto_hashtags: list[str],
-                           clip_index: int = 0) -> dict:
+                           clip_index: int = 0,
+                           segments: list[dict] | None = None,
+                           start: float | None = None,
+                           end: float | None = None) -> dict:
     """A clip's post caption + hashtag set under the campaign rules.
 
     Required post caption -> verbatim, source "required". Otherwise
@@ -5785,9 +6013,13 @@ def apply_campaign_caption(settings: dict, title: str | None,
     CAPTION GUIDELINES with example lines), the examples ROTATE
     across clips — clip N gets examples[N % len(examples)], source
     "example" — so the set is used evenly instead of one line on
-    every clip. When there are no examples, the clip's own derived
-    title is the caption, source "auto" (None when the clip has no
-    title to derive — a silent clip).
+    every clip. When there are no examples, the caption is the
+    structured auto caption from the clip's own spoken words
+    (``derive_clip_caption`` — hook + supporting line(s) + CTA),
+    falling back to the bare title when the window cannot build
+    one (callers that pass no segments keep the old title-only
+    behaviour), source "auto" (None when the clip has no title
+    to derive — a silent clip).
     Required hashtags come first, in the given order; auto-derived
     tags fill the set to 8 total (never duplicating a required tag,
     case-insensitively). Required items are NEVER translated — they
@@ -5807,7 +6039,10 @@ def apply_campaign_caption(settings: dict, title: str | None,
         if examples:
             post_caption, source = examples[clip_index % len(examples)], "example"
         else:
-            post_caption, source = title, "auto"
+            structured = None
+            if segments is not None and start is not None and end is not None:
+                structured = derive_clip_caption(segments, start, end, title)
+            post_caption, source = structured or title, "auto"
         applied = []
     required_tags = (
         parse_required_hashtags(settings.get("campaign_hashtags"))
@@ -8627,11 +8862,63 @@ SPEED_RAMP_MIN_CLIP_S = 5.0
 SPEED_RAMP_MIN_SEPARATION_S = 3.0
 
 
+def speech_intervals(segments: list[dict], start: float, end: float,
+                     merge_gap: float = 0.5) -> list[tuple[float, float]]:
+    """Speech intervals (source times) inside [start, end]: the
+    transcript's word timings when present, else the segment spans
+    (a segment with no word timings still means someone spoke).
+    Intervals closer than ``merge_gap`` join — the pause between two
+    words of one phrase is still speech context, not a safe place to
+    slow down. [] when there is no transcript."""
+    spans: list[tuple[float, float]] = []
+    for seg in segments or []:
+        words = seg.get("words") or []
+        if words:
+            for w in words:
+                ws, we = w.get("start"), w.get("end")
+                if ws is None or we is None:
+                    continue
+                ws, we = float(ws), float(we)
+                if we <= start or ws >= end:
+                    continue
+                spans.append((max(start, ws), min(end, we)))
+        else:
+            ss, se = seg.get("start"), seg.get("end")
+            if ss is None or se is None:
+                continue
+            ss, se = float(ss), float(se)
+            if se <= start or ss >= end:
+                continue
+            spans.append((max(start, ss), min(end, se)))
+    spans.sort()
+    merged: list[tuple[float, float]] = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] <= merge_gap:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _slow_zone_overlaps_speech(centre: float,
+                               speech: list[tuple[float, float]]) -> bool:
+    """Does the slow zone around ``centre`` touch any speech
+    interval? The zone is the 0.5x core (SPEED_RAMP_SLOW_HALF_S)
+    plus the 0.75x ramps in/out (SPEED_RAMP_ZONE_S) on each side —
+    the ramps drag the voice too, so the whole zone must be clear."""
+    half = SPEED_RAMP_SLOW_HALF_S + SPEED_RAMP_ZONE_S
+    return any(centre - half < b and a < centre + half for a, b in speech)
+
+
 def speed_ramp_centres(energy_profile: list[float], start: float, end: float,
-                       moments: list[tuple[float, float]]) -> list[float]:
+                       moments: list[tuple[float, float]],
+                       speech: list[tuple[float, float]] | None = None) -> list[float]:
     """Ramp centres (source times): the loudest second inside each of
     the clip's (up to 2) strongest zoom moments. [] when there is no
-    energy profile or no moment — no moment, no ramp, honestly."""
+    energy profile or no moment — no moment, no ramp, honestly. A
+    centre whose slow zone overlaps speech is dropped, not moved:
+    on a singing/music video the loudest moments ARE the vocals, and
+    0.5x there drags the voice. When no centre survives, no ramp."""
     if not energy_profile or not moments:
         return []
     ranked = []
@@ -8648,6 +8935,8 @@ def speed_ramp_centres(energy_profile: list[float], start: float, end: float,
     centres: list[float] = []
     for _energy, centre in ranked:
         centre = max(start, min(end, centre))
+        if speech and _slow_zone_overlaps_speech(centre, speech):
+            continue
         if all(abs(centre - c) >= SPEED_RAMP_MIN_SEPARATION_S
                for c in centres):
             centres.append(centre)
@@ -8739,7 +9028,12 @@ def speed_ramp_video_filters(plan: list[tuple[float, float, float]],
             f"[vs{i}]trim=start={a:.3f}:end={b:.3f},"
             f"setpts=(PTS-STARTPTS)*{factor:g}[vseg{i}]")
     chains.append("".join(f"[vseg{i}]" for i in range(n))
-                  + f"concat=n={n}:v=1:a=0[vramp]")
+                  # fps=30 AFTER the concat: setpts stretches the
+                  # timestamps (0.5x spans run at half rate), so the
+                  # concat output is effectively ~24fps in a 30fps
+                  # container. Re-normalising to CFR 30 here evens
+                  # the motion out; without it the clip plays uneven.
+                  + f"concat=n={n}:v=1:a=0,fps=30[vramp]")
     return chains, "[vramp]"
 
 
@@ -9318,6 +9612,22 @@ def render_clip(source: Path, clip: dict, settings: dict,
             mapped = _remap_time(float(centre), start, cuts)
             if mapped is not None:
                 ramp_centres.append(mapped)
+        # Second speech guard, on the cleaned timeline: a silence cut
+        # inside the zone can pull following speech into it (the cut
+        # shortens the gap, so speech that sat outside the source
+        # zone lands inside the remapped one). render_segments are
+        # 0-based on the cleaned timeline when cuts exist, source-time
+        # when the clip rendered uncleaned — shift the latter.
+        if ramp_centres:
+            if cuts:
+                _render_speech = speech_intervals(
+                    render_segments, 0.0, render_duration)
+            else:
+                _render_speech = [
+                    (a - start, b - start) for a, b in speech_intervals(
+                        render_segments, start, end)]
+            ramp_centres = [c for c in ramp_centres
+                           if not _slow_zone_overlaps_speech(c, _render_speech)]
         ramp_plan = plan_speed_ramps(render_duration, ramp_centres)
         if ramp_plan:
             stats["speed_ramps"] = sum(
@@ -9354,11 +9664,27 @@ def render_clip(source: Path, clip: dict, settings: dict,
         denoise_score = measure_clip_noise(
             render_source, render_start, render_end, job_dir)
         stats["denoise_score"] = denoise_score
-        if denoise_score is not None and denoise_score >= NOISE_SCORE_THRESHOLD:
+        # Strong hqdn3d smears an already-soft low-res upscale: a
+        # 360p source upscaled 2x loses detail the strong pass cannot
+        # put back, so strong runs only on >=720p sources. A noisy
+        # low-res source keeps the light pass, and the stats say so
+        # honestly (the note reports the skip, never "clean").
+        source_h = int(source_info.get("height") or 0)
+        if (denoise_score is not None
+                and denoise_score >= NOISE_SCORE_THRESHOLD
+                and source_h >= 720):
             denoise_level = "strong"
-        stats["denoise_video"] = (
-            f"{denoise_level} (noise score "
-            f"{denoise_score if denoise_score is not None else 'unmeasured'})")
+            stats["denoise_video"] = (
+                f"strong (noise score {denoise_score})")
+        elif (denoise_score is not None
+              and denoise_score >= NOISE_SCORE_THRESHOLD):
+            stats["denoise_video"] = (
+                f"light (strong skipped — {source_h}p source, "
+                f"noise score {denoise_score})")
+        else:
+            stats["denoise_video"] = (
+                f"{denoise_level} (noise score "
+                f"{denoise_score if denoise_score is not None else 'unmeasured'})")
         log.info("Clip %.1f-%.1fs: video denoise %s (noise score %s).",
                  start, end, denoise_level, denoise_score)
     else:
@@ -11470,6 +11796,8 @@ def _ready_note(clips: list[dict], requested: int, failed: list[str],
         _denoise = [_stats(c).get("denoise_video") for c in rendered]
         _strong = sum(1 for d in _denoise
                       if d and d.startswith("strong"))
+        _strong_skipped = sum(1 for d in _denoise
+                              if d and "strong skipped" in d)
         _scores = [_stats(c).get("denoise_score") for c in rendered
                    if _stats(c).get("denoise_score") is not None]
         if _strong:
@@ -11479,6 +11807,12 @@ def _ready_note(clips: list[dict], requested: int, failed: list[str],
                 f"{max(_scores):.1f} vs threshold "
                 f"{NOISE_SCORE_THRESHOLD:g}); clean clips kept the "
                 f"light pass.")
+        elif _strong_skipped:
+            notes.append(
+                f"Denoise: strong pass skipped on {_strong_skipped} "
+                f"clip(s) — low-resolution source (strong denoise "
+                f"smears a 360p upscale); light pass kept despite "
+                f"noise score {max(_scores):.1f}.")
         elif _scores:
             notes.append(
                 f"Denoise: source measured clean (noise score "
@@ -11993,7 +12327,9 @@ def process_rerender(api: JobApi, rerender: dict) -> None:
                     if _feature_on(settings, "speed_ramps"):
                         clip["_speed_ramp_centres"] = speed_ramp_centres(
                             energy, clip["start"], clip["end"],
-                            zoom_moments(energy, clip["start"], clip["end"]))
+                            zoom_moments(energy, clip["start"], clip["end"]),
+                            speech_intervals(segments, clip["start"],
+                                             clip["end"]))
         out_path = job_dir / "clip.mp4"
         render_clip(source, clip, settings, segments, out_path,
                     source_info, job_dir, music_bed_path=music_bed_path)
@@ -12764,7 +13100,9 @@ def process_job(api: JobApi, job: dict) -> None:
             for clip in clips:
                 clip["_speed_ramp_centres"] = speed_ramp_centres(
                     energy, clip["start"], clip["end"],
-                    zoom_moments(energy, clip["start"], clip["end"]))
+                    zoom_moments(energy, clip["start"], clip["end"]),
+                    speech_intervals(segments, clip["start"],
+                                     clip["end"]))
 
         # AI hook rewrite (Gemini) — one call per clip, BEFORE the
         # ratio loop, so every ratio render reuses the same rewritten
@@ -13041,9 +13379,13 @@ def process_job(api: JobApi, job: dict) -> None:
             if ai.get("title"):
                 clip_title = ai["title"]
             # Batch 14: the clip's 0-based index drives the example
-            # caption rotation (the render loop is 1-based).
+            # caption rotation (the render loop is 1-based). The
+            # clip's own segments ride along so the "auto" caption
+            # is the structured hook + supporting + CTA caption,
+            # not the bare title.
             campaign = apply_campaign_caption(
-                settings, clip_title, auto_tags, clip_index=i - 1)
+                settings, clip_title, auto_tags, clip_index=i - 1,
+                segments=segments, start=clip["start"], end=clip["end"])
             if not campaign["hashtags"] and ai.get("hashtags"):
                 campaign = dict(campaign, hashtags=list(ai["hashtags"]))
             clip_stats = clip.get("_batch1_stats") or {}
