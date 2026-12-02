@@ -66,7 +66,7 @@ function saveLocal(settings: LocalSettings) {
 }
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
 /**
  * Settings — redesign (same-to-same as the design collage).
@@ -256,7 +256,7 @@ export function SettingsPage() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
         <div className="lg:col-span-1">
           <div
-            className="flex flex-col gap-1 rounded-2xl border border-ink-border bg-ink-panel p-3"
+            className="panel-royal flex flex-col gap-1 p-3"
             role="tablist"
             aria-label="Settings sections"
           >
@@ -269,7 +269,7 @@ export function SettingsPage() {
                 onClick={() => setTab(tabItem.id)}
                 className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors ${
                   tab === tabItem.id
-                    ? 'bg-brand text-white'
+                    ? 'bg-brand text-white shadow-aurora ring-1 ring-gold/40'
                     : 'text-[var(--color-text-muted)] hover:bg-ink-panel2 hover:text-white'
                 }`}
               >
@@ -280,10 +280,10 @@ export function SettingsPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-3">
+        <div className="panel-royal p-6 lg:col-span-3">
         {tab === 'profile' ? (
           <div className="max-w-lg">
-            <h2 className="text-lg font-semibold text-white">Profile settings</h2>
+            <h2 className="font-display text-lg font-semibold text-white">Profile settings</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               {user
                 ? `Signed in as ${user.email} (${user.role}, ${user.plan} plan). Saving attempts the real backend settings endpoint.`
@@ -370,7 +370,7 @@ export function SettingsPage() {
 
         {tab === 'security' ? (
           <div className="max-w-lg">
-            <h2 className="text-lg font-semibold text-white">Security</h2>
+            <h2 className="font-display text-lg font-semibold text-white">Security</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               {user
                 ? `Signed in as ${user.email}.`
@@ -401,7 +401,7 @@ export function SettingsPage() {
 
         {tab === 'notifications' ? (
           <div className="max-w-lg">
-            <h2 className="text-lg font-semibold text-white">Notifications</h2>
+            <h2 className="font-display text-lg font-semibold text-white">Notifications</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               {token ? 'Saved to your account.' : 'Saved in this browser — sign in to sync to your account.'}
             </p>
@@ -417,7 +417,7 @@ export function SettingsPage() {
                   ['productNews', 'Product news and updates'],
                 ] as const
               ).map(([key, label]) => (
-                <label key={key} className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">
+                <label key={key} className="flex cursor-pointer items-center justify-between gap-3 field px-4 py-3">
                   <span className="text-sm font-medium text-white">{label}</span>
                   <input
                     type="checkbox"
@@ -438,12 +438,12 @@ export function SettingsPage() {
 
         {tab === 'preferences' ? (
           <div className="max-w-lg">
-            <h2 className="text-lg font-semibold text-white">Preferences</h2>
+            <h2 className="font-display text-lg font-semibold text-white">Preferences</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               {token ? 'Saved to your account.' : 'Saved in this browser — sign in to sync to your account.'}
             </p>
             <div className="mt-5 space-y-4">
-              <div className="rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">
+              <div className="field px-4 py-3">
                 <h3 className="text-sm font-semibold text-white">{t('appearance')}</h3>
                 <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <label className="block">
@@ -489,14 +489,14 @@ export function SettingsPage() {
                       preferences: { ...local.preferences, defaultExportFormat: e.target.value },
                     })
                   }
-                  className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+                  className="mt-2 w-full field"
                 >
                   <option value="mp4">MP4</option>
                   <option value="webm">WebM</option>
                   <option value="mov">MOV</option>
                 </select>
               </label>
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">
+              <label className="flex cursor-pointer items-center justify-between gap-3 field px-4 py-3">
                 <span className="text-sm font-medium text-white">Captions on by default</span>
                 <input
                   type="checkbox"
@@ -518,7 +518,7 @@ export function SettingsPage() {
                     disabled={savingDefaultStyle}
                     onChange={(e) => void saveDefaultCaptionStyle(e.target.value)}
                     aria-label="Default caption style"
-                    className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    className="mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {CAPTION_STYLES.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -543,7 +543,7 @@ export function SettingsPage() {
 
         {tab === 'storage' ? (
           <div className="max-w-lg">
-            <h2 className="text-lg font-semibold text-white">Storage</h2>
+            <h2 className="font-display text-lg font-semibold text-white">Storage</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Storage used:{' '}
               <span className="font-medium text-white">
@@ -562,7 +562,7 @@ export function SettingsPage() {
 
         {tab === 'billing' ? (
           <div className="max-w-lg">
-            <h2 className="text-lg font-semibold text-white">Billing</h2>
+            <h2 className="font-display text-lg font-semibold text-white">Billing</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Not enabled — billing does not exist yet. Plans, payments and
               subscriptions do not exist yet.

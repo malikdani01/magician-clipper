@@ -32,7 +32,7 @@ import {
 import { usePreferences } from '../state/preferences'
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
 const ROLES: { value: string; label: string }[] = [
   { value: 'admin', label: 'Admin' },
@@ -171,7 +171,7 @@ function WorkspaceCard({
   }
 
   return (
-    <li className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+    <li className="panel-royal p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <button type="button" onClick={toggleOpen} aria-expanded={open} className="min-w-0 flex-1 text-left">
           <span className="flex flex-wrap items-center gap-2">
@@ -236,7 +236,7 @@ function WorkspaceCard({
               type="button"
               onClick={() => void rename()}
               disabled={renaming || renameName.trim() === '' || renameName.trim() === workspace.name}
-              className="rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn-ghost disabled:cursor-not-allowed disabled:opacity-50"
             >
               {renaming ? 'Renaming…' : 'Rename'}
             </button>
@@ -337,7 +337,7 @@ function WorkspaceCard({
                 id={`invite-role-${workspace.id}`}
                 value={inviteRole}
                 onChange={(e) => setInviteRole(e.target.value)}
-                className="mt-2 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white"
+                className="mt-2 field"
               >
                 {ROLES.map((r) => (
                   <option key={r.value} value={r.value}>{r.label}</option>
@@ -447,8 +447,8 @@ export function WorkspacesPage() {
       />
 
       {inviteToken ? (
-        <section className="mb-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="text-lg font-semibold text-white">Workspace invite</h2>
+        <section className="mb-4 panel-royal p-6">
+          <h2 className="font-display text-lg font-semibold text-white">Workspace invite</h2>
           <p className="mt-1 text-sm text-[var(--color-text-muted)]">
             You were invited to join a workspace. Accept it to see it in the list below.
           </p>
@@ -470,8 +470,8 @@ export function WorkspacesPage() {
       ) : null}
 
       {/* Create a workspace. */}
-      <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">Create a workspace</h2>
+      <section className="panel-royal p-6">
+        <h2 className="font-display text-lg font-semibold text-white">Create a workspace</h2>
         <p className="mt-1 text-sm text-[var(--color-text-muted)]">
           Give the workspace a name — you become its owner and can invite members below.
         </p>
@@ -506,7 +506,7 @@ export function WorkspacesPage() {
 
       {/* My workspaces. */}
       <section className="mt-4">
-        <h2 className="text-lg font-semibold text-white">My workspaces</h2>
+        <h2 className="font-display text-lg font-semibold text-white">My workspaces</h2>
         {!loaded ? (
           <p className="mt-3 flex items-center gap-2 text-sm text-[var(--color-text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading workspaces…
@@ -516,7 +516,7 @@ export function WorkspacesPage() {
             {loadError}
           </p>
         ) : workspaces.length === 0 ? (
-          <p className="mt-3 rounded-2xl border border-ink-border bg-ink-panel p-6 text-sm text-[var(--color-text-muted)]">
+          <p className="mt-3 panel-royal p-6 text-sm text-[var(--color-text-muted)]">
             No workspaces yet — create one above, or accept an invite link to join a team&apos;s workspace.
           </p>
         ) : (

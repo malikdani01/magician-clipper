@@ -25,6 +25,12 @@
   --color-primary-dark: #6d28d9;
   --color-fuchsia: #d946ef;
   --color-cyan: #22d3ee;
+  /* Royal gold — the luxury accent. Used sparingly: hairlines,
+     eyebrows, focus rings, premium CTAs. Never a full surface. */
+  --color-gold: #d4af37;
+  --color-gold-light: #f0d47a;
+  --color-gold-deep: #a67c00;
+  --gold-gradient: linear-gradient(135deg, #f6e27a 0%, #d4af37 48%, #a67c00 100%);
   --color-text: #f2f2fa;
   --color-text-muted: #a2a2c2;
   --color-success: #22c55e;
@@ -54,6 +60,11 @@
   --color-primary-dark: #6d28d9;
   --color-fuchsia: #c026d3;
   --color-cyan: #0891b2;
+  /* Royal gold — darker on light surfaces so accents keep contrast. */
+  --color-gold: #8a6d1b;
+  --color-gold-light: #a67c00;
+  --color-gold-deep: #6d570a;
+  --gold-gradient: linear-gradient(135deg, #e9c767 0%, #c9a227 48%, #8a6d1b 100%);
   --color-text: #17172b;
   --color-text-muted: #565670;
   --color-success: #15803d;
@@ -213,16 +224,16 @@ h3 {
   letter-spacing: -0.02em;
 }
 
-/* Clear, consistent keyboard focus — visible on every control. */
+/* Clear, consistent keyboard focus — royal gold ring on every control. */
 :focus-visible {
-  outline: 2px solid var(--color-cyan);
+  outline: 2px solid var(--color-gold);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
 ::selection {
-  background: rgba(217, 70, 239, 0.45);
-  color: #fff;
+  background: rgba(212, 175, 55, 0.55);
+  color: #171204;
 }
 
 ::-webkit-scrollbar {
@@ -237,7 +248,7 @@ h3 {
   border-radius: 8px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-primary-dark);
+  background: var(--color-gold-deep);
 }
 
 /* ---------- Aurora component classes (used across the app) ---------- */
@@ -361,6 +372,240 @@ h3 {
     background-size: 200% 100%;
     animation: shimmer-sweep 1.6s linear infinite;
   }
+
+  /* ---------- Royal system (2026-12-02) ----------
+     Premium luxury evolution of Aurora: restrained royal gold,
+     richer glass, consistent control states. Visual only — no
+     behaviour, copy or data changes anywhere. */
+
+  /* Gold gradient CTA — the premium action. Deep-navy text on
+     gold reads as luxury; one primary action per view at most. */
+  .btn-royal {
+    background-image: var(--gold-gradient);
+    background-size: 200% 200%;
+    background-position: 0% 50%;
+    color: #171204;
+    box-shadow:
+      0 8px 24px rgba(212, 175, 55, 0.35),
+      0 0 0 1px rgba(255, 255, 255, 0.25) inset;
+    transition:
+      background-position 0.4s ease,
+      transform 0.15s ease,
+      box-shadow 0.25s ease;
+  }
+  .btn-royal:hover {
+    background-position: 100% 50%;
+    box-shadow:
+      0 10px 32px rgba(212, 175, 55, 0.45),
+      0 0 0 1px rgba(255, 255, 255, 0.35) inset;
+  }
+  .btn-royal:active {
+    transform: scale(0.98);
+  }
+  .btn-royal:disabled {
+    opacity: 0.55;
+    box-shadow: none;
+  }
+
+  /* Standard secondary button — replaces the repeated bordered
+     button pattern. Visuals only; layout utilities (flex, gap)
+     and size overrides (px/py/text-*) still compose on top,
+     since Tailwind utilities win over this layer. */
+  .btn-ghost {
+    border: 1px solid var(--color-border);
+    border-radius: 0.75rem;
+    background: var(--color-panel-2);
+    padding: 0.625rem 1rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: #fff;
+    transition:
+      background-color 0.2s ease,
+      border-color 0.2s ease,
+      box-shadow 0.2s ease,
+      transform 0.15s ease;
+  }
+  .btn-ghost:hover {
+    background-color: var(--color-border);
+    border-color: var(--color-border-strong);
+    box-shadow:
+      0 4px 16px rgba(0, 0, 0, 0.35),
+      0 0 0 1px rgba(212, 175, 55, 0.18);
+  }
+  .btn-ghost:active {
+    transform: scale(0.98);
+  }
+  .btn-ghost:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+    box-shadow: none;
+  }
+
+  /* Small secondary button — icon buttons, row actions, chips. */
+  .btn-soft {
+    border: 1px solid var(--color-border);
+    border-radius: 0.5rem;
+    background: var(--color-panel-2);
+    padding: 0.375rem 0.625rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #fff;
+    transition:
+      background-color 0.2s ease,
+      border-color 0.2s ease,
+      box-shadow 0.2s ease,
+      transform 0.15s ease;
+  }
+  .btn-soft:hover {
+    background-color: var(--color-border);
+    border-color: var(--color-border-strong);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  }
+  .btn-soft:active {
+    transform: scale(0.97);
+  }
+  .btn-soft:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+    box-shadow: none;
+  }
+
+  /* Square icon button (top bar, sidebar, dismiss buttons). */
+  .btn-icon {
+    border: 1px solid var(--color-border);
+    border-radius: 0.75rem;
+    background: var(--color-panel-2);
+    color: #fff;
+    transition:
+      background-color 0.2s ease,
+      border-color 0.2s ease,
+      box-shadow 0.2s ease,
+      transform 0.15s ease;
+  }
+  .btn-icon:hover {
+    background-color: var(--color-border);
+    border-color: var(--color-border-strong);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  }
+  .btn-icon:active {
+    transform: scale(0.95);
+  }
+
+  /* Light theme: ghost/soft/icon/field text must be dark ink on
+     the light panels (the old pattern relied on .text-white,
+     which these classes replace). */
+  [data-theme='light'] .btn-ghost,
+  [data-theme='light'] .btn-soft,
+  [data-theme='light'] .btn-icon,
+  [data-theme='light'] .field {
+    color: var(--color-text);
+  }
+
+  /* Unified text input / select / textarea — gold focus ring,
+     soft hover border, smooth transitions. */
+  .field {
+    background: var(--color-panel-2);
+    border: 1px solid var(--color-border);
+    border-radius: 0.75rem;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.875rem;
+    color: #fff;
+    transition:
+      border-color 0.2s ease,
+      box-shadow 0.2s ease,
+      background-color 0.2s ease;
+  }
+  .field::placeholder {
+    color: var(--color-text-muted);
+  }
+  .field:hover {
+    border-color: var(--color-border-strong);
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--color-gold);
+    box-shadow:
+      0 0 0 3px rgba(212, 175, 55, 0.16),
+      0 0 20px rgba(212, 175, 55, 0.08);
+  }
+  .field:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  /* Section card — the standard panel with a whisper of gold
+     along its top edge. Replaces the repeated
+     rounded-2xl/border/bg-ink-panel pattern. */
+  .panel-royal {
+    background: var(--color-panel);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    box-shadow:
+      inset 0 1px 0 rgba(212, 175, 55, 0.22),
+      0 1px 3px rgba(0, 0, 0, 0.35);
+    transition:
+      border-color 0.25s ease,
+      box-shadow 0.25s ease;
+  }
+  .panel-royal:hover {
+    border-color: var(--color-border-strong);
+  }
+
+  /* Lift card with a centred gold hairline — stat cards, job
+     rows, clip cards. Pair with .aurora-card, whose hover lift
+     it keeps; this adds the royal top line + gold-tinted glow. */
+  .card-luxe {
+    position: relative;
+  }
+  .card-luxe::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 1.5rem;
+    right: 1.5rem;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(212, 175, 55, 0.6), transparent);
+    pointer-events: none;
+  }
+  .card-luxe:hover {
+    box-shadow:
+      0 12px 32px rgba(0, 0, 0, 0.45),
+      0 0 0 1px rgba(212, 175, 55, 0.15),
+      0 0 28px rgba(124, 58, 237, 0.2);
+  }
+
+  /* Gold gradient text — big numbers, premium accents. */
+  .gold-text {
+    background-image: var(--gold-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* Tiny uppercase gold label above a section title. */
+  .eyebrow {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--color-gold-light);
+  }
+  [data-theme='light'] .eyebrow {
+    color: var(--color-gold-deep);
+  }
+
+  /* Gradient hairline divider — violet into gold into clear. */
+  .gold-rule {
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      rgba(212, 175, 55, 0.55),
+      rgba(139, 92, 246, 0.3) 45%,
+      transparent
+    );
+  }
 }
 
 /* ---------- Page + shell animations ---------- */
@@ -418,8 +663,53 @@ h3 {
   }
 }
 
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .animate-page-in {
   animation: page-in 0.35s ease-out both;
+}
+
+.animate-rise {
+  animation: rise-in 0.45s ease-out both;
+}
+
+/* Staggered entrance — children rise in one by one (grids of
+   stat cards, clip cards, job rows). */
+.stagger > * {
+  animation: rise-in 0.45s ease-out both;
+}
+.stagger > *:nth-child(1) {
+  animation-delay: 0.02s;
+}
+.stagger > *:nth-child(2) {
+  animation-delay: 0.07s;
+}
+.stagger > *:nth-child(3) {
+  animation-delay: 0.12s;
+}
+.stagger > *:nth-child(4) {
+  animation-delay: 0.17s;
+}
+.stagger > *:nth-child(5) {
+  animation-delay: 0.22s;
+}
+.stagger > *:nth-child(6) {
+  animation-delay: 0.27s;
+}
+.stagger > *:nth-child(7) {
+  animation-delay: 0.32s;
+}
+.stagger > *:nth-child(n + 8) {
+  animation-delay: 0.37s;
 }
 
 .animate-float-soft {
@@ -466,6 +756,8 @@ h3 {
 /* Respect users who prefer no motion. */
 @media (prefers-reduced-motion: reduce) {
   .animate-page-in,
+  .animate-rise,
+  .stagger > *,
   .animate-float-soft,
   .aurora-mesh::before,
   .aurora-mesh::after,

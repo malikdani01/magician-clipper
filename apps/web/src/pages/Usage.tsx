@@ -79,9 +79,9 @@ export function UsagePage() {
         />
       </div>
 
-      <div className="mt-6 rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="mt-6 panel-royal p-6">
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-lg font-semibold text-white">Current plan</h2>
+          <h2 className="font-display text-lg font-semibold text-white">Current plan</h2>
           <span className="rounded-full bg-brand/15 px-3 py-1 text-xs font-semibold capitalize text-brand-light">
             {storedUser?.plan ?? 'Free'}
           </span>

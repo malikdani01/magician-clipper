@@ -45,12 +45,12 @@ export function StatCard({ label, value, sublabel, icon, accent, gradient, growt
 
   return (
     <div
-      className="aurora-card rounded-2xl border border-ink-border bg-ink-panel p-5 shadow-card backdrop-blur-xl"
+      className="aurora-card card-luxe panel-royal p-5 shadow-card backdrop-blur-xl"
       style={gradient ? { background: gradient } : undefined}
     >
       <div className="flex items-start gap-4">
         <div
-          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-white shadow-aurora"
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-white shadow-aurora ring-1 ring-white/10"
           style={
             accent
               ? { backgroundColor: accent }
@@ -61,7 +61,7 @@ export function StatCard({ label, value, sublabel, icon, accent, gradient, growt
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm text-[var(--color-text-muted)]">{label}</p>
-          <p className="mt-0.5 text-2xl font-bold leading-tight text-white">{value}</p>
+          <p className="mt-0.5 font-display text-2xl font-bold leading-tight text-white">{value}</p>
           {sublabel ? (
             <p className="mt-0.5 text-xs leading-snug text-[var(--color-text-muted)]">{sublabel}</p>
           ) : null}

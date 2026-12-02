@@ -26,7 +26,7 @@ import {
 import { usePreferences } from '../state/preferences'
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
 export function CloudStorageForm() {
   const { t } = usePreferences()
@@ -118,7 +118,7 @@ export function CloudStorageForm() {
         <Cloud className="h-5 w-5 text-brand-light" /> {t('tabCloudStorage')}
       </h2>
       <p className="mt-1 text-sm text-[var(--color-text-muted)]">{t('cloudStorageDesc')}</p>
-      <div className="mt-4 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3 text-sm leading-relaxed text-[var(--color-text-muted)]">
+      <div className="mt-4 field px-4 py-3 text-sm leading-relaxed text-[var(--color-text-muted)]">
         <p className="font-medium text-white">Where to get the keys</p>
         <p className="mt-1">
           Cloudflare R2 (free tier — 10 GB storage, no egress fees): Cloudflare dashboard → R2 →
@@ -140,7 +140,7 @@ export function CloudStorageForm() {
           <select
             value={provider}
             onChange={(e) => setProvider(e.target.value as CloudProvider)}
-            className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+            className="mt-2 w-full field"
           >
             {CLOUD_PROVIDERS.map((p) => (
               <option key={p.id} value={p.id}>
@@ -210,7 +210,7 @@ export function CloudStorageForm() {
             saved secret.
           </span>
         </label>
-        <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">
+        <label className="flex cursor-pointer items-center justify-between gap-3 field px-4 py-3">
           <span className="text-sm font-medium text-white">{t('cloudEnabled')}</span>
           <input
             type="checkbox"

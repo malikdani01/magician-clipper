@@ -129,12 +129,12 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         } md:static md:translate-x-0`}
       >
-      <Link to="/" onClick={onClose} className="flex items-center gap-3 px-5 pb-2 pt-5">
-        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#7c3aed] via-[#d946ef] to-[#22d3ee] text-white shadow-aurora">
+      <Link to="/" onClick={onClose} className="group flex items-center gap-3 px-5 pb-2 pt-5">
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#7c3aed] via-[#d946ef] to-[#22d3ee] text-white shadow-aurora ring-1 ring-gold/50 transition-transform duration-200 group-hover:scale-105">
           <WandSparkles className="h-5 w-5" />
         </span>
         <span className="leading-tight">
-          <span className="block text-base font-bold text-white">Magician</span>
+          <span className="gold-text block font-display text-base font-bold">Magician</span>
           <span className="block text-base font-bold text-brand-light">Clipper</span>
         </span>
       </Link>
@@ -149,7 +149,7 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
             className={({ isActive }) =>
               `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-200 ${
                 isActive
-                  ? 'bg-gradient-to-r from-[#7c3aed] via-[#c026d3] to-[#0891b2] text-white shadow-aurora'
+                  ? 'bg-gradient-to-r from-[#7c3aed] via-[#c026d3] to-[#0891b2] text-white shadow-aurora [box-shadow:inset_3px_0_0_var(--color-gold),0_8px_32px_rgba(124,58,237,0.35),0_0_24px_rgba(217,70,239,0.18)]'
                   : 'text-[var(--color-text-muted)] hover:bg-white/5 hover:text-white'
               }`
             }
@@ -166,7 +166,7 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
         ) : (
           <>
             <div className="flex items-center gap-3">
-              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-brand-light to-brand-dark text-sm font-bold text-white">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-brand-light to-brand-dark text-sm font-bold text-white ring-1 ring-gold/40">
                 {initial}
               </span>
               <span className="min-w-0 leading-tight">
@@ -182,7 +182,7 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
               <>
                 <Link
                   to="/settings"
-                  className="mt-3 block rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-center text-xs font-medium text-white hover:bg-ink-border"
+                  className="btn-ghost mt-3 block px-3 py-2 text-center text-xs font-medium"
                 >
                   {t('accountSettings')}
                 </Link>
@@ -197,7 +197,7 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
                     logout()
                     navigate('/login')
                   }}
-                  className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-xs font-medium text-white hover:bg-ink-border"
+                  className="btn-ghost mt-2 flex w-full items-center justify-center gap-2 px-3 py-2 text-xs font-medium"
                 >
                   <LogOut className="h-4 w-4" />
                   {t('logOut')}
@@ -213,7 +213,7 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
                 </Link>
                 <Link
                   to="/register"
-                  className="flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-center text-xs font-medium text-white hover:bg-ink-border"
+                  className="btn-ghost flex-1 px-3 py-2 text-center text-xs font-medium"
                 >
                   {t('register')}
                 </Link>
@@ -238,7 +238,7 @@ function TopBar({ onMenuClick }: { onMenuClick: () => void }) {
         type="button"
         onClick={onMenuClick}
         aria-label="Open menu"
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-border bg-ink-panel2 text-white md:hidden"
+        className="btn-icon flex h-10 w-10 shrink-0 items-center justify-center md:hidden"
       >
         <Menu className="h-5 w-5" />
       </button>
@@ -256,7 +256,7 @@ function TopBar({ onMenuClick }: { onMenuClick: () => void }) {
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           aria-label={theme === 'dark' ? t('themeToggleLight') : t('themeToggleDark')}
           title={theme === 'dark' ? t('themeToggleLight') : t('themeToggleDark')}
-          className="flex h-10 w-10 items-center justify-center rounded-xl border border-ink-border bg-ink-panel2 text-white hover:bg-ink-border"
+          className="btn-icon flex h-10 w-10 items-center justify-center"
         >
           {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
         </button>
@@ -265,7 +265,7 @@ function TopBar({ onMenuClick }: { onMenuClick: () => void }) {
           onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
           aria-label={t('languageToggle')}
           title={t('languageToggle')}
-          className="flex h-10 items-center justify-center rounded-xl border border-ink-border bg-ink-panel2 px-3 text-xs font-bold text-white hover:bg-ink-border"
+          className="btn-icon flex h-10 items-center justify-center px-3 text-xs font-bold"
         >
           {language === 'en' ? 'UR' : 'EN'}
         </button>
@@ -282,7 +282,7 @@ function TopBar({ onMenuClick }: { onMenuClick: () => void }) {
           to="/settings"
           aria-label="Account settings"
           title={loading ? 'Checking sign-in…' : user ? `${user.name} — ${user.plan} plan` : 'Not signed in — open settings'}
-          className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-brand-light to-brand-dark text-sm font-bold text-white"
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-brand-light to-brand-dark text-sm font-bold text-white ring-1 ring-gold/50 transition-transform duration-200 hover:scale-105"
         >
           {initial}
         </Link>

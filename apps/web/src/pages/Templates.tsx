@@ -185,7 +185,7 @@ export function TemplatesPage() {
           {presets.map((preset) => (
             <li
               key={preset.id}
-              className="rounded-2xl border border-ink-border bg-ink-panel p-4"
+              className="panel-royal p-4"
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -235,8 +235,8 @@ export function TemplatesPage() {
           aria-modal="true"
           aria-label={`Edit template ${editing.name}`}
         >
-          <div className="w-full max-w-lg rounded-2xl border border-ink-border bg-ink-panel p-5">
-            <h2 className="text-lg font-semibold text-white">Edit template</h2>
+          <div className="w-full max-w-lg panel-royal p-5">
+            <h2 className="font-display text-lg font-semibold text-white">Edit template</h2>
             <p className="mt-1 text-xs text-[var(--color-text-muted)]">
               Rename it and change the key settings. Everything else
               stored in the template stays exactly as it was.

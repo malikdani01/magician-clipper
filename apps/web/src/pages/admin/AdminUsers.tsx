@@ -58,7 +58,7 @@ function ActionNote({ text }: { text: string }) {
 }
 
 function inputClass(): string {
-  return 'w-full rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none'
+  return 'w-full field'
 }
 
 function selectClass(): string {
@@ -300,7 +300,7 @@ export function AdminUserDetailPage() {
           ['Clips', String(counts.clips)],
           ['Storage used', formatBytes(counts.storage_bytes)],
         ].map(([label, value]) => (
-          <div key={label} className="rounded-2xl border border-ink-border bg-ink-panel p-4">
+          <div key={label} className="panel-royal p-4">
             <p className="text-xs text-[var(--color-text-muted)]">{label}</p>
             <p className="mt-1 text-xl font-bold text-white">{value}</p>
           </div>
@@ -308,7 +308,7 @@ export function AdminUserDetailPage() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-5">
+        <div className="panel-royal p-5">
           <h2 className="text-base font-semibold text-white">Account</h2>
           <dl className="mt-3 space-y-2 text-sm">
             <div className="flex justify-between gap-3">
@@ -432,7 +432,7 @@ export function AdminUserDetailPage() {
           <ActionNote text="Empty = use the platform default. Overrides replace the platform limits for this user only." />
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-5">
+        <div className="panel-royal p-5">
           <h2 className="text-base font-semibold text-white">Actions</h2>
 
           <div className="mt-3 flex flex-wrap gap-2">
@@ -547,7 +547,7 @@ export function AdminUserDetailPage() {
         </div>
       </div>
 
-      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+      <div className="mt-4 panel-royal p-5">
         <h2 className="text-base font-semibold text-white">Latest jobs</h2>
         {data.jobs.length === 0 ? (
           <p className="mt-2 text-sm text-[var(--color-text-muted)]">This user has no jobs yet.</p>
@@ -1016,7 +1016,7 @@ export function AdminJobsPage() {
           }}
           placeholder="Filter by user ID…"
           aria-label="Filter by user ID"
-          className="w-40 rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+          className="w-40 field"
         />
       </div>
       {loading ? <LoadingNote /> : null}

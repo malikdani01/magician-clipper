@@ -5,7 +5,7 @@ import { GoogleSignInButton } from '../components/GoogleSignInButton'
 import { useAuth } from '../state/auth'
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none'
+  'mt-2 w-full field'
 
 /** Sign-in — Phase 2, real Laravel auth. No demo accounts, no prefilled credentials. */
 export function LoginPage() {

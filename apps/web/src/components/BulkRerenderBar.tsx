@@ -102,7 +102,7 @@ export function BulkRerenderBar({
             value={style}
             onChange={(e) => setStyle(e.target.value)}
             aria-label="Caption style for bulk re-render"
-            className="rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+            className="field"
           >
             {CAPTION_STYLES.map((s) => (
               <option key={s.id} value={s.id}>

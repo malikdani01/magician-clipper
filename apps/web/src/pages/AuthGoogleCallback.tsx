@@ -63,7 +63,7 @@ export function AuthGoogleCallbackPage() {
 
   return (
     <div className="mx-auto max-w-md">
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 sm:p-8">
+      <div className="panel-royal p-6 sm:p-8">
         <h1 className="text-2xl font-bold text-white">Google sign-in</h1>
         {busy && !error ? (
           <p className="mt-3 text-sm text-[var(--color-text-muted)]">Finishing your Google sign-in…</p>

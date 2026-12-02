@@ -18,7 +18,7 @@ export function WebhooksPage() {
         subtitle={t('webhooksSubtitle')}
         icon={<Webhook className="h-5 w-5" />}
       />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         <WebhooksForm />
       </div>
     </div>

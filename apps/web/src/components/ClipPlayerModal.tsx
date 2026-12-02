@@ -83,7 +83,7 @@ export function ClipPlayerModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-ink-border bg-ink-panel p-4"
+        className="w-full max-w-md panel-royal p-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">

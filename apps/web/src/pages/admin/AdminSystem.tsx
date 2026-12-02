@@ -119,7 +119,7 @@ export function AdminMonitorPage() {
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-5">
+            <div className="panel-royal p-5">
               <h2 className="text-base font-semibold text-white">Video worker</h2>
               <div className="mt-2">
                 <Fact
@@ -137,7 +137,7 @@ export function AdminMonitorPage() {
                 Versions ride along with the worker&apos;s status reports. Until the first report, the panel says so honestly.
               </p>
             </div>
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-5">
+            <div className="panel-royal p-5">
               <h2 className="text-base font-semibold text-white">Disk</h2>
               <div className="mt-2">
                 <Fact label="Path" value={data.disk.path} />
@@ -154,7 +154,7 @@ export function AdminMonitorPage() {
             </div>
           </div>
 
-          <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <div className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Totals</h2>
             <p className="mt-2 text-sm text-[var(--color-text-muted)]">
               {data.totals.users} users · {data.totals.projects} projects · {data.totals.jobs} jobs ·{' '}
@@ -279,7 +279,7 @@ export function AdminLogsPage() {
       {laravel.loading ? <LoadingNote /> : null}
       {laravel.error ? <LoadError error={laravel.error} onRetry={laravel.retry} /> : null}
       {laravel.data ? (
-        <pre className="mt-3 max-h-96 overflow-auto rounded-2xl border border-ink-border bg-ink-panel p-4 text-xs leading-relaxed text-[var(--color-text-muted)]">
+        <pre className="mt-3 max-h-96 overflow-auto panel-royal p-4 text-xs leading-relaxed text-[var(--color-text-muted)]">
           {laravel.data.lines.length === 0
             ? laravel.data.message ?? 'No log lines yet.'
             : laravel.data.lines.join('\n')}
@@ -384,7 +384,7 @@ export function AdminNotificationsPage() {
         </div>
       ) : null}
 
-      <div className="max-w-2xl rounded-2xl border border-ink-border bg-ink-panel p-5">
+      <div className="max-w-2xl panel-royal p-5">
         <label className="flex flex-col gap-1.5 text-sm">
           <span className="font-medium text-white">Title</span>
           <input
@@ -393,7 +393,7 @@ export function AdminNotificationsPage() {
             onChange={(e) => setTitle(e.target.value)}
             maxLength={200}
             placeholder="e.g. Maintenance tonight"
-            className="w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+            className="w-full field"
           />
         </label>
         <label className="mt-4 flex flex-col gap-1.5 text-sm">
@@ -404,7 +404,7 @@ export function AdminNotificationsPage() {
             maxLength={2000}
             rows={4}
             placeholder="What should users know?"
-            className="w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+            className="w-full field"
           />
         </label>
 
@@ -446,7 +446,7 @@ export function AdminNotificationsPage() {
                 }}
                 placeholder="Search by email or name…"
                 aria-label="Find user by email or name"
-                className="min-w-64 flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                className="min-w-64 flex-1 field"
               />
               <button
                 type="button"
@@ -548,9 +548,9 @@ export function AdminReportsPage() {
             />
           </div>
 
-          <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
+          <div className="mt-4 panel-royal p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-white">Daily activity</h2>
+              <h2 className="font-display text-lg font-semibold text-white">Daily activity</h2>
               <div className="flex gap-1 rounded-full border border-ink-border bg-ink-panel2 p-1" role="tablist" aria-label="Daily series">
                 {(['jobs', 'clips'] as const).map((t) => (
                   <button
@@ -576,7 +576,7 @@ export function AdminReportsPage() {
             </div>
           </div>
 
-          <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <div className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Top users by clips</h2>
             {data.top_users.length === 0 ? (
               <p className="mt-2 text-sm text-[var(--color-text-muted)]">

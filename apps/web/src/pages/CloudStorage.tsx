@@ -23,7 +23,7 @@ export function CloudStoragePage() {
         subtitle={t('cloudStorageSubtitle')}
         icon={<Cloud className="h-5 w-5" />}
       />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         {cloudOff ? (
           <p className="text-sm text-[var(--color-text-muted)]">
             Cloud storage is disabled by the admin.

@@ -522,7 +522,7 @@ function ClipRerenderControl({
           onClick={() => setPickerOpen(false)}
         >
           <div
-            className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-ink-border bg-ink-panel p-4"
+            className="max-h-[85vh] w-full max-w-2xl overflow-y-auto panel-royal p-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -768,7 +768,7 @@ function CopyButton({
       onClick={() => void copy()}
       className={
         className ??
-        'flex shrink-0 items-center gap-1.5 rounded-lg border border-ink-border px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2'
+        'flex shrink-0 items-center gap-1.5 btn-soft'
       }
     >
       <Copy className="h-3.5 w-3.5" />
@@ -1071,7 +1071,7 @@ function ClipShareControl({ clip }: { clip: JobClip }) {
           <select
             value={expiryDays}
             onChange={(e) => setExpiryDays(Number(e.target.value))}
-            className="rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+            className="field"
           >
             <option value={1}>1 day</option>
             <option value={7}>7 days</option>
@@ -2068,7 +2068,7 @@ export function JobDetailPage() {
     return (
       <div>
         <PageHeader title="Job" subtitle="Checking sign-in…" />
-        <div className="flex items-center gap-3 rounded-2xl border border-ink-border bg-ink-panel p-6 text-sm text-white">
+        <div className="flex items-center gap-3 panel-royal p-6 text-sm text-white">
           <Loader2 className="h-5 w-5 animate-spin text-brand-light" />
           Checking sign-in…
         </div>
@@ -2100,7 +2100,7 @@ export function JobDetailPage() {
     return (
       <div>
         <PageHeader title="Job" subtitle="Loading…" />
-        <div className="flex items-center gap-3 rounded-2xl border border-ink-border bg-ink-panel p-6 text-sm text-white">
+        <div className="flex items-center gap-3 panel-royal p-6 text-sm text-white">
           <Loader2 className="h-5 w-5 animate-spin text-brand-light" />
           Loading job #{Number.isInteger(jobId) ? jobId : id}…
         </div>
@@ -2181,7 +2181,7 @@ export function JobDetailPage() {
         actions={
           <Link
             to="/jobs"
-            className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+            className="flex items-center gap-2 btn-ghost"
           >
             <ArrowLeft className="h-4 w-4" /> All jobs
           </Link>
@@ -2191,7 +2191,7 @@ export function JobDetailPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <div className="space-y-4 xl:col-span-2">
           {/* Status */}
-          <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+          <section className="panel-royal p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <JobStatusPill status={job.status} />
@@ -2211,7 +2211,7 @@ export function JobDetailPage() {
                   </span>
                 ) : null}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {!isTerminal ? (
                   <button
                     type="button"
@@ -2263,7 +2263,7 @@ export function JobDetailPage() {
                         type="button"
                         onClick={downloadCaptions}
                         title="Download every clip's title, caption and hashtags as one text file."
-                        className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                        className="flex items-center gap-2 btn-ghost"
                       >
                         <Download className="h-4 w-4" />
                         Download captions (.txt)
@@ -2272,7 +2272,7 @@ export function JobDetailPage() {
                     <CopyButton
                       text={window.location.href}
                       label="Copy job link"
-                      className="flex shrink-0 items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                      className="flex shrink-0 items-center gap-2 btn-ghost"
                     />
                   </>
                 ) : null}
@@ -2315,7 +2315,7 @@ export function JobDetailPage() {
             {/* Batch 11: queue position + estimated wait (refreshes
                 with the 5s poll while the job is queued/processing). */}
             {(job.status === 'queued' || job.status === 'processing') && job.queue ? (
-              <div className="mt-4 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">
+              <div className="mt-4 field px-4 py-3">
                 <QueueInfo queue={job.queue} />
                 {job.queue.status === 'queued' && job.queue.note ? (
                   <p className="mt-1 text-xs text-[var(--color-text-muted)]">{job.queue.note}</p>
@@ -2359,7 +2359,7 @@ export function JobDetailPage() {
             ) : null}
 
             {job.status === 'cancelled' ? (
-              <p className="mt-4 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3 text-sm text-[var(--color-text-muted)]">
+              <p className="mt-4 field px-4 py-3 text-sm text-[var(--color-text-muted)]">
                 This job was cancelled. Create a new job to try again with the
                 same settings.
               </p>
@@ -2420,9 +2420,9 @@ export function JobDetailPage() {
 
 
           {/* Clips — best viral score first so the strongest clip is on top */}
-          <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
-              <Film className="h-5 w-5 text-brand-light" />
+          <section className="panel-royal p-6">
+            <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-white">
+              <Film className="h-5 w-5 text-gold-light" />
               Clips ({job.clips.length})
             </h2>
             <p className="mt-1 text-xs text-[var(--color-text-muted)]">
@@ -2466,14 +2466,14 @@ export function JobDetailPage() {
                     : 'No clips were produced for this job.'}
               </p>
             ) : (
-              <ul className="mt-4 space-y-3">
+              <ul className="stagger mt-4 space-y-3">
                 {orderedClips
                   .map((clip) => {
                     const viral = viralScore(clip.score)
                     return (
                   <li
                     key={clip.id}
-                    className="aurora-card flex flex-wrap items-center gap-4 rounded-xl border border-ink-border bg-ink-panel2 p-4"
+                    className="aurora-card card-luxe flex flex-wrap items-center gap-4 rounded-xl border border-ink-border bg-ink-panel2 p-4"
                   >
                     {rerenderOff ? null : (
                       <input
@@ -2714,8 +2714,8 @@ export function JobDetailPage() {
 
         {/* Right rail — source + exact settings */}
         <aside className="space-y-4">
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">Source</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">Source</h2>
             {job.source_type === 'link' && job.source_url ? (
               <a
                 href={job.source_url}
@@ -2733,8 +2733,8 @@ export function JobDetailPage() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">Settings used</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">Settings used</h2>
             <dl className="mt-4 space-y-3 text-sm">
               {settingRows(job).map(([label, value]) => (
                 <div key={label} className="flex items-start justify-between gap-3">

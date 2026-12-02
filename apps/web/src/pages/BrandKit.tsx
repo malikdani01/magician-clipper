@@ -455,7 +455,7 @@ export function BrandKitPage() {
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
+        <div className="panel-royal p-6 lg:col-span-2">
           <div className="space-y-5">
             <label className="block">
               <span className="text-sm font-medium text-white">Brand name</span>
@@ -467,7 +467,7 @@ export function BrandKitPage() {
                   setSavedNote(null)
                 }}
                 placeholder="e.g. Magician Clipper"
-                className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                className="mt-2 w-full field"
               />
             </label>
 
@@ -514,7 +514,7 @@ export function BrandKitPage() {
                   setFont(e.target.value)
                   setSavedNote(null)
                 }}
-                className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+                className="mt-2 w-full field"
               >
                 <option>Inter</option>
                 <option>Arial</option>
@@ -531,7 +531,7 @@ export function BrandKitPage() {
                   setDefaultCaptionPreset(e.target.value)
                   setSavedNote(null)
                 }}
-                className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white focus:border-brand focus:outline-none"
+                className="mt-2 w-full field"
               >
                 {CAPTION_STYLES.map((style) => (
                   <option key={style.id} value={style.id}>
@@ -581,7 +581,7 @@ export function BrandKitPage() {
           )}
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <div className="panel-royal p-6">
           <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
             <Palette className="h-5 w-5 text-brand-light" /> {t('livePreview')}
           </h2>
@@ -604,7 +604,7 @@ export function BrandKitPage() {
         </div>
       </div>
 
-      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="mt-4 panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           <Clapperboard className="h-5 w-5 text-brand-light" /> Intro &amp; outro assets
         </h2>

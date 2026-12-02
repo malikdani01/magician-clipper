@@ -88,7 +88,7 @@ function Toggle({
   disabled?: boolean
 }) {
   return (
-    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3">
+    <label className="flex cursor-pointer items-start gap-3 field px-4 py-3">
       <input
         type="checkbox"
         checked={checked}
@@ -178,7 +178,7 @@ export function AdminPlatformPage() {
 
       {form ? (
         <>
-          <section className="rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section className="panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Limits</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Per-user overrides (set on a user&apos;s detail page) replace these defaults for that user only.
@@ -195,7 +195,7 @@ export function AdminPlatformPage() {
                         limits: { ...form.limits, [key]: Number(e.target.value) },
                       })
                     }
-                    className="w-40 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+                    className="w-40 field"
                   />
                   <span className="text-xs text-[var(--color-text-muted)]">{hint}</span>
                 </label>
@@ -203,7 +203,7 @@ export function AdminPlatformPage() {
             </div>
           </section>
 
-          <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Worker</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               How the video worker behaves. The worker reads these every poll cycle, so a change here
@@ -228,7 +228,7 @@ export function AdminPlatformPage() {
                         },
                       })
                     }
-                    className="w-40 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+                    className="w-40 field"
                   />
                   <span className="text-xs text-[var(--color-text-muted)]">{hint}</span>
                 </label>
@@ -236,7 +236,7 @@ export function AdminPlatformPage() {
             </div>
           </section>
 
-          <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Feature toggles</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Off means the user panel hides the control <em>and</em> the API rejects the request with a clear error.
@@ -255,7 +255,7 @@ export function AdminPlatformPage() {
             </div>
           </section>
 
-          <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Page visibility</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Hide whole user-panel pages. Dashboard, AI Clipper, My Projects and Settings are always visible.
@@ -274,7 +274,7 @@ export function AdminPlatformPage() {
             </div>
           </section>
 
-          <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Maintenance mode</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               While on, the user panel shows the message and new job creation is blocked (API 503). Reads keep working.
@@ -304,7 +304,7 @@ export function AdminPlatformPage() {
             </div>
           </section>
 
-          <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section className="mt-4 panel-royal p-5">
             <h2 className="text-base font-semibold text-white">Announcement banner</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Shown on the user Dashboard until cleared. Empty = no banner.
@@ -316,7 +316,7 @@ export function AdminPlatformPage() {
                 onChange={(e) => update({ announcement: e.target.value })}
                 placeholder="e.g. New: 1080p exports are live!"
                 maxLength={500}
-                className="min-w-64 flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                className="min-w-64 flex-1 field"
               />
               <button
                 type="button"

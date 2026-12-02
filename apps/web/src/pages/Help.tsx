@@ -45,7 +45,7 @@ export function HelpPage() {
           <Link
             key={g.to}
             to={g.to}
-            className="flex items-center gap-3 rounded-2xl border border-ink-border bg-ink-panel p-4 text-sm font-medium text-white transition-colors hover:border-brand/60"
+            className="flex items-center gap-3 panel-royal p-4 text-sm font-medium text-white transition-colors hover:border-brand/60"
           >
             <span className="text-brand-light">{g.icon}</span>
             {g.label}
@@ -54,8 +54,8 @@ export function HelpPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
-          <h2 className="text-lg font-semibold text-white">Frequently asked questions</h2>
+        <div className="panel-royal p-6 lg:col-span-2">
+          <h2 className="font-display text-lg font-semibold text-white">Frequently asked questions</h2>
           <div className="mt-4 space-y-2">
             {FAQS.map((faq, i) => {
               const isOpen = open === i
@@ -83,7 +83,7 @@ export function HelpPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <div className="panel-royal p-6">
           <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand/15 text-brand-light">
             <LifeBuoy className="h-6 w-6" />
           </span>

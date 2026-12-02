@@ -23,7 +23,7 @@ export function JobStatusPill({ status }: { status: JobStatus }) {
   const { t } = usePreferences()
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${PILL_STYLES[status]}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold shadow-sm ${PILL_STYLES[status]}`}
     >
       {status === 'processing' || status === 'queued' ? (
         <span className="live-dot" aria-hidden="true" />

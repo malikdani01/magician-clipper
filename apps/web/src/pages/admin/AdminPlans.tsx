@@ -46,7 +46,7 @@ export interface AdminPlanRequestRow {
 }
 
 const inputClass =
-  'w-full rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none'
+  'w-full field'
 const selectClass =
   'rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white focus:border-brand focus:outline-none'
 const btnPrimary =
@@ -271,7 +271,7 @@ export function AdminPlansPage() {
           ) : null}
 
           {(creating || editing) && (
-            <form onSubmit={saveForm} className="mt-6 rounded-2xl border border-ink-border bg-ink-panel p-5">
+            <form onSubmit={saveForm} className="mt-6 panel-royal p-5">
               <h2 className="text-lg font-bold text-white">{editing ? `Edit “${editing.name}”` : 'New plan'}</h2>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <label className="block">
@@ -380,7 +380,7 @@ export function AdminPlansPage() {
           )}
 
           {/* Assign a plan directly */}
-          <form onSubmit={assignPlan} className="mt-6 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <form onSubmit={assignPlan} className="mt-6 panel-royal p-5">
             <h2 className="text-lg font-bold text-white">Assign a plan to a user</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               No request needed. Any plan the user already has active ends early. Leave the end date empty for now +

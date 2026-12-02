@@ -26,7 +26,7 @@ import {
 } from '../lib/webhooks'
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
 function formatDate(value: string | null): string {
   if (!value) return '—'
@@ -182,7 +182,7 @@ export function WebhooksForm() {
             <button
               type="button"
               onClick={() => void copySecret()}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-ink-border px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2"
+              className="flex shrink-0 items-center gap-1.5 btn-soft"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? 'Copied' : 'Copy'}

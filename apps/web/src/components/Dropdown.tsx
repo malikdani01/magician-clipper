@@ -135,7 +135,9 @@ export function Dropdown({
           }
         }}
         onKeyDown={onButtonKeyDown}
-        className="flex w-full items-center justify-between gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-left text-sm text-white disabled:cursor-not-allowed disabled:opacity-50"
+        className={`field flex w-full items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${
+          open ? 'border-gold' : ''
+        }`}
       >
         <span className="min-w-0 truncate">{selected ? selected.label : value}</span>
         <ChevronDown
@@ -149,7 +151,7 @@ export function Dropdown({
           id={listId}
           role="listbox"
           aria-label={ariaLabel}
-          className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-ink-border bg-ink-panel2 py-1 shadow-lg"
+          className="mt-2 max-h-56 animate-rise overflow-y-auto rounded-xl border border-ink-border border-t-2 border-t-gold/60 bg-ink-panel2 py-1 shadow-royal"
         >
           {options.map((opt, i) => {
             const isSelected = opt.value === value
@@ -173,7 +175,7 @@ export function Dropdown({
               >
                 <span className="min-w-0 truncate">{opt.label}</span>
                 {isSelected ? (
-                  <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-brand-light" />
+                  <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-gold-light" />
                 ) : null}
               </li>
             )

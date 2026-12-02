@@ -198,7 +198,7 @@ export function DashboardPage() {
         </div>
       ) : null}
       {/* Hero — design-reference welcome banner. */}
-      <section className="aurora-card relative overflow-hidden rounded-2xl border border-ink-border bg-ink-panel p-6 shadow-card backdrop-blur-xl sm:p-8">
+      <section className="aurora-card relative overflow-hidden panel-royal p-6 shadow-card backdrop-blur-xl sm:p-8">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
@@ -212,7 +212,7 @@ export function DashboardPage() {
             <p className="text-sm font-medium text-brand-light">
               {t('welcomeBack')}{firstName ? `, ${firstName}` : ''}! 👋
             </p>
-            <h1 className="mt-2 text-3xl font-bold leading-tight text-white sm:text-4xl">
+            <h1 className="mt-2 font-display text-3xl font-bold leading-tight text-white sm:text-4xl">
               Turn Long Videos Into Amazing Short Clips with{' '}
               <span className="aurora-text">Magician Clipper</span>
             </h1>
@@ -231,7 +231,7 @@ export function DashboardPage() {
               <Link
                 to="/help"
                 title="No demo video has been recorded yet — the help guides walk through the workflow instead"
-                className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-ink-border"
+                className="btn-ghost flex items-center gap-2 px-5 py-3"
               >
                 <Play className="h-4 w-4" />
                 Watch Demo
@@ -267,7 +267,7 @@ export function DashboardPage() {
         </div>
       </section>
 
-      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="stagger mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label={t('statProjects')}
           value={String(totalProjects)}
@@ -305,9 +305,9 @@ export function DashboardPage() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
+        <div className="panel-royal p-6 lg:col-span-2">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-white">{t('recentProjects')}</h2>
+            <h2 className="font-display text-lg font-semibold text-white">{t('recentProjects')}</h2>
             <Link to="/jobs" className="text-sm font-medium text-brand-light hover:underline">
               {t('viewAll')} →
             </Link>
@@ -359,11 +359,11 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="text-lg font-semibold text-white">{t('gettingStarted')}</h2>
+        <div className="panel-royal p-6">
+          <h2 className="font-display text-lg font-semibold text-white">{t('gettingStarted')}</h2>
           <ol className="mt-4 space-y-4 text-sm">
             <li className="flex gap-3">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white">1</span>
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white ring-1 ring-gold/40">1</span>
               <span className="text-[var(--color-text-muted)]">
                 <Link to="/clipper" className="font-medium text-white hover:underline">
                   Import a long video
@@ -373,14 +373,14 @@ export function DashboardPage() {
               </span>
             </li>
             <li className="flex gap-3">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white">2</span>
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white ring-1 ring-gold/40">2</span>
               <span className="text-[var(--color-text-muted)]">
                 Pick a style and let the AI find the best moments — the
                 worker transcribes your video and picks the interesting parts.
               </span>
             </li>
             <li className="flex gap-3">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white">3</span>
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white ring-1 ring-gold/40">3</span>
               <span className="text-[var(--color-text-muted)]">
                 Review your clips with their viral scores, then download them
                 from the job page — captions are already burned in.
@@ -396,9 +396,9 @@ export function DashboardPage() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
+        <div className="panel-royal p-6 lg:col-span-2">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-white">{t('recentExports')}</h2>
+            <h2 className="font-display text-lg font-semibold text-white">{t('recentExports')}</h2>
             <Link to="/exports" className="text-sm font-medium text-brand-light hover:underline">
               {t('viewAll')} →
             </Link>
@@ -412,8 +412,8 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-          <h2 className="text-lg font-semibold text-white">{t('quickActions')}</h2>
+        <div className="panel-royal p-6">
+          <h2 className="font-display text-lg font-semibold text-white">{t('quickActions')}</h2>
           <div className="mt-4 grid grid-cols-2 gap-3">
             {[
               { to: '/clipper', label: 'AI Clipper', icon: <Wand2 className="h-5 w-5" /> },
@@ -471,9 +471,9 @@ export function DashboardPage() {
 
       {/* Top clips + recent activity — real data from the user's jobs. */}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
+        <div className="panel-royal p-6 lg:col-span-2">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-white">{t('topClips')}</h2>
+            <h2 className="font-display text-lg font-semibold text-white">{t('topClips')}</h2>
             <Link to="/library" className="text-sm font-medium text-brand-light hover:underline">
               {t('viewAll')} →
             </Link>
@@ -522,9 +522,9 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <div className="panel-royal p-6">
           <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-white">{t('recentActivity')}</h2>
+            <h2 className="font-display text-lg font-semibold text-white">{t('recentActivity')}</h2>
             <Link to="/jobs" className="text-sm font-medium text-brand-light hover:underline">
               {t('viewAll')} →
             </Link>
@@ -568,9 +568,9 @@ export function DashboardPage() {
       {/* Batch 18 (2026-11-28): next scheduled post — the single
           next row from the queue (?upcoming=1). An honest zero
           state when none, never fabricated data. */}
-      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="mt-4 panel-royal p-6">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-white">Next scheduled post</h2>
+          <h2 className="font-display text-lg font-semibold text-white">Next scheduled post</h2>
           <Link to="/schedule" className="text-sm font-medium text-brand-light hover:underline">
             View schedule →
           </Link>
@@ -612,8 +612,8 @@ export function DashboardPage() {
           duration mode by average viral score across the user's own
           Ready jobs. Only values with at least 3 finished jobs qualify;
           anything less is honestly "not enough data yet". */}
-      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">{t('whatWorksBest')}</h2>
+      <div className="mt-4 panel-royal p-6">
+        <h2 className="font-display text-lg font-semibold text-white">{t('whatWorksBest')}</h2>
         <p className="mt-1 text-xs text-[var(--color-text-muted)]">
           Average viral score from your own finished jobs — only settings
           used in at least 3 jobs are shown.

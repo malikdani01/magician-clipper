@@ -107,7 +107,7 @@ export function PlansPage() {
       ) : (
         <>
           {/* Current plan */}
-          <section aria-label="Current plan" className="mb-6 rounded-2xl border border-ink-border bg-ink-panel p-5">
+          <section aria-label="Current plan" className="mb-6 panel-royal p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <p className="flex items-center gap-2 text-sm font-medium text-[var(--color-text-muted)]">

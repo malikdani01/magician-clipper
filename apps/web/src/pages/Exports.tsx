@@ -130,7 +130,7 @@ export function ExportsPage() {
             return (
               <div
                 key={row.project.id}
-                className="flex flex-wrap items-center gap-4 rounded-2xl border border-ink-border bg-ink-panel p-4 shadow-card"
+                className="flex flex-wrap items-center gap-4 panel-royal p-4 shadow-card"
               >
                 <span className="relative block h-14 w-14 shrink-0 overflow-hidden rounded-xl">
                   {row.firstClipId !== null ? (

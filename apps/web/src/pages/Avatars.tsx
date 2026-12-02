@@ -31,7 +31,7 @@ import {
 import { usePreferences } from '../state/preferences'
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
 function formatDate(value: string | null): string {
   if (!value) return '—'
@@ -187,7 +187,7 @@ export function AvatarsPage() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Avatar-provider key settings. */}
-        <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <section className="panel-royal p-6">
           <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
             <KeyRound className="h-5 w-5" />
             Avatar-provider key
@@ -247,7 +247,7 @@ export function AvatarsPage() {
               type="button"
               onClick={() => void testKey()}
               disabled={testingKey || !hasKey}
-              className="rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn-ghost disabled:cursor-not-allowed disabled:opacity-50"
             >
               {testingKey ? 'Testing…' : 'Test key'}
             </button>
@@ -267,7 +267,7 @@ export function AvatarsPage() {
         </section>
 
         {/* Add an avatar. */}
-        <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+        <section className="panel-royal p-6">
           <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
             <Bot className="h-5 w-5" />
             Add an avatar
@@ -342,8 +342,8 @@ export function AvatarsPage() {
       </div>
 
       {/* My avatars. */}
-      <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">My avatars</h2>
+      <section className="mt-4 panel-royal p-6">
+        <h2 className="font-display text-lg font-semibold text-white">My avatars</h2>
         <p className="mt-1 text-sm text-[var(--color-text-muted)]">
           Your avatars. Pick one in the wizard when you create a job, or delete one you no
           longer use.
@@ -420,8 +420,8 @@ export function AvatarsPage() {
       </section>
 
       {/* Provider avatars on offer. */}
-      <section className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">Avatar providers</h2>
+      <section className="mt-4 panel-royal p-6">
+        <h2 className="font-display text-lg font-semibold text-white">Avatar providers</h2>
         <p className="mt-1 text-sm text-[var(--color-text-muted)]">
           The avatar providers on offer — pick one to fill the provider field above, then paste
           an avatar id from that provider&apos;s dashboard.

@@ -169,7 +169,7 @@ export function ChannelWatchesPage() {
         subtitle="Watch a channel — a job is auto-created when a new video uploads. Never a duplicate for the same video."
       />
 
-      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-4">
+      <div className="mt-4 panel-royal p-4">
         <h2 className="text-sm font-semibold text-white">Watch a channel</h2>
         <p className="mt-1 text-xs text-[var(--color-text-muted)]">
           YouTube detection works (public feed). TikTok detection is limited from this server — if a TikTok
@@ -305,7 +305,7 @@ export function ChannelWatchesPage() {
         ) : (
           <ul className="space-y-3">
             {watches.map((watch) => (
-              <li key={watch.id} className="rounded-2xl border border-ink-border bg-ink-panel p-4">
+              <li key={watch.id} className="panel-royal p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-white">

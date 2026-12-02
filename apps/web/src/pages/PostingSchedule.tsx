@@ -142,7 +142,7 @@ export function PostingSchedulePage() {
           guidance, labelled as general; per-account learning only
           when analytics is connected (it is not — the card says
           "Not connected yet" instead of inventing numbers). */}
-      <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-4">
+      <div className="mt-4 panel-royal p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-white">Best time to post</h2>
           <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
@@ -243,7 +243,7 @@ export function PostingSchedulePage() {
             return (
               <li
                 key={post.id}
-                className="rounded-2xl border border-ink-border bg-ink-panel p-4"
+                className="panel-royal p-4"
               >
                 <div className="flex flex-wrap items-center gap-3">
                   <CalendarDays className="h-5 w-5 shrink-0 text-brand-light" />

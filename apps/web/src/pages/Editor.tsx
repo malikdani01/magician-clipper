@@ -319,7 +319,7 @@ export function EditorPage() {
             <button
               type="button"
               onClick={saveDraft}
-              className="rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+              className="btn-ghost"
             >
               Save Draft
             </button>
@@ -332,7 +332,7 @@ export function EditorPage() {
                   ? 'Re-select the source file to preview the trim'
                   : 'Play the trimmed range'
               }
-              className="rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn-ghost disabled:cursor-not-allowed disabled:opacity-50"
             >
               Preview
             </button>
@@ -382,8 +382,8 @@ export function EditorPage() {
             }
           />
         ) : (
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">Choose a project to edit</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">Choose a project to edit</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Pick one of your imported videos. The editor loads the video from this
               browser session.
@@ -394,7 +394,7 @@ export function EditorPage() {
                   <button
                     type="button"
                     onClick={() => navigate(`/editor?project=${p.id}`)}
-                    className="flex w-full items-center gap-3 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-3 text-left hover:border-brand/60"
+                    className="flex w-full items-center gap-3 field px-4 py-3 text-left hover:border-brand/60"
                   >
                     <FileVideo className="h-5 w-5 shrink-0 text-brand-light" />
                     <span className="min-w-0 flex-1">
@@ -446,7 +446,7 @@ export function EditorPage() {
                 </button>
               ))}
             </div>
-            <div className="mt-4 rounded-2xl border border-ink-border bg-ink-panel p-4">
+            <div className="mt-4 panel-royal p-4">
               <h3 className="text-sm font-semibold text-white">Source video</h3>
               <dl className="mt-3 space-y-1.5 text-xs">
                 <div className="flex justify-between gap-2">
@@ -513,7 +513,7 @@ export function EditorPage() {
           </div>
 
           <div className="lg:col-span-2">
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+            <div className="panel-royal p-6">
               {tab === 'media' &&
                 (!fileAvailable || !videoUrl ? (
                   <EmptyState
@@ -749,7 +749,7 @@ export function EditorPage() {
                               value={Number(trimStart.toFixed(1))}
                               disabled={!duration}
                               onChange={(e) => clampTrimStart(Number(e.target.value))}
-                              className="mt-1 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+                              className="mt-1 w-full field"
                             />
                           </label>
                           <label className="block">
@@ -764,7 +764,7 @@ export function EditorPage() {
                               value={Number(effectiveEnd.toFixed(1))}
                               disabled={!duration}
                               onChange={(e) => clampTrimEnd(Number(e.target.value))}
-                              className="mt-1 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 text-sm text-white focus:border-brand focus:outline-none"
+                              className="mt-1 w-full field"
                             />
                           </label>
                         </div>
@@ -784,7 +784,7 @@ export function EditorPage() {
 
               {tab === 'transcript' && (
                 <div>
-                  <h2 className="text-lg font-semibold text-white">Transcript</h2>
+                  <h2 className="font-display text-lg font-semibold text-white">Transcript</h2>
                   {projectClips.length === 0 ? (
                     <p className="mt-2 text-sm text-[var(--color-text-muted)]">
                       No transcript yet — the worker transcribes during a job
@@ -827,7 +827,7 @@ export function EditorPage() {
 
               {tab === 'clips' && (
                 <div>
-                  <h2 className="text-lg font-semibold text-white">Clips</h2>
+                  <h2 className="font-display text-lg font-semibold text-white">Clips</h2>
                   {projectClips.length === 0 ? (
                     <p className="mt-2 text-sm text-[var(--color-text-muted)]">
                       No clips yet — generate them with a job in the AI
@@ -888,7 +888,7 @@ export function EditorPage() {
 
               {tab === 'captions' && (
                 <div>
-                  <h2 className="text-lg font-semibold text-white">Captions</h2>
+                  <h2 className="font-display text-lg font-semibold text-white">Captions</h2>
                   <p className="mt-2 text-sm text-[var(--color-text-muted)]">
                     Caption styles are designed in Captions Studio and burned
                     onto new jobs by the worker. To re-render a finished clip
@@ -906,7 +906,7 @@ export function EditorPage() {
 
               {tab === 'text' && (
                 <div>
-                  <h2 className="text-lg font-semibold text-white">Text</h2>
+                  <h2 className="font-display text-lg font-semibold text-white">Text</h2>
                   <p className="mt-2 text-sm text-[var(--color-text-muted)]">
                     Text overlays use the same caption styles. Open Captions
                     Studio to design them; overlaying text on a finished
@@ -923,7 +923,7 @@ export function EditorPage() {
 
               {tab === 'brand-kit' && (
                 <div>
-                  <h2 className="text-lg font-semibold text-white">Brand Kit</h2>
+                  <h2 className="font-display text-lg font-semibold text-white">Brand Kit</h2>
                   <p className="mt-2 text-sm text-[var(--color-text-muted)]">
                     Your colours, logo and fonts live in the Brand Kit.
                     Applying them to a finished clip is not built yet.
@@ -944,7 +944,7 @@ export function EditorPage() {
               the tiles are real preset previews; picking one opens
               Captions Studio. */}
           <div className="lg:col-span-1">
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-4">
+            <div className="panel-royal p-4">
               <h3 className="text-sm font-semibold text-white">Caption Style</h3>
               <div className="mt-3 rounded-xl border border-ink-border bg-ink-panel2 p-3">
                 <p className="text-xs text-[var(--color-text-muted)]">

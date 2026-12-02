@@ -183,7 +183,7 @@ export function StockLibraryPage() {
       {/* Batch 22 (2026-11-29): the Pexels key setup moved here from
           Settings — connect Pexels on this page instead of going to
           Settings. The search/library logic below is untouched. */}
-      <div id="connect-pexels" className="mb-5 rounded-2xl border border-ink-border bg-ink-panel p-5">
+      <div id="connect-pexels" className="mb-5 panel-royal p-5">
         <h2 className="text-base font-semibold text-white">Connect Pexels</h2>
         <p className="mt-1 text-sm text-[var(--color-text-muted)]">
           Stock clips come from Pexels — connect your free key here and the search below will work.
@@ -339,7 +339,7 @@ export function StockLibraryPage() {
               </p>
               <ul className="space-y-3">
                 {musicItems.map((item) => (
-                  <li key={item.id} className="rounded-2xl border border-ink-border bg-ink-panel p-4">
+                  <li key={item.id} className="panel-royal p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-white">
@@ -388,7 +388,7 @@ export function StockLibraryPage() {
           ) : (
             <ul className="space-y-3">
               {savedTracks.map((track) => (
-                <li key={track.id} className="rounded-2xl border border-ink-border bg-ink-panel p-4">
+                <li key={track.id} className="panel-royal p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-white">

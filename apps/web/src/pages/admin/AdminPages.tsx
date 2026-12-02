@@ -672,9 +672,9 @@ export function AdminDashboardPage() {
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
+            <div className="panel-royal p-6 lg:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold text-white">Analytics Overview</h2>
+                <h2 className="font-display text-lg font-semibold text-white">Analytics Overview</h2>
                 <div className="flex gap-1 rounded-full border border-ink-border bg-ink-panel2 p-1" role="tablist" aria-label="Analytics series">
                   {(['jobs', 'clips', 'users', 'projects'] as const).map((tab) => (
                     <button
@@ -699,9 +699,9 @@ export function AdminDashboardPage() {
                 <AreaChart points={chartPoints} color="#8B5CF6" labels={chartLabels} />
               </div>
             </div>
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+            <div className="panel-royal p-6">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold text-white">Processing Status</h2>
+                <h2 className="font-display text-lg font-semibold text-white">Processing Status</h2>
                 <Link to="/admin/jobs" className="text-sm font-medium text-brand-light hover:underline">
                   View All →
                 </Link>
@@ -741,9 +741,9 @@ export function AdminDashboardPage() {
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+            <div className="panel-royal p-6">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold text-white">Most used</h2>
+                <h2 className="font-display text-lg font-semibold text-white">Most used</h2>
                 <Link to="/admin/jobs" className="text-sm font-medium text-brand-light hover:underline">
                   View Details →
                 </Link>
@@ -762,9 +762,9 @@ export function AdminDashboardPage() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+            <div className="panel-royal p-6">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold text-white">Recent users</h2>
+                <h2 className="font-display text-lg font-semibold text-white">Recent users</h2>
                 <Link to="/admin/users" className="text-sm font-medium text-brand-light hover:underline">
                   View All →
                 </Link>
@@ -798,8 +798,8 @@ export function AdminDashboardPage() {
               )}
             </div>
 
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-              <h2 className="text-lg font-semibold text-white">Server Status</h2>
+            <div className="panel-royal p-6">
+              <h2 className="font-display text-lg font-semibold text-white">Server Status</h2>
               <p className="mt-1 text-sm text-[var(--color-text-muted)]">
                 Server CPU/RAM percentages are not measured on the hosted container — the host&rsquo;s numbers do not describe this app.
               </p>
@@ -816,9 +816,9 @@ export function AdminDashboardPage() {
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6 lg:col-span-2">
+            <div className="panel-royal p-6 lg:col-span-2">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold text-white">Recent projects</h2>
+                <h2 className="font-display text-lg font-semibold text-white">Recent projects</h2>
                 <Link to="/admin/projects" className="text-sm font-medium text-brand-light hover:underline">
                   View All →
                 </Link>
@@ -887,8 +887,8 @@ export function AdminDashboardPage() {
             </div>
 
             <div className="space-y-4">
-              <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-                <h2 className="text-lg font-semibold text-white">Quick actions</h2>
+              <div className="panel-royal p-6">
+                <h2 className="font-display text-lg font-semibold text-white">Quick actions</h2>
                 <div className="mt-4 grid grid-cols-2 gap-3">
                   {[
                     { to: '/clipper', label: 'Upload Video', icon: <Upload className="h-5 w-5" />, chip: 'bg-brand/20 text-brand-light' },
@@ -908,8 +908,8 @@ export function AdminDashboardPage() {
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-                <h2 className="text-lg font-semibold text-white">Latest activities</h2>
+              <div className="panel-royal p-6">
+                <h2 className="font-display text-lg font-semibold text-white">Latest activities</h2>
                 {activities.length === 0 ? (
                   <p className="mt-4 text-sm text-[var(--color-text-muted)]">
                     No activity yet — signups and new projects will appear here.
@@ -973,7 +973,7 @@ function UsersSection({ title, subtitle }: { title: string; subtitle: string }) 
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search this page by name or email…"
-          className="w-full rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+          className="w-full field"
         />
       </div>
       {loading ? <LoadingNote /> : null}
@@ -1296,7 +1296,7 @@ function AiSettingsSection({ title, subtitle }: { title: string; subtitle: strin
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           <Cpu className="h-5 w-5 text-brand-light" /> Moment detection
         </h2>
@@ -1322,7 +1322,7 @@ function FfmpegSection({ title, subtitle }: { title: string; subtitle: string })
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           <Terminal className="h-5 w-5 text-brand-light" /> FFmpeg (from the video engine)
         </h2>
@@ -1372,7 +1372,7 @@ function NotInstalledSection({
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           {icon} {name}
         </h2>
@@ -1389,7 +1389,7 @@ function QueueSection({ title, subtitle }: { title: string; subtitle: string }) 
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           <Server className="h-5 w-5 text-brand-light" /> Queue &amp; workers
         </h2>
@@ -1436,7 +1436,7 @@ function DisabledSettingsSection({
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           {icon} {title}
         </h2>
@@ -1448,7 +1448,7 @@ function DisabledSettingsSection({
               type="text"
               disabled
               placeholder="Disabled — no backend endpoint"
-              className="mt-2 w-full cursor-not-allowed rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)]"
+              className="mt-2 w-full cursor-not-allowed field placeholder:text-[var(--color-text-muted)]"
             />
           </label>
         </div>
@@ -1696,12 +1696,12 @@ function AdminCredentialsSection({ title, subtitle }: { title: string; subtitle:
   }
 
   const inputClass =
-    'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+    'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
   return (
     <div>
       <PageHeader title={title} subtitle={subtitle} />
-      <div className="max-w-lg rounded-2xl border border-ink-border bg-ink-panel p-6">
+      <div className="max-w-lg panel-royal p-6">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
           <ShieldCheck className="h-5 w-5 text-brand-light" /> Admin credentials
         </h2>
@@ -1899,7 +1899,7 @@ function AdminBackupSection() {
   }
 
   return (
-    <div className="mt-8 max-w-lg rounded-2xl border border-ink-border bg-ink-panel p-6">
+    <div className="mt-8 max-w-lg panel-royal p-6">
       <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
         <Server className="h-5 w-5 text-brand-light" /> Backup &amp; Restore
       </h2>

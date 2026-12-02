@@ -16,7 +16,7 @@ import { Film, Loader2 } from 'lucide-react'
 import { getStockFootage, saveStockFootage, testStockFootage } from '../lib/stockFootage'
 
 const inputClass =
-  'mt-2 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+  'mt-2 w-full field disabled:cursor-not-allowed disabled:opacity-50'
 
 export function StockFootageForm() {
   const [apiKey, setApiKey] = useState('')

@@ -228,7 +228,7 @@ export function JobsPage() {
       />
 
       {authLoading ? (
-        <div className="flex items-center gap-3 rounded-2xl border border-ink-border bg-ink-panel p-6 text-sm text-white">
+        <div className="flex items-center gap-3 panel-royal p-6 text-sm text-white">
           <Loader2 className="h-5 w-5 animate-spin text-brand-light" />
           Checking sign-in…
         </div>
@@ -316,7 +316,7 @@ export function JobsPage() {
           </div>
 
           {loading ? (
-            <div className="flex items-center gap-3 rounded-2xl border border-ink-border bg-ink-panel p-6 text-sm text-white">
+            <div className="flex items-center gap-3 panel-royal p-6 text-sm text-white">
               <Loader2 className="h-5 w-5 animate-spin text-brand-light" />
               Loading your jobs…
             </div>
@@ -398,7 +398,7 @@ export function JobsPage() {
                       </div>
                     ) : (
                       <>
-                        <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-white">
+                        <h2 className="min-w-0 flex-1 truncate font-display text-base font-semibold text-white">
                           {group.project ? group.project.title : 'Other jobs'}
                         </h2>
                         <span className="text-xs text-[var(--color-text-muted)]">
@@ -430,12 +430,12 @@ export function JobsPage() {
                       </>
                     )}
                   </div>
-              <ul className="space-y-3">
+              <ul className="stagger space-y-3">
                 {group.jobs.map((job) => (
                   <li key={job.id}>
                     <Link
                       to={`/jobs/${job.id}`}
-                      className="aurora-card flex flex-wrap items-center gap-4 rounded-2xl border border-ink-border bg-ink-panel p-5"
+                      className="aurora-card flex flex-wrap items-center gap-4 panel-royal p-5"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-3">

@@ -30,7 +30,7 @@ export function AdminRoute({ children }: { children: ReactNode }) {
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-300">
           <ShieldAlert className="h-7 w-7" />
         </div>
-        <h2 className="text-lg font-semibold text-white">Admin access required</h2>
+        <h2 className="font-display text-lg font-semibold text-white">Admin access required</h2>
         <p className="mt-2 max-w-md text-sm text-[var(--color-text-muted)]">
           Signed in as {user.email} — this area requires an admin account.
         </p>
@@ -49,7 +49,7 @@ export function AdminRoute({ children }: { children: ReactNode }) {
       <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-300">
         <ShieldAlert className="h-7 w-7" />
       </div>
-      <h2 className="text-lg font-semibold text-white">Admin sign-in required</h2>
+      <h2 className="font-display text-lg font-semibold text-white">Admin sign-in required</h2>
       <p className="mt-2 max-w-md text-sm text-[var(--color-text-muted)]">
         Sign in with an admin account to open the admin panel. Admin accounts
         are created by the server administrator (DatabaseSeeder with

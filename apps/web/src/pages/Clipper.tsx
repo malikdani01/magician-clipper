@@ -2226,13 +2226,13 @@ export function ClipperPage() {
               {i > 0 ? (
                 <span
                   aria-hidden="true"
-                  className={`absolute right-1/2 top-5 h-0.5 w-full ${step > s.id ? 'bg-brand' : 'bg-ink-border'}`}
+                  className={`absolute right-1/2 top-5 h-0.5 w-full ${step > s.id ? 'bg-gold/60' : 'bg-ink-border'}`}
                 />
               ) : null}
               {i < STEPS.length - 1 ? (
                 <span
                   aria-hidden="true"
-                  className={`absolute left-1/2 top-5 h-0.5 w-full ${step > s.id + 1 ? 'bg-brand' : 'bg-ink-border'}`}
+                  className={`absolute left-1/2 top-5 h-0.5 w-full ${step > s.id + 1 ? 'bg-gold/60' : 'bg-ink-border'}`}
                 />
               ) : null}
               <button
@@ -2242,7 +2242,7 @@ export function ClipperPage() {
                 aria-current={active ? 'step' : undefined}
                 className={`relative z-10 flex h-10 w-10 items-center justify-center rounded-full border-2 text-sm font-bold transition-colors ${
                   active
-                    ? 'border-brand bg-brand text-white shadow-glow'
+                    ? 'border-brand bg-brand text-white shadow-glow ring-2 ring-gold/60'
                     : done
                       ? 'border-brand bg-brand/20 text-brand-light'
                       : 'border-ink-border bg-ink-panel text-[var(--color-text-muted)] hover:text-white'
@@ -2337,7 +2337,7 @@ export function ClipperPage() {
               />
             </div>
           ) : (
-            <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
+            <div className="panel-royal p-6">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-brand/15 text-brand-light">
@@ -2517,7 +2517,7 @@ export function ClipperPage() {
               <button
                 type="button"
                 onClick={() => inputRef.current?.click()}
-                className="mt-5 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                className="mt-5 btn-ghost"
               >
                 Choose a different file
               </button>
@@ -2537,7 +2537,7 @@ export function ClipperPage() {
             </p>
           ) : null}
 
-          <div className="mt-6 rounded-2xl border border-ink-border bg-ink-panel p-6">
+          <div className="mt-6 panel-royal p-6">
             <h2 className="flex items-center gap-2 text-base font-semibold text-white">
               <Link2 className="h-5 w-5 text-brand-light" /> Import from a link
             </h2>
@@ -2586,7 +2586,7 @@ export function ClipperPage() {
                   rows={5}
                   placeholder={'https://www.youtube.com/watch?v=…\nhttps://www.tiktok.com/@…/video/…'}
                   aria-label="Video links, one per line"
-                  className="mt-3 w-full rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                  className="mt-3 w-full field"
                 />
                 <p className="mt-2 text-xs text-[var(--color-text-muted)]">
                   {bulkLinks.length} / 5 links
@@ -2612,7 +2612,7 @@ export function ClipperPage() {
                     }}
                     placeholder="Paste a YouTube, Drive or video link…"
                     aria-label="Video link to import"
-                    className="w-full flex-1 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                    className="w-full flex-1 field"
                   />
                   <button
                     type="button"
@@ -2675,8 +2675,8 @@ export function ClipperPage() {
                 The controls below edit the same spec as Step 2 (Style);
                 Step 2 stays the full form. */}
             <aside className="space-y-4">
-              <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-                <h2 className="text-lg font-semibold text-white">Clipping Options</h2>
+              <div className="panel-royal p-6">
+                <h2 className="font-display text-lg font-semibold text-white">Clipping Options</h2>
                 <div className="mt-4 block">
                   <span className="text-sm font-medium text-white">Number of Clips</span>
                   <Dropdown
@@ -2790,8 +2790,8 @@ export function ClipperPage() {
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-                <h2 className="text-lg font-semibold text-white">Why Magician Clipper?</h2>
+              <div className="panel-royal p-6">
+                <h2 className="font-display text-lg font-semibold text-white">Why Magician Clipper?</h2>
                 <ul className="mt-4 space-y-3 text-sm text-white">
                   {[
                     'AI-Powered Moment Detection',
@@ -2817,8 +2817,8 @@ export function ClipperPage() {
 
       {step === 2 ? (
         <section aria-label="Step 2 — Style">
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">{t('chooseStyle')}</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">{t('chooseStyle')}</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               {file
                 ? `Video: ${file.name} · ${formatBytes(file.size)}`
@@ -2871,7 +2871,7 @@ export function ClipperPage() {
                   placeholder="Preset name…"
                   aria-label="New preset name"
                   maxLength={100}
-                  className="w-full flex-1 rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                  className="w-full flex-1 field"
                 />
                 <button
                   type="button"
@@ -2950,7 +2950,7 @@ export function ClipperPage() {
                       value={clipCountText}
                       onChange={(e) => onClipCountText(e.target.value)}
                       aria-label={`Custom number of clips (1 to ${effectiveMaxClips})`}
-                      className="w-20 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white"
+                      className="w-20 field"
                     />
                   </label>
                 </div>
@@ -2995,7 +2995,7 @@ export function ClipperPage() {
                         value={durationText}
                         onChange={(e) => onDurationText(e.target.value)}
                         aria-label="Custom clip duration in seconds (5 to 300)"
-                        className="w-20 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white"
+                        className="w-20 field"
                       />
                       <span className="text-sm text-[var(--color-text-muted)]">seconds</span>
                     </label>
@@ -3012,7 +3012,7 @@ export function ClipperPage() {
                         value={durationMinText}
                         onChange={(e) => onDurationRangeText('min', e.target.value)}
                         aria-label="Minimum clip duration in seconds (5 to 180)"
-                        className="w-20 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white"
+                        className="w-20 field"
                       />
                     </label>
                     <label className="flex items-center gap-2">
@@ -3025,7 +3025,7 @@ export function ClipperPage() {
                         value={durationMaxText}
                         onChange={(e) => onDurationRangeText('max', e.target.value)}
                         aria-label="Maximum clip duration in seconds (5 to 180)"
-                        className="w-20 rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5 text-sm text-white"
+                        className="w-20 field"
                       />
                     </label>
                     <span className="text-sm text-[var(--color-text-muted)]">seconds</span>
@@ -4388,7 +4388,7 @@ export function ClipperPage() {
                         rows={10}
                         maxLength={5000}
                         placeholder="Paste the full campaign brief here — copied from the campaign site (e.g. Genni)…"
-                        className="mt-2 w-full rounded-xl border border-ink-border bg-ink-panel px-3 py-2.5 text-sm text-white placeholder:text-[var(--color-text-muted)] focus:border-brand focus:outline-none"
+                        className="mt-2 w-full field"
                       />
                       <span className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
                         <span>
@@ -4431,7 +4431,7 @@ export function ClipperPage() {
               <button
                 type="button"
                 onClick={() => goTo(1)}
-                className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                className="flex items-center gap-2 btn-ghost"
               >
                 <ArrowLeft className="h-4 w-4" /> Back
               </button>
@@ -4457,8 +4457,8 @@ export function ClipperPage() {
 
       {step === 3 ? (
         <section aria-label="Step 3 — Process">
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">{t('processTitle')}</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">{t('processTitle')}</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               {project ? `Project: ${project.title} · ` : ''}{summary}
             </p>
@@ -4509,7 +4509,7 @@ export function ClipperPage() {
               <button
                 type="button"
                 onClick={() => goTo(2)}
-                className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                className="flex items-center gap-2 btn-ghost"
               >
                 <ArrowLeft className="h-4 w-4" /> Back
               </button>
@@ -4517,7 +4517,7 @@ export function ClipperPage() {
                 type="button"
                 onClick={() => void startRealProcessing()}
                 disabled={processing || !specValid || maintenanceOn || dailyExhausted}
-                className="flex items-center gap-2 rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex items-center gap-2 rounded-xl btn-royal px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {processing ? (
                   <>
@@ -4568,8 +4568,8 @@ export function ClipperPage() {
 
       {step === 4 ? (
         <section aria-label="Step 4 — Review">
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">Review clips</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">Review clips</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Clips are reviewed on the job page, where the worker renders
               them — with playback, viral scores, download and re-render.
@@ -4587,7 +4587,7 @@ export function ClipperPage() {
               <button
                 type="button"
                 onClick={() => goTo(3)}
-                className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                className="flex items-center gap-2 btn-ghost"
               >
                 <ArrowLeft className="h-4 w-4" /> Back to Process
               </button>
@@ -4598,8 +4598,8 @@ export function ClipperPage() {
 
       {step === 5 ? (
         <section aria-label="Step 5 — Ship">
-          <div className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-            <h2 className="text-lg font-semibold text-white">Ship your clips</h2>
+          <div className="panel-royal p-6">
+            <h2 className="font-display text-lg font-semibold text-white">Ship your clips</h2>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
               Finished clips are downloaded and exported from the job page
               — single clips, all clips, or a ZIP from the Export Center.
@@ -4617,14 +4617,14 @@ export function ClipperPage() {
               <button
                 type="button"
                 onClick={() => navigate('/exports')}
-                className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                className="flex items-center gap-2 btn-ghost"
               >
                 Export Center
               </button>
               <button
                 type="button"
                 onClick={() => goTo(4)}
-                className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                className="flex items-center gap-2 btn-ghost"
               >
                 <ArrowLeft className="h-4 w-4" /> Back
               </button>
