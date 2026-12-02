@@ -3,7 +3,6 @@ import { Link, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   Copy,
   Download,
   Film,
@@ -14,7 +13,6 @@ import {
   RotateCcw,
   Share2,
   X,
-  XCircle,
 } from 'lucide-react'
 import { EmptyState } from '../components/EmptyState'
 import { BulkRerenderBar } from '../components/BulkRerenderBar'
@@ -43,7 +41,6 @@ import {
 } from '../lib/accounts'
 import { VIRAL_TONE_CLASS, viralScore } from '../lib/viralScore'
 import { useVisibleInterval } from '../lib/useVisibleInterval'
-import { downloadJobEdl } from '../lib/exports'
 import {
   cancelJob,
   CAPTION_POSITION_LABELS,
@@ -54,6 +51,7 @@ import {
   defaultOstPosition,
   downloadClip,
   downloadClipAudio,
+  downloadClipsZip,
   dubbingLanguageLabel,
   getClipRerenders,
   getJob,
@@ -72,7 +70,6 @@ import {
   saveClipPerformance,
   SELECTION_MODE_LABELS,
   SFX_LABELS,
-  type CampaignParsed,
   type CaptionPosition,
   type CaptionTranslation,
   type ClipLayout,
@@ -81,15 +78,12 @@ import {
   type HeadlineStyle,
   type Job,
   type JobClip,
-  type ManualCheck,
   type OstAnimation,
   type OstLanguage,
   type Sfx,
   type TranscriptSegment,
-  updateCampaignChecks,
   useClipHook,
 } from '../lib/jobs'
-import { listTtsOptions, listVoices } from '../lib/voices'
 import { useAuth } from '../state/auth'
 import { usePlatform } from '../lib/platform'
 import { mapLaravelStatus, useProjects } from '../state/projects'
@@ -740,7 +734,15 @@ function ClipVariantControl({
  * Copy-to-clipboard button with a brief "Copied" state. Falls back to
  * a hidden textarea when the Clipboard API is unavailable.
  */
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({
+  text,
+  label,
+  className,
+}: {
+  text: string
+  label: string
+  className?: string
+}) {
   const [copied, setCopied] = useState(false)
   const copy = async () => {
     try {
@@ -764,7 +766,10 @@ function CopyButton({ text, label }: { text: string; label: string }) {
     <button
       type="button"
       onClick={() => void copy()}
-      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-ink-border px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2"
+      className={
+        className ??
+        'flex shrink-0 items-center gap-1.5 rounded-lg border border-ink-border px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2'
+      }
     >
       <Copy className="h-3.5 w-3.5" />
       {copied ? 'Copied' : label}
@@ -772,278 +777,8 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-/**
- * Batch 4: the worker's title + hashtag suggestions, derived from the
- * job's own transcript. Shown when the job has any; a Ready job whose
- * clips have no transcript at all (silent source) honestly says so
- * instead. A job rendered before suggestions existed shows nothing —
- * its clips have transcripts, so "no speech" would be a lie.
- */
-function SuggestionsCard({ job }: { job: Job }) {
-  const hasTitle = job.title_suggestion != null && job.title_suggestion !== ''
-  const hashtags = Array.isArray(job.hashtags) ? job.hashtags : []
-  if (!hasTitle && hashtags.length === 0) {
-    if (job.status !== 'ready') return null
-    const anySpeech = job.clips.some(
-      (c) => c.transcript_excerpt != null && c.transcript_excerpt !== '',
-    )
-    if (anySpeech) return null
-    return (
-      <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">Suggested title &amp; hashtags</h2>
-        <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-          No suggestions — this clip has no speech.
-        </p>
-      </section>
-    )
-  }
-  return (
-    <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-      <h2 className="text-lg font-semibold text-white">Suggested title &amp; hashtags</h2>
-      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-        Derived from this job&apos;s own transcript — copy and edit before posting.
-      </p>
-      {hasTitle ? (
-        <div className="mt-4 flex items-start justify-between gap-3">
-          <p className="min-w-0 flex-1 text-sm font-medium text-white">{job.title_suggestion}</p>
-          <CopyButton text={job.title_suggestion ?? ''} label="Copy title" />
-        </div>
-      ) : null}
-      {hashtags.length > 0 ? (
-        <div className="mt-3 flex items-start justify-between gap-3">
-          <p className="min-w-0 flex-1 break-words text-sm text-brand-light">
-            {hashtags.join(' ')}
-          </p>
-          <CopyButton text={hashtags.join(' ')} label="Copy hashtags" />
-        </div>
-      ) : null}
-    </section>
-  )
-}
 
-/**
- * Batch 21: auto chapters — derived from the job's own transcript
- * (segment boundaries, titles from the speaker's own words, never
- * invented). Shown when the job has any; a Ready job with no
- * chapters and no speech says so honestly; a job rendered before
- * chapters existed shows nothing. Copy all gives the list as
- * "mm:ss Title" lines, ready to paste into a video description.
- */
-function ChaptersCard({ job }: { job: Job }) {
-  const chapters = Array.isArray(job.chapters) ? job.chapters : []
-  if (chapters.length === 0) {
-    if (job.status !== 'ready') return null
-    if (job.chapters === undefined) return null
-    const anySpeech = job.clips.some(
-      (c) => c.transcript_excerpt != null && c.transcript_excerpt !== '',
-    )
-    if (anySpeech) return null
-    return (
-      <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">Chapters</h2>
-        <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-          No chapters — this clip has no speech.
-        </p>
-      </section>
-    )
-  }
-  const allText = chapters
-    .map((c) => `${formatDuration(c.start)} ${c.title}`)
-    .join('\n')
-  return (
-    <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-white">Chapters</h2>
-          <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-            From this job&apos;s own transcript — titles are the speaker&apos;s
-            own words. Also in the EDL / FCP XML export.
-          </p>
-        </div>
-        <CopyButton text={allText} label="Copy all" />
-      </div>
-      <ol className="mt-4 space-y-2">
-        {chapters.map((chapter, i) => (
-          <li key={`${chapter.start}-${i}`} className="flex items-baseline gap-3 text-sm">
-            <span className="shrink-0 font-mono text-xs text-brand-light">
-              {formatDuration(chapter.start)}
-            </span>
-            <span className="min-w-0 flex-1 text-white">{chapter.title}</span>
-            <span className="shrink-0 text-xs text-[var(--color-text-muted)]">
-              {formatDuration(chapter.end)}
-            </span>
-          </li>
-        ))}
-      </ol>
-    </section>
-  )
-}
 
-/**
- * Batch 22: the worker note sentence that mentions a voice feature
- * (or null when the note never mentions it). The note is the
- * worker's own record of what ran and what was skipped — this only
- * quotes it, never invents a reason.
- */
-function noteMentions(note: string | null, ...words: string[]): string | null {
-  if (!note) return null
-  const lower = note.toLowerCase()
-  for (const word of words) {
-    const idx = lower.indexOf(word.toLowerCase())
-    if (idx === -1) continue
-    const start = Math.max(
-      note.lastIndexOf('. ', idx) + 2,
-      note.lastIndexOf('\n', idx) + 1,
-      0,
-    )
-    const dot = note.indexOf('. ', idx)
-    const end = dot === -1 ? note.length : dot + 1
-    return note.slice(start, end).trim()
-  }
-  return null
-}
-
-/**
- * Batch 22: voice features on a Ready job — which ran, which were
- * skipped and why (from the job note + settings), in the same
- * card shape as ChaptersCard. Renders nothing for jobs made
- * before this batch (no voice keys at all — "Off" would be a lie
- * about a render that predates the features) or for jobs that are
- * not ready yet (the worker has not decided what ran). The clone
- * name and the voiceover voice label are resolved from the Voices
- * API when they are known; the stored id still shows when the
- * voice is gone or the lookup fails.
- */
-function VoiceCard({ job }: { job: Job }) {
-  const s = job.settings
-  const hasVoiceKeys =
-    s != null &&
-    (s.voiceover !== undefined ||
-      s.dubbing !== undefined ||
-      s.background_removal !== undefined ||
-      s.voice_clone_id !== undefined)
-  const [voiceLabel, setVoiceLabel] = useState<string | null>(null)
-  const [cloneName, setCloneName] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!hasVoiceKeys || job.status !== 'ready' || !s) return
-    let cancelled = false
-    if (s.voiceover && typeof s.voiceover_voice === 'string' && s.voiceover_voice.trim()) {
-      void listTtsOptions()
-        .then((rows) => {
-          if (cancelled) return
-          const found = rows.find((v) => v.id === s.voiceover_voice?.trim())
-          if (found) setVoiceLabel(found.label)
-        })
-        .catch(() => {
-          // The stored voice id below still shows — the label is a nicety.
-        })
-    }
-    if (typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim()) {
-      const cloneId = s.voice_clone_id.trim()
-      void listVoices()
-        .then((rows) => {
-          if (cancelled) return
-          const found = rows.find((v) => (v.voice_id ?? String(v.id)) === cloneId)
-          if (found) setCloneName(found.name)
-        })
-        .catch(() => {
-          // The stored clone id below still shows — the name is a nicety.
-        })
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [hasVoiceKeys, job.status, s?.voiceover, s?.voiceover_voice, s?.voice_clone_id])
-
-  if (!hasVoiceKeys || job.status !== 'ready' || !s) return null
-
-  const rows: {
-    label: string
-    on: boolean
-    detail: string
-    note: string | null
-  }[] = [
-    {
-      label: 'Voiceover',
-      on: s.voiceover === true,
-      detail: s.voiceover
-        ? typeof s.voiceover_voice === 'string' && s.voiceover_voice.trim()
-          ? `Voice: ${voiceLabel ?? s.voiceover_voice.trim()}`
-          : 'Default voice (Kore)'
-        : 'Not requested for this job.',
-      note: s.voiceover ? noteMentions(job.note, 'voiceover') : null,
-    },
-    {
-      label: 'Dubbing',
-      on: s.dubbing === true,
-      detail: s.dubbing
-        ? typeof s.dubbing_language === 'string' && s.dubbing_language
-          ? `Language: ${dubbingLanguageLabel(s.dubbing_language)}`
-          : 'Language not set.'
-        : 'Not requested for this job.',
-      note: s.dubbing ? noteMentions(job.note, 'dubbing', 'dubbed') : null,
-    },
-    {
-      label: 'Voice clone (overdub)',
-      on: typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim() !== '',
-      detail:
-        typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim() !== ''
-          ? `Clone: ${cloneName ?? s.voice_clone_id.trim()}${
-              typeof s.overdub_text === 'string' && s.overdub_text.trim()
-                ? ` — “${s.overdub_text.trim().slice(0, 120)}${s.overdub_text.trim().length > 120 ? '…' : ''}”`
-                : ''
-            }`
-          : 'Not requested for this job.',
-      note:
-        typeof s.voice_clone_id === 'string' && s.voice_clone_id.trim() !== ''
-          ? noteMentions(job.note, 'overdub', 'voice clone')
-          : null,
-    },
-    {
-      label: 'Background removal',
-      on: s.background_removal === true,
-      detail: s.background_removal
-        ? s.background_mode === 'solid'
-          ? `Solid colour${typeof s.background_color === 'string' && s.background_color ? ` ${s.background_color}` : ''}`
-          : 'Blur background'
-        : 'Not requested for this job.',
-      note: s.background_removal
-        ? noteMentions(job.note, 'background removal', 'background')
-        : null,
-    },
-  ]
-  return (
-    <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-      <h2 className="text-lg font-semibold text-white">Voice &amp; background</h2>
-      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-        What this job asked for — and what the worker&apos;s note says actually ran.
-      </p>
-      <ul className="mt-4 space-y-3">
-        {rows.map((row) => (
-          <li key={row.label} className="rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-medium text-white">{row.label}</span>
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                  row.on
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-ink-border bg-ink-panel text-[var(--color-text-muted)]'
-                }`}
-              >
-                {row.on ? 'On' : 'Off'}
-              </span>
-              <span className="text-xs text-[var(--color-text-muted)]">{row.detail}</span>
-            </div>
-            {row.note ? (
-              <p className="mt-1.5 text-xs text-amber-200/90">Job note: {row.note}</p>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </section>
-  )
-}
 
 /**
  * Batch 12: one clip's attached post caption — the title, caption
@@ -2134,366 +1869,6 @@ function ClipScheduleForm({
   )
 }
 
-/**
- * Batch 14: what the system read from the pasted brief — the
- * deterministic parse (CampaignBriefParser), shown with priority
- * (Required vs Optional). Only renders when the job has a parse
- * (jobs created before this batch show the Batch 12 "Settings used"
- * rail instead). Audio links are for posting time only — the worker
- * never downloads or mixes campaign audio, so the user adds the
- * official sound themselves when posting. The reference video was
- * analysed once during the run; its measured pacing/aspect are in
- * the job note.
- */
-function ParsedBriefSection({
-  parsed,
-  appliedOst,
-}: {
-  parsed: CampaignParsed
-  appliedOst: string | null
-}) {
-  const ostChoices = parsed.ost.choices
-  const hasOst = ostChoices.length > 0
-  const hasCaption = parsed.caption.verbatim !== null || parsed.caption.examples.length > 0
-  const hasAudio = parsed.audio.links.length > 0
-  const hasReference = parsed.reference_videos.length > 0
-  const unparsedCount = parsed.unparsed.length
-  if (!hasOst && !hasCaption && parsed.hashtags.length === 0 && !hasAudio && !hasReference && parsed.music_allowed && unparsedCount === 0) {
-    return null
-  }
-  return (
-    <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-      <h2 className="text-lg font-semibold text-white">What the system read from the brief</h2>
-      {parsed.title ? (
-        <p className="mt-1 text-xs text-[var(--color-text-muted)]">{parsed.title}</p>
-      ) : null}
-      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-        Required items are followed strictly, optional items best-effort. The parser reads the
-        standard campaign format — it does not understand free-form prose the way a person would.
-      </p>
-      <div className="mt-4 space-y-4">
-        {hasOst ? (
-          <div>
-            <h3 className="text-sm font-semibold text-white">
-              On-screen text{' '}
-              <span className="text-xs font-medium text-emerald-300">
-                {parsed.ost.required ? 'Required' : 'Optional'}
-              </span>
-            </h3>
-            <ul className="mt-2 space-y-1">
-              {ostChoices.map((choice) => (
-                <li key={choice} className="flex items-start gap-2 text-sm text-white">
-                  <span className="mt-0.5 shrink-0 text-[var(--color-text-muted)]">•</span>
-                  <span className="min-w-0 break-words">
-                    {choice}
-                    {appliedOst === choice ? (
-                      <span className="ml-2 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                        Applied to every clip
-                      </span>
-                    ) : null}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-              The first choice is burned verbatim on every clip; any of the lines above is accepted
-              by the checklist.
-            </p>
-          </div>
-        ) : null}
-        {hasCaption ? (
-          <div>
-            <h3 className="text-sm font-semibold text-white">
-              Post caption{' '}
-              <span className="text-xs font-medium text-emerald-300">
-                {parsed.caption.required ? 'Required' : 'Optional'}
-              </span>
-            </h3>
-            {parsed.caption.verbatim ? (
-              <p className="mt-2 break-words text-sm text-white">{parsed.caption.verbatim}</p>
-            ) : null}
-            {parsed.caption.examples.length > 0 ? (
-              <>
-                <p className="mt-2 text-xs text-[var(--color-text-muted)]">
-                  Example lines from the brief — rotated across clips:
-                </p>
-                <ul className="mt-1 space-y-1">
-                  {parsed.caption.examples.map((example) => (
-                    <li key={example} className="flex items-start gap-2 text-sm text-white">
-                      <span className="mt-0.5 shrink-0 text-[var(--color-text-muted)]">•</span>
-                      <span className="min-w-0 break-words">{example}</span>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : null}
-          </div>
-        ) : null}
-        {parsed.hashtags.length > 0 ? (
-          <div>
-            <h3 className="text-sm font-semibold text-white">
-              Hashtags{' '}
-              <span className="text-xs font-medium text-emerald-300">
-                {parsed.hashtags_required ? 'Required' : 'Optional'}
-              </span>
-            </h3>
-            <p className="mt-2 break-words text-sm text-brand-light">{parsed.hashtags.join(' ')}</p>
-          </div>
-        ) : null}
-        {hasAudio ? (
-          <div>
-            <h3 className="text-sm font-semibold text-white">
-              Official sound{' '}
-              <span className="text-xs font-medium text-emerald-300">
-                {parsed.audio.required ? 'Required' : 'Optional'}
-              </span>
-            </h3>
-            <ul className="mt-2 space-y-2">
-              {parsed.audio.links.map((link) => (
-                <li key={link.url} className="flex items-start justify-between gap-3">
-                  <span className="min-w-0 flex-1 break-words text-sm text-white">
-                    <span className="font-medium">{link.label}:</span>{' '}
-                    <span className="text-[var(--color-text-muted)]">{link.url}</span>
-                  </span>
-                  <CopyButton text={link.url} label={`Copy ${link.label} link`} />
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-              Add this sound yourself when you post — clips are delivered without the campaign audio.
-            </p>
-          </div>
-        ) : null}
-        {!parsed.music_allowed ? (
-          <p className="text-sm text-white">
-            Background music:{' '}
-            <span className="font-medium text-amber-300">NOT ALLOWED by the brief</span>
-            {' — no music bed was mixed into these clips.'}
-          </p>
-        ) : null}
-        {hasReference ? (
-          <div>
-            <h3 className="text-sm font-semibold text-white">Reference video</h3>
-            <ul className="mt-2 space-y-1">
-              {parsed.reference_videos.map((url) => (
-                <li key={url} className="break-words text-sm text-[var(--color-text-muted)]">
-                  {url}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-              Analysed once during the run — see the job note for the measured pacing and aspect.
-              Only measurable style signals are matched; creative choices cannot be copied by code.
-            </p>
-          </div>
-        ) : null}
-        {unparsedCount > 0 ? (
-          <p className="text-xs text-[var(--color-text-muted)]">
-            {unparsedCount} line{unparsedCount === 1 ? '' : 's'} from the brief could not be read
-            automatically — {unparsedCount === 1 ? 'it is' : 'they are'} a manual check below.
-          </p>
-        ) : null}
-      </div>
-    </section>
-  )
-}
-
-/**
- * Batch 12: the campaign section — the compliance banner, the
- * server-computed checklist, the manual brief checks, and the
- * job-level caption actions. Only campaign jobs render it. The
- * checklist appears once the job completes; the manual checks are
- * tickable from job creation (they are the visual / subjective
- * rules the worker cannot verify — the honest limit is stated in
- * the copy below, not hidden).
- */
-function CampaignSection({
-  job,
-  onJobUpdated,
-}: {
-  job: Job
-  onJobUpdated: (job: Job) => void
-}) {
-  const s = job.settings
-  const [checks, setChecks] = useState<ManualCheck[]>(job.campaign_manual_checks ?? [])
-  const [savingId, setSavingId] = useState<string | null>(null)
-  const [checkError, setCheckError] = useState<string | null>(null)
-
-  useEffect(() => {
-    setChecks(job.campaign_manual_checks ?? [])
-  }, [job.campaign_manual_checks])
-
-  if (!s || s.job_type !== 'campaign') return null
-  const checklist = job.campaign_checklist ?? null
-  const failedAuto = checklist && !checklist.all_passed ? checklist.failed_count : 0
-  const pendingManual = checks.filter((c) => !c.checked).length
-  const failedTotal = failedAuto + pendingManual
-  const readyOriginals = job.clips.filter(
-    (c) => c.variant_of_clip_id == null && c.status === 'ready',
-  )
-  const hasCaptionData = readyOriginals.some(
-    (c) =>
-      (c.post_caption ?? '') !== '' ||
-      (Array.isArray(c.hashtags) && c.hashtags.length > 0) ||
-      c.title_suggestion != null,
-  )
-  const captionsText = readyOriginals
-    .map((c) =>
-      [c.title_suggestion ?? c.title, c.post_caption ?? '', (c.hashtags ?? []).join(' ')]
-        .filter((p) => p !== '')
-        .join('\n'),
-    )
-    .join('\n\n')
-  const downloadCaptions = () => {
-    const blob = new Blob([`Job #${job.id} — Post captions\n\n${captionsText}\n`], {
-      type: 'text/plain',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `job-${job.id}-captions.txt`
-    a.click()
-    URL.revokeObjectURL(url)
-  }
-  const toggleCheck = async (id: string) => {
-    const next = checks.map((c) => (c.id === id ? { ...c, checked: !c.checked } : c))
-    setChecks(next)
-    setSavingId(id)
-    setCheckError(null)
-    const result = await updateCampaignChecks(job.id, next)
-    setSavingId(null)
-    if (!result.ok) {
-      setChecks(checks)
-      setCheckError(result.error)
-      return
-    }
-    onJobUpdated(result.job)
-  }
-
-  return (
-    <div className="space-y-4">
-      {s.campaign_parsed ? (
-        <ParsedBriefSection parsed={s.campaign_parsed} appliedOst={s.campaign_ost ?? null} />
-      ) : null}
-      {job.status === 'ready' && failedTotal > 0 ? (
-        <div
-          role="alert"
-          className="rounded-2xl border border-amber-500/50 bg-amber-500/10 p-4"
-        >
-          <p className="flex items-center gap-2 text-sm font-semibold text-amber-300">
-            <AlertTriangle className="h-4 w-4" />
-            {failedAuto > 0
-              ? `${failedAuto} required cheez miss ho rahi hai — submit karne se pehle check karein`
-              : `${pendingManual} manual check${pendingManual === 1 ? '' : 's'} baaki hai — submit karne se pehle tick karein`}
-          </p>
-          <p className="mt-1 text-xs text-amber-200/80">
-            {failedAuto > 0 && pendingManual > 0
-              ? `The checklist below names exactly what is missing. Plus ${pendingManual} manual check${pendingManual === 1 ? '' : 's'} still need${pendingManual === 1 ? 's' : ''} your eyes.`
-              : failedAuto > 0
-                ? 'The checklist below names exactly what is missing.'
-                : 'The auto-checks all pass — the remaining items need your eyes, not the worker.'}
-          </p>
-        </div>
-      ) : null}
-
-      <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
-        <h2 className="text-lg font-semibold text-white">Campaign checklist</h2>
-        <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-          Auto-checks verify TEXT items only — the required caption, hashtags and on-screen text,
-          compared against what the worker actually applied. Visual / subjective rules (jaise
-          &lsquo;laptop dikhana hai&rsquo;, &lsquo;Stokes Twins hone chahiye&rsquo;) the worker detect
-          nahi kar sakta — unhe neeche manually tick karein.
-        </p>
-        {checklist ? (
-          <ul className="mt-4 space-y-3">
-            {checklist.items.map((item) => (
-              <li key={item.key} className="flex items-start gap-3 rounded-xl bg-ink-panel2 p-3">
-                {item.passed ? (
-                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
-                ) : (
-                  <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-white">
-                    {item.label}{' '}
-                    <span className={item.passed ? 'text-emerald-300' : 'text-red-300'}>
-                      {item.passed ? '✓ Pass' : '✗ Fail'}
-                    </span>
-                  </p>
-                  <p className="mt-0.5 break-words text-xs text-[var(--color-text-muted)]">
-                    Required:{' '}
-                    <span className="font-medium text-white">
-                      {Array.isArray(item.required) ? item.required.join(' ') : item.required}
-                    </span>
-                  </p>
-                  <p className="mt-0.5 break-words text-xs text-[var(--color-text-muted)]">
-                    {item.note}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-4 text-sm text-[var(--color-text-muted)]">
-            {job.status === 'ready'
-              ? 'No required campaign items on this job — nothing to check.'
-              : 'The checklist appears here once the job completes.'}
-          </p>
-        )}
-        {checks.length > 0 ? (
-          <div className="mt-5">
-            <h3 className="text-sm font-semibold text-white">Manual checks — from the brief</h3>
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-              Tick each line once you have checked it by eye on the clips.
-            </p>
-            <ul className="mt-3 space-y-2">
-              {checks.map((check) => (
-                <li key={check.id} className="flex items-start gap-3 rounded-xl bg-ink-panel2 p-3">
-                  <input
-                    type="checkbox"
-                    checked={check.checked}
-                    disabled={savingId === check.id}
-                    onChange={() => void toggleCheck(check.id)}
-                    aria-label={`Manual check: ${check.text}`}
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-fuchsia-500"
-                  />
-                  <span
-                    className={`min-w-0 flex-1 break-words text-sm ${
-                      check.checked ? 'text-[var(--color-text-muted)] line-through' : 'text-white'
-                    }`}
-                  >
-                    {check.text}
-                  </span>
-                  {savingId === check.id ? (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-brand-light" />
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-            {checkError ? (
-              <p role="alert" className="mt-2 text-xs text-red-300">
-                {checkError}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-        {job.status === 'ready' && hasCaptionData ? (
-          <div className="mt-5 flex flex-wrap gap-2 border-t border-ink-border/60 pt-4">
-            <CopyButton text={captionsText} label="Copy all captions" />
-            <button
-              type="button"
-              onClick={downloadCaptions}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-ink-border px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-ink-panel2"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Download captions (.txt)
-            </button>
-          </div>
-        ) : null}
-      </section>
-    </div>
-  )
-}
 
 export function JobDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -2514,9 +1889,9 @@ export function JobDetailPage() {
   const [acting, setActing] = useState<'cancel' | 'retry' | null>(null)
   const [downloadingId, setDownloadingId] = useState<number | null>(null)
   const [downloadError, setDownloadError] = useState<string | null>(null)
-  // Batch 20: EDL / FCP XML timeline download (Premiere / DaVinci).
-  const [edlDownloading, setEdlDownloading] = useState<'edl' | 'fcpxml' | null>(null)
-  const [edlError, setEdlError] = useState<string | null>(null)
+  // Header: Download All Clips (ZIP) — server-built ZIP of every clip.
+  const [zipDownloading, setZipDownloading] = useState(false)
+  const [zipMessage, setZipMessage] = useState<string | null>(null)
   const [audioDownloadingId, setAudioDownloadingId] = useState<number | null>(null)
   const [audioError, setAudioError] = useState<string | null>(null)
   const [previewingClip, setPreviewingClip] = useState<JobClip | null>(null)
@@ -2636,16 +2011,39 @@ export function JobDetailPage() {
     setJob(result.job)
   }
 
-  // Batch 20: download the job's clips as an edit timeline for
-  // Premiere / DaVinci / Final Cut — CMX 3600 EDL or FCP XML, built
-  // from the clips' real source windows.
-  const downloadTimeline = async (format: 'edl' | 'fcpxml') => {
+  // Header: Download All Clips — every clip in one server-built ZIP
+  // (missing files, e.g. wiped by a server restart, are skipped and
+  // reported honestly instead of failing the whole download).
+  const doDownloadAllZip = async () => {
+    if (!job || job.clips.length === 0) return
+    setZipDownloading(true)
+    setZipMessage(null)
+    const result = await downloadClipsZip(job.clips.map((c) => c.id))
+    setZipDownloading(false)
+    if (!result.ok) {
+      setZipMessage(result.error)
+      return
+    }
+    setZipMessage(
+      result.skipped > 0
+        ? `ZIP downloaded with ${result.included} clip${result.included === 1 ? '' : 's'} — ${result.skipped} skipped (file${result.skipped === 1 ? '' : 's'} removed on a server restart).`
+        : `ZIP downloaded with ${result.included} clip${result.included === 1 ? '' : 's'}.`,
+    )
+  }
+
+  // Header: Download captions (.txt) — every clip's title, caption
+  // and hashtags in one file, ready to paste when posting.
+  const downloadCaptions = () => {
     if (!job) return
-    setEdlDownloading(format)
-    setEdlError(null)
-    const result = await downloadJobEdl(job.id, format)
-    setEdlDownloading(null)
-    if (!result.ok) setEdlError(result.error)
+    const blob = new Blob([`Job #${job.id} — Post captions\n\n${captionsText}\n`], {
+      type: 'text/plain',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `job-${job.id}-captions.txt`
+    a.click()
+    URL.revokeObjectURL(url)
   }
 
   const doDownload = async (clip: JobClip) => {
@@ -2762,6 +2160,19 @@ export function JobDetailPage() {
     return ordered
   })()
 
+  // Header: Download captions (.txt) — every clip's title, caption
+  // and hashtags in one file (Batch 12's text, kept after the
+  // campaign section was removed).
+  const captionsText = job.clips
+    .map((c) =>
+      [c.title_suggestion ?? c.title, c.post_caption ?? '', (c.hashtags ?? []).join(' ')]
+        .filter((p) => p !== '')
+        .join('\n'),
+    )
+    .filter((t) => t !== '')
+    .join('\n\n')
+  const hasCaptionData = captionsText !== ''
+
   return (
     <div>
       <PageHeader
@@ -2831,52 +2242,44 @@ export function JobDetailPage() {
                     Retry job
                   </button>
                 ) : null}
-                <Link
-                  to={`/clipper?clone=${job.id}`}
-                  title="Copy this job's settings into a new job. You will pick the video again — the old source is not reused."
-                  className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
-                >
-                  <Copy className="h-4 w-4" />
-                  Clone job
-                </Link>
                 {job.status === 'ready' ? (
                   <>
                     <button
                       type="button"
-                      onClick={() => void downloadTimeline('edl')}
-                      disabled={edlDownloading !== null}
-                      title="Download a CMX 3600 timeline of this job's clips for Premiere / DaVinci — built from the clips' real source windows."
-                      className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() => void doDownloadAllZip()}
+                      disabled={zipDownloading || job.clips.length === 0}
+                      title="Download every clip in one ZIP file."
+                      className="flex items-center gap-2 rounded-xl btn-aurora px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {edlDownloading === 'edl' ? (
+                      {zipDownloading ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
                         <Download className="h-4 w-4" />
                       )}
-                      EDL (.edl)
+                      Download All Clips
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void downloadTimeline('fcpxml')}
-                      disabled={edlDownloading !== null}
-                      title="Download a Final Cut Pro XML timeline of this job's clips — built from the clips' real source windows."
-                      className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {edlDownloading === 'fcpxml' ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
+                    {hasCaptionData ? (
+                      <button
+                        type="button"
+                        onClick={downloadCaptions}
+                        title="Download every clip's title, caption and hashtags as one text file."
+                        className="flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                      >
                         <Download className="h-4 w-4" />
-                      )}
-                      FCP XML (.fcpxml)
-                    </button>
+                        Download captions (.txt)
+                      </button>
+                    ) : null}
+                    <CopyButton
+                      text={window.location.href}
+                      label="Copy job link"
+                      className="flex shrink-0 items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-semibold text-white hover:bg-ink-border"
+                    />
                   </>
                 ) : null}
               </div>
             </div>
-            {edlError ? (
-              <p role="alert" className="mt-3 text-sm text-red-300">
-                Timeline download failed: {edlError}
-              </p>
+            {zipMessage ? (
+              <p className="mt-3 text-sm text-white/80">{zipMessage}</p>
             ) : null}
 
             {job.stage ? (
@@ -2962,17 +2365,6 @@ export function JobDetailPage() {
               </p>
             ) : null}
 
-            {job.note ? (
-              <div
-                role="note"
-                className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4"
-              >
-                <p className="flex items-center gap-2 text-sm font-semibold text-amber-300">
-                  <AlertTriangle className="h-4 w-4" /> A note from the worker
-                </p>
-                <p className="mt-1 text-sm text-amber-200/90">{job.note}</p>
-              </div>
-            ) : null}
 
             {actionError ? (
               <p role="alert" className="mt-4 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
@@ -3026,14 +2418,6 @@ export function JobDetailPage() {
             </dl>
           </section>
 
-          {/* Batch 12: campaign checklist + banner + manual checks. */}
-          <CampaignSection job={job} onJobUpdated={setJob} />
-
-          {/* Batch 4: title + hashtag suggestions from this job's own
-              transcript (or the honest "no speech" line). */}
-          <SuggestionsCard job={job} />
-          <ChaptersCard job={job} />
-          <VoiceCard job={job} />
 
           {/* Clips — best viral score first so the strongest clip is on top */}
           <section className="rounded-2xl border border-ink-border bg-ink-panel p-6">
