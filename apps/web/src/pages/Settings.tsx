@@ -7,6 +7,7 @@ import { formatBytes } from '../lib/format'
 import { useAuth } from '../state/auth'
 import { useProjects } from '../state/projects'
 import { NotImplemented } from '../components/NotImplemented'
+import { PushSettingsCard } from '../components/PushSettingsCard'
 import { LANGUAGES, THEMES, type TranslationKey } from '../lib/i18n'
 import { usePreferences } from '../state/preferences'
 import { PageHeader } from '../components/PageHeader'
@@ -405,6 +406,10 @@ export function SettingsPage() {
               {token ? 'Saved to your account.' : 'Saved in this browser — sign in to sync to your account.'}
             </p>
             <div className="mt-5 space-y-3">
+              {/* Web Push (2026-12-02): phone notifications for job
+                  status — the toggle lives here, next to the in-app
+                  notification settings. */}
+              <PushSettingsCard signedIn={token !== null} />
               {(
                 [
                   ['jobComplete', 'Job completed'],

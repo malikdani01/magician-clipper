@@ -138,6 +138,22 @@ export type TranslationKey =
   | 'tabStockFootage'
   | 'tabApiKeys'
   | 'tabWebhooks'
+  | 'pushTitle'
+  | 'pushDesc'
+  | 'pushEnable'
+  | 'pushDisable'
+  | 'pushOn'
+  | 'pushOff'
+  | 'pushUnsupportedBrowser'
+  | 'pushBlocked'
+  | 'pushNotConfigured'
+  | 'pushSoundNote'
+  | 'pushWorking'
+  | 'pushThisBrowser'
+  | 'pushOtherBrowsers'
+  | 'pushRemove'
+  | 'bellPushHint'
+  | 'bellPushBlocked'
   | 'appearance'
   | 'themeLabel'
   | 'languageLabel'
@@ -314,6 +330,29 @@ const EN: Record<TranslationKey, string> = {
   tabStockFootage: 'Stock Footage',
   tabApiKeys: 'API Keys',
   tabWebhooks: 'Webhooks',
+  pushTitle: 'Clip notifications',
+  pushDesc:
+    'Get a phone notification when your clips start being made, are ready, fail, or get cancelled.',
+  pushEnable: 'Turn on phone notifications',
+  pushDisable: 'Turn off phone notifications',
+  pushOn: 'On — this phone will be notified',
+  pushOff: 'Off',
+  pushUnsupportedBrowser:
+    'Phone notifications are not supported in this browser — use Chrome on Android, or Safari 16+ on iPhone.',
+  pushBlocked:
+    'Notifications are blocked in this browser. Allow them for this site in your browser settings, then turn them on here.',
+  pushNotConfigured:
+    'Push notifications are not set up on the server yet — the toggle will work once the server is configured.',
+  pushSoundNote:
+    'Sound & vibration: your phone plays its own notification sound and vibrates — a website cannot set its own sound. The banner and lock-screen display follow your phone’s notification settings; Do Not Disturb can silence them.',
+  pushWorking: 'Working…',
+  pushThisBrowser: 'This browser',
+  pushOtherBrowsers: 'Other browsers',
+  pushRemove: 'Remove',
+  bellPushHint:
+    'Turn on clip notifications in Settings → Notifications to get a phone alert when a job is ready.',
+  bellPushBlocked:
+    'Phone notifications are blocked in this browser — allow them in browser settings to get job alerts.',
   appearance: 'Appearance',
   themeLabel: 'Theme',
   languageLabel: 'Language',
@@ -493,6 +532,29 @@ const UR: Partial<Record<TranslationKey, string>> = {
   tabStockFootage: 'Stock Footage',
   tabApiKeys: 'API Keys',
   tabWebhooks: 'Webhooks',
+  pushTitle: 'Clip notifications',
+  pushDesc:
+    'Jab aapki clips ban rahi hon, tayyar hon, fail hon ya cancel hon to phone par notification milegi.',
+  pushEnable: 'Phone notifications on karein',
+  pushDisable: 'Phone notifications band karein',
+  pushOn: 'On hai — is phone par notification aayegi',
+  pushOff: 'Band hai',
+  pushUnsupportedBrowser:
+    'Is browser mein phone notifications nahi chaltin — Android par Chrome, ya iPhone par Safari 16+ istemal karein.',
+  pushBlocked:
+    'Is browser mein notifications block hain. Browser ki settings mein is site ke liye allow karein, phir yahan on karein.',
+  pushNotConfigured:
+    'Server par push notifications abhi set up nahi hain — server configure hote hi toggle kaam karega.',
+  pushSoundNote:
+    'Sound aur vibration: phone apni notification sound bajayega aur vibrate karega — website apni sound nahi laga sakti. Banner aur lock screen aapki phone settings ke mutabiq dikhengi; Do Not Disturb inhein khamosh kar sakta hai.',
+  pushWorking: 'Ho raha hai…',
+  pushThisBrowser: 'Is browser',
+  pushOtherBrowsers: 'Doosre browsers',
+  pushRemove: 'Hata dein',
+  bellPushHint:
+    'Job tayyar hote hi phone par alert ke liye Settings → Notifications mein clip notifications on karein.',
+  bellPushBlocked:
+    'Is browser mein phone notifications block hain — job alerts ke liye browser settings mein allow karein.',
   appearance: 'Shakal',
   themeLabel: 'Theme',
   languageLabel: 'Zubaan',

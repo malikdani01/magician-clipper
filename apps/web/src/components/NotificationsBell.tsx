@@ -7,7 +7,9 @@ import {
   markNotificationRead,
   type AppNotification,
 } from '../lib/notifications'
+import { getPushState } from '../lib/push'
 import { useAuth } from '../state/auth'
+import { usePreferences } from '../state/preferences'
 import { useVisibleInterval } from '../lib/useVisibleInterval'
 
 function timeAgo(iso: string): string {
@@ -31,10 +33,15 @@ function timeAgo(iso: string): string {
  */
 export function NotificationsBell() {
   const { token } = useAuth()
+  const { t } = usePreferences()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<AppNotification[]>([])
   const [loading, setLoading] = useState(false)
+  // Web Push (2026-12-02): when phone notifications are off,
+  // blocked or unsupported, the dropdown says so honestly and
+  // points at Settings — never a fake "ON".
+  const [pushHint, setPushHint] = useState<'off' | 'denied' | 'unsupported' | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
 
   const refresh = useCallback(async () => {
@@ -50,6 +57,28 @@ export function NotificationsBell() {
     setLoading(true)
     void refresh().finally(() => setLoading(false))
   }, [token, refresh])
+
+  // When the dropdown opens, check the phone-notification state
+  // once (cheap: one public-key fetch + one subscription lookup).
+  useEffect(() => {
+    if (!open || !token) return
+    let cancelled = false
+    void getPushState().then((s) => {
+      if (cancelled) return
+      setPushHint(
+        s.status === 'off'
+          ? 'off'
+          : s.status === 'denied'
+            ? 'denied'
+            : s.status === 'unsupported'
+              ? 'unsupported'
+              : null,
+      )
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [open, token])
 
   // Poll every 60s (was 30s) and only while the tab is visible —
   // notifications are not urgent enough to wake a hidden tab, and
@@ -172,6 +201,26 @@ export function NotificationsBell() {
               ))}
             </ul>
           )}
+          {pushHint !== null ? (
+            <div className="border-t border-ink-border px-4 py-3">
+              {pushHint === 'off' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    navigate('/settings?tab=notifications')
+                  }}
+                  className="text-left text-xs leading-relaxed text-brand-light hover:underline"
+                >
+                  {t('bellPushHint')}
+                </button>
+              ) : (
+                <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
+                  {pushHint === 'denied' ? t('bellPushBlocked') : t('pushUnsupportedBrowser')}
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

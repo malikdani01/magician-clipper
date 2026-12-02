@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\V1\PlanController;
 use App\Http\Controllers\Api\V1\PlatformSettingsController;
 use App\Http\Controllers\Api\V1\ProjectController;
 use App\Http\Controllers\Api\V1\PublicApiController;
+use App\Http\Controllers\Api\V1\PushSubscriptionController;
 use App\Http\Controllers\Api\V1\ScheduledPostController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\ClonedVoiceController;
@@ -170,6 +171,19 @@ Route::prefix('v1')->group(function () {
         Route::get('/notifications', [NotificationController::class, 'index']);
         Route::patch('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
         Route::post('/notifications/read-all', [NotificationController::class, 'markAllRead']);
+
+        // --- Web Push notifications (2026-12-02) ---
+        // The browser subscribes from the service worker with the
+        // VAPID public key; the server pushes to those endpoints
+        // when the user's jobs change state. Subscribe is throttled
+        // — a subscription is a long-lived row, not a frequent call.
+        Route::get('/push/vapid-public-key', [PushSubscriptionController::class, 'publicKey']);
+        Route::get('/push/subscriptions', [PushSubscriptionController::class, 'index']);
+        Route::post('/push/subscriptions', [PushSubscriptionController::class, 'store'])
+            ->middleware('throttle:30,1');
+        Route::post('/push/subscriptions/unsubscribe', [PushSubscriptionController::class, 'unsubscribe'])
+            ->middleware('throttle:30,1');
+        Route::delete('/push/subscriptions/{subscription}', [PushSubscriptionController::class, 'destroy']);
 
         // --- Clips ---
         // POST /clips/zip is registered before /clips/{clip} so the

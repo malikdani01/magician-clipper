@@ -19,6 +19,7 @@ use App\Support\ChannelWatchService;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
 use App\Support\PlatformSettings;
+use App\Support\PushDispatcher;
 use App\Support\WebhookDispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -688,6 +689,26 @@ class MuseJobController extends Controller
         } elseif ($public === 'failed') {
             WebhookDispatcher::dispatchJobEvent($job->fresh(), WebhookDispatcher::EVENT_JOB_FAILED);
         }
+
+        // Web Push (2026-12-02): the same real transition, to the
+        // job owner's browsers — started, ready, failed, cancelled.
+        // Note the in-app bell deliberately stays ready/failed only
+        // ("Processing alone notifies nobody", NotificationTest):
+        // started/cancelled get a phone push and no bell row.
+        // Best-effort like webhooks: a push failure never breaks
+        // this response; the dispatcher catches everything, dedupes
+        // on (job, event), and prunes dead endpoints.
+        match ($public) {
+            'processing' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_STARTED),
+            'ready' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_READY),
+            'failed' => PushDispatcher::dispatchJobEvent(
+                $job->fresh(),
+                PushDispatcher::EVENT_JOB_FAILED,
+                $validated['error_reason'] ?? null,
+            ),
+            'cancelled' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_CANCELLED),
+            default => null,
+        };
 
         // Keep the project in step with its job: the dashboard's Recent
         // projects list reads project.status, and it used to stay

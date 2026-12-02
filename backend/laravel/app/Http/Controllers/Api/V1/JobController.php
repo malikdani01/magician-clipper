@@ -17,6 +17,7 @@ use App\Support\MediaStorage;
 use App\Support\PlatformGate;
 use App\Support\PlatformSettings;
 use App\Support\PlanService;
+use App\Support\PushDispatcher;
 use App\Support\QueueEstimate;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -1312,6 +1313,20 @@ class JobController extends Controller
                 'error' => 'invalid_state',
                 'message' => $e->getMessage(),
             ], 422);
+        }
+
+        // Web Push (2026-12-02): a job cancelled outright here never
+        // reaches the worker, so no worker report will ever notify
+        // it — push at this transition instead. (An in-flight job
+        // goes to 'cancelling' and is pushed when the worker
+        // finalises it in MuseJobController.) No in-app bell row:
+        // the bell stays ready/failed only, by design.
+        if ($target === ProcessingJob::STATE_CANCELLED) {
+            PushDispatcher::dispatchJobEvent(
+                $job->fresh(),
+                PushDispatcher::EVENT_JOB_CANCELLED,
+                'You cancelled this job.',
+            );
         }
 
         return response()->json(['job' => $job->fresh()->toUserArray()]);

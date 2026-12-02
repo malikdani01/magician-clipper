@@ -16,6 +16,7 @@ use App\Models\UserSetting;
 use App\Support\DatabaseBackup;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
+use App\Support\PushDispatcher;
 use App\Support\StorageUsage;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -640,6 +641,19 @@ class AdminController extends Controller
                 'error' => 'invalid_state',
                 'message' => $e->getMessage(),
             ], 422);
+        }
+
+        // Web Push (2026-12-02): same as the user-facing cancel — a
+        // job cancelled outright here never reaches the worker, so
+        // push at this transition. (An in-flight job goes to
+        // 'cancelling' and is pushed when the worker finalises it.)
+        // No in-app bell row: the bell stays ready/failed only.
+        if ($target === ProcessingJob::STATE_CANCELLED) {
+            PushDispatcher::dispatchJobEvent(
+                $job->fresh(),
+                PushDispatcher::EVENT_JOB_CANCELLED,
+                'Cancelled by an admin.',
+            );
         }
 
         AdminActivityLog::record($request->user(), 'job.cancelled', 'job', $job->id, [
