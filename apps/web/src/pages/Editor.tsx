@@ -30,23 +30,40 @@ import { PageHeader } from '../components/PageHeader'
 import { formatBytes, formatDuration } from '../lib/format'
 import {
   blankEdit,
+  BLEND_MODES,
   editDuration,
   EFFECTS,
+  FILTERS,
+  isFrozenSegment,
   loadDraft,
+  musicFadeFactor,
   newId,
   outputSize,
   RATIOS,
   saveDraft,
   segmentAt,
+  segmentPosFromSource,
+  segmentSourceAt,
+  segmentSpeedAt,
   segmentTimelineLength,
   segmentTimelineStart,
+  SPEED_CURVES,
   SPEEDS,
+  stickerVisualState,
+  TEXT_ANIMATIONS,
+  TEXT_STYLES,
+  textVisualState,
+  TRANSITIONS,
   type EditorEdit,
+  type MusicKind,
+  type MusicTrack,
+  type OverlayKeyframe,
   type StickerOverlay,
   type TextOverlay,
   type VideoSegment,
 } from '../lib/editor-model'
-import { drawVideoFrame, renderEditorExport } from '../lib/editor-export'
+import { captureVideoFrame, drawVideoFrame, renderEditorExport } from '../lib/editor-export'
+import { searchMusicTracks, type MusicTrackItem } from '../lib/mediaLibrary'
 import {
   getProject,
   getProjectFile,
@@ -69,8 +86,13 @@ type Selection =
 const STICKERS = [
   '🔥', '❤️', '⭐', '😂', '🎉', '👑', '💯', '✨',
   '🙌', '😍', '🎬', '🎵', '⚡', '🌈', '💥', '🐱',
-  '🐶', '👏', '😎', '💡',
+  '🐶', '👏', '😎', '💡', '🎸', '🎤', '🚀', '🌟',
+  '💎', '🍕', '🎮', '🏀', '🎨', '📸', '🦁', '🐼',
+  '🦄', '🌙', '☀️', '❄️', '⚽', '🎯',
 ]
+
+/** Plain unicode shapes — our own, no image assets. */
+const SHAPE_STICKERS = ['●', '▲', '■', '◆', '★', '♥', '♦', '⬛', '⬜']
 
 const TEXT_COLORS = ['#ffffff', '#facc15', '#000000', '#ef4444', '#22d3ee', '#4ade80', '#f472b6']
 
@@ -139,6 +161,17 @@ export function EditorPage() {
   const [fileTick, setFileTick] = useState(0)
   const [frames, setFrames] = useState<string[]>([])
   const [previewBox, setPreviewBox] = useState({ w: 0, h: 0 })
+  const [extractNote, setExtractNote] = useState<string | null>(null)
+  // Library music (Openverse via the media library).
+  const [musicQuery, setMusicQuery] = useState('')
+  const [musicResults, setMusicResults] = useState<MusicTrackItem[]>([])
+  const [musicSearching, setMusicSearching] = useState(false)
+  const [musicError, setMusicError] = useState<string | null>(null)
+  const [addingLibraryId, setAddingLibraryId] = useState<string | null>(null)
+  // Voiceover recording.
+  const [recording, setRecording] = useState(false)
+  const [recElapsed, setRecElapsed] = useState(0)
+  const [voiceoverError, setVoiceoverError] = useState<string | null>(null)
 
   // Music / PIP files live in memory (never in the edit JSON).
   const [musicFiles, setMusicFiles] = useState<Map<string, File>>(new Map())
@@ -156,6 +189,16 @@ export function EditorPage() {
   const musicAudioRefs = useRef(new Map<string, HTMLAudioElement>())
   const pipVideoRefs = useRef(new Map<string, HTMLVideoElement>())
   const exportCancelRef = useRef(false)
+  // Transition snapshot: the previous segment's last frame, kept with
+  // the index of the segment it transitions INTO.
+  const transitionRef = useRef<{ frame: HTMLCanvasElement; segmentIndex: number } | null>(null)
+  const lastSegIndexRef = useRef<number | null>(null)
+  // Freeze playback: when the wall clock entered the frozen segment.
+  const freezeRef = useRef<{ segId: string; enteredAt: number } | null>(null)
+  // Voiceover recording.
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const recStartRef = useRef(0)
+  const recTimerRef = useRef<number | null>(null)
 
   const fileAvailable = project ? getProjectFile(project.id) !== undefined : false
   const videoUrl = project && fileAvailable ? getProjectVideoUrl(project.id) : undefined
@@ -200,12 +243,19 @@ export function EditorPage() {
     const draft = loadDraft(project.id)
     if (draft) {
       const segments = draft.segments
-        .map((s) => ({
-          ...s,
-          sourceStart: Math.min(Math.max(0, s.sourceStart), duration - 0.1),
-          sourceEnd: Math.min(Math.max(s.sourceEnd, s.sourceStart + 0.1), duration),
-        }))
-        .filter((s) => s.sourceEnd > s.sourceStart)
+        .map((s) => {
+          // A freeze segment holds one frame: sourceStart === sourceEnd,
+          // so it must not be stretched to a minimum 0.1s length.
+          const frozen = (s.freezeSeconds ?? 0) > 0
+          const start = Math.min(Math.max(0, s.sourceStart), duration - 0.1)
+          if (frozen) return { ...s, sourceStart: start, sourceEnd: start }
+          return {
+            ...s,
+            sourceStart: start,
+            sourceEnd: Math.min(Math.max(s.sourceEnd, start + 0.1), duration),
+          }
+        })
+        .filter((s) => s.sourceEnd > s.sourceStart || (s.freezeSeconds ?? 0) > 0)
       if (segments.length > 0) {
         setEdit({ ...draft, segments })
         return
@@ -293,14 +343,33 @@ export function EditorPage() {
       return
     }
     const segStart = segmentTimelineStart(e, active.index)
+    const posInSeg = Math.max(0, playheadRef.current - segStart)
+    const transition = active.segment.transition
+    const inTransitionWindow =
+      active.index > 0 &&
+      transition &&
+      transition.type !== 'none' &&
+      posInSeg < transition.duration
     drawVideoFrame(
       ctx,
       v,
       active.segment,
-      Math.max(0, playheadRef.current - segStart),
+      posInSeg,
       segmentTimelineLength(active.segment),
       canvas.width,
       canvas.height,
+      inTransitionWindow && transition
+        ? {
+            type: transition.type,
+            progress: Math.min(1, posInSeg / transition.duration),
+            // A snapshot from another segment is stale: dissolve/slide
+            // fall back to a fade, exactly like the export does.
+            prevFrame:
+              transitionRef.current?.segmentIndex === active.index
+                ? transitionRef.current.frame
+                : null,
+          }
+        : undefined,
     )
   }, [])
 
@@ -336,12 +405,16 @@ export function EditorPage() {
       const inside = t >= track.start && t < track.start + track.duration
       if (inside) {
         const want = track.sourceOffset + (t - track.start)
+        const vol = track.volume * musicFadeFactor(track, t - track.start)
         if (el.paused) {
           if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want
-          el.volume = track.volume
+          el.volume = vol
           void el.play().catch(() => undefined)
-        } else if (Math.abs(el.currentTime - want) > 0.4) {
-          el.currentTime = want
+        } else {
+          el.volume = vol
+          if (Math.abs(el.currentTime - want) > 0.4) {
+            el.currentTime = want
+          }
         }
       } else if (!el.paused) {
         el.pause()
@@ -367,10 +440,19 @@ export function EditorPage() {
 
   // Playback engine: the playhead is driven by the video clock, so
   // picture and timeline never drift apart. Segment changes seek the
-  // video to the next piece and apply its speed / volume.
+  // video to the next piece and apply its speed / volume. Frozen
+  // segments hold one frame while the playhead advances on the wall
+  // clock; transitions capture the previous segment's last frame
+  // BEFORE the video is seeked to the next piece.
   useEffect(() => {
     if (!isPlaying) return
     let raf = 0
+    const finish = (v: HTMLVideoElement, totalDur: number) => {
+      setPlayhead(totalDur)
+      setIsPlaying(false)
+      v.pause()
+      pauseOverlayMedia()
+    }
     const tick = () => {
       const v = hiddenVideoRef.current
       const e = editRef.current
@@ -379,30 +461,74 @@ export function EditorPage() {
       const ph = playheadRef.current
       const active = segmentAt(e, Math.min(ph, Math.max(0, totalDur - 0.001)))
       if (!active) {
-        setIsPlaying(false)
-        setPlayhead(totalDur)
-        v.pause()
-        pauseOverlayMedia()
+        finish(v, totalDur)
         return
       }
+      const seg = active.segment
       const segStart = segmentTimelineStart(e, active.index)
-      const mapped =
-        active.segment.sourceStart + Math.max(0, ph - segStart) * active.segment.speed
+      const posInSeg = Math.max(0, ph - segStart)
+      // Segment change: snapshot the outgoing frame first — the video
+      // is still showing the previous segment's last frame here.
+      if (active.index !== lastSegIndexRef.current) {
+        const prevIdx = lastSegIndexRef.current
+        lastSegIndexRef.current = active.index
+        freezeRef.current = null
+        if (prevIdx !== null && active.index > 0) {
+          const frame = captureVideoFrame(v)
+          transitionRef.current = frame
+            ? { frame, segmentIndex: active.index }
+            : null
+        } else {
+          transitionRef.current = null
+        }
+      }
+      if (isFrozenSegment(seg)) {
+        if (!v.paused) v.pause()
+        if (!freezeRef.current || freezeRef.current.segId !== seg.id) {
+          if (Math.abs(v.currentTime - seg.sourceStart) > 0.05) {
+            v.currentTime = seg.sourceStart
+          }
+          freezeRef.current = { segId: seg.id, enteredAt: performance.now() }
+        }
+        const len = segmentTimelineLength(seg)
+        const elapsed = (performance.now() - freezeRef.current.enteredAt) / 1000
+        if (elapsed >= len) {
+          const nextStart = segStart + len
+          if (nextStart >= totalDur - 0.02) {
+            finish(v, totalDur)
+            return
+          }
+          setPlayhead(nextStart)
+          drawPreview()
+          syncOverlayMedia(nextStart)
+          raf = requestAnimationFrame(tick)
+          return
+        }
+        const next = segStart + elapsed
+        if (Math.abs(next - playheadRef.current) >= 0.01) setPlayhead(next)
+        drawPreview()
+        syncOverlayMedia(next)
+        raf = requestAnimationFrame(tick)
+        return
+      }
+      freezeRef.current = null
+      const rate = segmentSpeedAt(seg, posInSeg)
+      const mapped = segmentSourceAt(seg, posInSeg)
       if (v.paused) {
-        v.playbackRate = active.segment.speed
-        v.volume = active.segment.volume
+        v.playbackRate = rate
+        v.volume = seg.volume
         void v.play().catch(() => undefined)
-      } else if (Math.abs(v.currentTime - mapped) > 0.35) {
-        v.currentTime = mapped
+      } else {
+        if (rate > 0 && v.playbackRate !== rate) v.playbackRate = rate
+        if (Math.abs(v.currentTime - mapped) > 0.35) {
+          v.currentTime = mapped
+        }
       }
       const next =
         segStart +
-        Math.max(0, v.currentTime - active.segment.sourceStart) / active.segment.speed
+        segmentPosFromSource(seg, Math.max(0, v.currentTime - seg.sourceStart))
       if (next >= totalDur - 0.02) {
-        setPlayhead(totalDur)
-        setIsPlaying(false)
-        v.pause()
-        pauseOverlayMedia()
+        finish(v, totalDur)
         return
       }
       if (Math.abs(next - playheadRef.current) >= 0.04) setPlayhead(next)
@@ -429,12 +555,16 @@ export function EditorPage() {
       setPlayhead(clamped)
       const active = segmentAt(e, Math.min(clamped, Math.max(0, totalDur - 0.001)))
       if (active) {
-        const mapped =
-          active.segment.sourceStart +
-          Math.max(0, clamped - segmentTimelineStart(e, active.index)) * active.segment.speed
-        v.playbackRate = active.segment.speed
+        const posInSeg = Math.max(0, clamped - segmentTimelineStart(e, active.index))
+        const mapped = segmentSourceAt(active.segment, posInSeg)
+        const rate = segmentSpeedAt(active.segment, posInSeg)
+        if (rate > 0) v.playbackRate = rate
         v.volume = active.segment.volume
         if (Math.abs(v.currentTime - mapped) > 0.05) v.currentTime = mapped
+        // A manual seek invalidates any transition snapshot.
+        lastSegIndexRef.current = active.index
+        transitionRef.current = null
+        freezeRef.current = null
         drawPreview()
       }
       if (!isPlaying) pauseOverlayMedia()
@@ -457,12 +587,19 @@ export function EditorPage() {
     const active = segmentAt(e, Math.min(playheadRef.current, Math.max(0, totalDur - 0.001)))
     if (!active) return
     const segStart = segmentTimelineStart(e, active.index)
-    v.currentTime =
-      active.segment.sourceStart +
-      Math.max(0, playheadRef.current - segStart) * active.segment.speed
-    v.playbackRate = active.segment.speed
+    const posInSeg = Math.max(0, playheadRef.current - segStart)
+    const rate = segmentSpeedAt(active.segment, posInSeg)
+    v.currentTime = segmentSourceAt(active.segment, posInSeg)
+    if (rate > 0) v.playbackRate = rate
     v.volume = active.segment.volume
-    void v.play().catch(() => undefined)
+    lastSegIndexRef.current = active.index
+    transitionRef.current = null
+    freezeRef.current = null
+    // A frozen segment holds one frame: the tick advances the playhead
+    // on the wall clock, so the video itself stays paused.
+    if (!isFrozenSegment(active.segment)) {
+      void v.play().catch(() => undefined)
+    }
     setIsPlaying(true)
   }
 
@@ -482,6 +619,21 @@ export function EditorPage() {
     edit && selection?.kind === 'pip'
       ? edit.pips.find((p) => p.id === selection.id)
       : undefined
+  const selectedSegmentIndex =
+    edit && selection?.kind === 'segment'
+      ? edit.segments.findIndex((s) => s.id === selection.id)
+      : -1
+  const selectedSegmentStart =
+    selectedSegmentIndex >= 0 && edit
+      ? segmentTimelineStart(edit, selectedSegmentIndex)
+      : 0
+  const selectedSegmentLength = selectedSegment
+    ? segmentTimelineLength(selectedSegment)
+    : 0
+  const playheadInsideSelected =
+    !!selectedSegment &&
+    playhead >= selectedSegmentStart &&
+    playhead < selectedSegmentStart + selectedSegmentLength
 
   function splitAtPlayhead() {
     const e = editRef.current
@@ -490,14 +642,24 @@ export function EditorPage() {
     const active = segmentAt(e, Math.min(playheadRef.current, Math.max(0, totalDur - 0.001)))
     if (!active) return
     const seg = active.segment
-    const cutSource =
-      seg.sourceStart +
-      Math.max(0, playheadRef.current - segmentTimelineStart(e, active.index)) * seg.speed
+    if (isFrozenSegment(seg)) {
+      setNotice('This piece is a freeze frame — split is not available on a frozen piece.')
+      return
+    }
+    const cutSource = segmentSourceAt(
+      seg,
+      Math.max(0, playheadRef.current - segmentTimelineStart(e, active.index)),
+    )
     if (cutSource - seg.sourceStart < 0.15 || seg.sourceEnd - cutSource < 0.15) {
       setNotice('Move the playhead a little away from the edge to split here.')
       return
     }
-    const second: (typeof e.segments)[number] = { ...seg, id: newId(), sourceStart: cutSource }
+    const second: (typeof e.segments)[number] = {
+      ...seg,
+      id: newId(),
+      sourceStart: cutSource,
+      transition: { type: 'none', duration: 0.5 },
+    }
     const first: (typeof e.segments)[number] = { ...seg, sourceEnd: cutSource }
     patchEdit((prev) => ({
       ...prev,
@@ -505,6 +667,86 @@ export function EditorPage() {
     }))
     setSelection({ kind: 'segment', id: second.id })
     setNotice(null)
+  }
+
+  /** Freeze frame: split the selected piece at the playhead and insert
+   * a freeze segment (one held frame) between the two halves. A freeze
+   * is an INSERT — freezeSeconds is never set on a normal piece. */
+  function freezeAtPlayhead() {
+    const e = editRef.current
+    if (!e || !selectedSegment) return
+    if (isFrozenSegment(selectedSegment)) return
+    if (!playheadInsideSelected) {
+      setNotice('Move the playhead inside the selected piece to freeze a frame there.')
+      return
+    }
+    const cutSource = segmentSourceAt(
+      selectedSegment,
+      Math.max(0, playheadRef.current - selectedSegmentStart),
+    )
+    if (
+      cutSource - selectedSegment.sourceStart < 0.15 ||
+      selectedSegment.sourceEnd - cutSource < 0.15
+    ) {
+      setNotice('Move the playhead a little away from the edge to freeze a frame here.')
+      return
+    }
+    const first: VideoSegment = { ...selectedSegment, sourceEnd: cutSource }
+    const freezeSeg: VideoSegment = {
+      ...selectedSegment,
+      id: newId(),
+      sourceStart: cutSource,
+      sourceEnd: cutSource,
+      freezeSeconds: 1,
+      speedCurve: 'constant',
+      transition: { type: 'none', duration: 0.5 },
+    }
+    const second: VideoSegment = {
+      ...selectedSegment,
+      id: newId(),
+      sourceStart: cutSource,
+      transition: { type: 'none', duration: 0.5 },
+    }
+    patchEdit((prev) => ({
+      ...prev,
+      segments: prev.segments.flatMap((s) =>
+        s.id === selectedSegment.id ? [first, freezeSeg, second] : [s],
+      ),
+    }))
+    setSelection({ kind: 'segment', id: freezeSeg.id })
+    setNotice(null)
+  }
+
+  /** Detach the selected piece's audio onto the Audio track: the
+   * piece itself is muted and its sound keeps playing from the
+   * detached track (backed by the project video file). */
+  function extractAudio() {
+    const e = editRef.current
+    if (!e || !selectedSegment || selectedSegmentIndex < 0) return
+    const start = segmentTimelineStart(e, selectedSegmentIndex)
+    const len = segmentTimelineLength(selectedSegment)
+    const track: MusicTrack = {
+      id: newId(),
+      name: `${project?.title ?? 'Video'} audio`,
+      start,
+      duration: len,
+      sourceOffset: selectedSegment.sourceStart,
+      volume: selectedSegment.volume,
+      kind: 'detached',
+      fadeIn: 0,
+      fadeOut: 0,
+    }
+    patchEdit((prev) => ({
+      ...prev,
+      music: [...prev.music, track],
+      segments: prev.segments.map((s) =>
+        s.id === selectedSegment.id ? { ...s, volume: 0 } : s,
+      ),
+    }))
+    setSelection({ kind: 'music', id: track.id })
+    setExtractNote(
+      `Audio from this piece is now on the Audio track as “${track.name}” — the piece itself is muted.`,
+    )
   }
 
   function deleteSelectedSegment() {
@@ -543,7 +785,7 @@ export function EditorPage() {
   function addText() {
     const text = newText.trim()
     if (!text || !edit) return
-    const overlay = {
+    const overlay: TextOverlay = {
       id: newId(),
       text,
       start: Math.min(playheadRef.current, Math.max(0, total - 3)),
@@ -553,6 +795,10 @@ export function EditorPage() {
       size: 0.07,
       color: '#ffffff',
       bold: true,
+      animation: 'none',
+      style: 'plain',
+      blend: 'normal',
+      keyframes: [],
     }
     patchEdit((prev) => ({ ...prev, texts: [...prev.texts, overlay] }))
     setSelection({ kind: 'text', id: overlay.id })
@@ -570,7 +816,7 @@ export function EditorPage() {
 
   function addSticker(glyph: string) {
     if (!edit) return
-    const overlay = {
+    const overlay: StickerOverlay = {
       id: newId(),
       glyph,
       start: Math.min(playheadRef.current, Math.max(0, total - 3)),
@@ -578,6 +824,9 @@ export function EditorPage() {
       x: 0.5,
       y: 0.35,
       scale: 1,
+      opacity: 1,
+      blend: 'normal',
+      keyframes: [],
     }
     patchEdit((prev) => ({ ...prev, stickers: [...prev.stickers, overlay] }))
     setSelection({ kind: 'sticker', id: overlay.id })
@@ -589,6 +838,47 @@ export function EditorPage() {
       ...prev,
       stickers: prev.stickers.map((s) => (s.id === selectedSticker.id ? { ...s, ...patch } : s)),
     }))
+  }
+
+  /** Snapshot the selected overlay's current visual state as a
+   * keyframe at the playhead (t = playhead position inside the
+   * overlay, 0..1). A keyframe already at that time is replaced. */
+  function addKeyframe(kind: 'text' | 'sticker') {
+    if (kind === 'text' && selectedText) {
+      const local = Math.max(0, playheadRef.current - selectedText.start)
+      const t = Math.min(1, Math.max(0, local / Math.max(0.1, selectedText.duration)))
+      const vs = textVisualState(selectedText, local)
+      const kf: OverlayKeyframe = { t, x: vs.x, y: vs.y, scale: vs.scale, opacity: vs.opacity }
+      const kfs = [...(selectedText.keyframes ?? [])]
+      const existing = kfs.findIndex((k) => Math.abs(k.t - t) < 0.02)
+      if (existing >= 0) kfs[existing] = kf
+      else kfs.push(kf)
+      kfs.sort((a, b) => a.t - b.t)
+      patchSelectedText({ keyframes: kfs })
+    } else if (kind === 'sticker' && selectedSticker) {
+      const local = Math.max(0, playheadRef.current - selectedSticker.start)
+      const t = Math.min(1, Math.max(0, local / Math.max(0.1, selectedSticker.duration)))
+      const vs = stickerVisualState(selectedSticker, local)
+      const kf: OverlayKeyframe = { t, x: vs.x, y: vs.y, scale: vs.scale, opacity: vs.opacity }
+      const kfs = [...(selectedSticker.keyframes ?? [])]
+      const existing = kfs.findIndex((k) => Math.abs(k.t - t) < 0.02)
+      if (existing >= 0) kfs[existing] = kf
+      else kfs.push(kf)
+      kfs.sort((a, b) => a.t - b.t)
+      patchSelectedSticker({ keyframes: kfs })
+    }
+  }
+
+  function deleteKeyframe(kind: 'text' | 'sticker', index: number) {
+    if (kind === 'text' && selectedText) {
+      patchSelectedText({
+        keyframes: (selectedText.keyframes ?? []).filter((_, i) => i !== index),
+      })
+    } else if (kind === 'sticker' && selectedSticker) {
+      patchSelectedSticker({
+        keyframes: (selectedSticker.keyframes ?? []).filter((_, i) => i !== index),
+      })
+    }
   }
 
   function deleteSelectedOverlay() {
@@ -631,22 +921,158 @@ export function EditorPage() {
     setSelection(null)
   }
 
-  function addMusicFile(file: File | undefined) {
-    if (!file || !edit) return
+  /** Add any audio file as a timeline track (upload, library
+   * download or voiceover recording all land here). */
+  function addMusicTrackFile(
+    file: File,
+    opts?: { kind?: MusicKind; name?: string; start?: number; duration?: number },
+  ) {
+    if (!edit) return
     const id = newId()
     const url = URL.createObjectURL(file)
     setMusicFiles((prev) => new Map(prev).set(id, file))
     setMusicUrls((prev) => new Map(prev).set(id, url))
-    const track = {
+    const start = Math.min(opts?.start ?? 0, Math.max(0, total - 0.5))
+    const wanted = opts?.duration ?? total
+    const track: MusicTrack = {
       id,
-      name: file.name.replace(/\.[^.]+$/, ''),
-      start: 0,
-      duration: total,
+      name: opts?.name ?? file.name.replace(/\.[^.]+$/, ''),
+      start,
+      duration: Math.min(wanted, Math.max(0.5, total - start)),
       sourceOffset: 0,
       volume: 0.6,
+      kind: opts?.kind ?? 'music',
+      fadeIn: 0,
+      fadeOut: 0,
     }
     patchEdit((prev) => ({ ...prev, music: [...prev.music, track] }))
     setSelection({ kind: 'music', id })
+  }
+
+  function addMusicFile(file: File | undefined) {
+    if (!file) return
+    addMusicTrackFile(file)
+  }
+
+  /** Library music search (Openverse, via the media library). */
+  async function searchLibrary() {
+    const q = musicQuery.trim()
+    if (!q || musicSearching) return
+    setMusicSearching(true)
+    setMusicError(null)
+    const res = await searchMusicTracks(q)
+    if (res.ok) {
+      setMusicResults(res.items.slice(0, 8))
+      if (res.items.length === 0) setMusicError('No tracks found — try a different search.')
+    } else {
+      setMusicResults([])
+      setMusicError(res.error)
+    }
+    setMusicSearching(false)
+  }
+
+  /** Download a library track in the browser and add it to the timeline. */
+  async function addLibraryTrack(item: MusicTrackItem) {
+    if (addingLibraryId) return
+    setAddingLibraryId(item.id)
+    setMusicError(null)
+    try {
+      const res = await fetch(item.audio_url)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const blob = await res.blob()
+      if (blob.size === 0) throw new Error('empty file')
+      const ext =
+        blob.type === 'audio/mpeg'
+          ? 'mp3'
+          : blob.type === 'audio/wav' || blob.type === 'audio/x-wav'
+            ? 'wav'
+            : blob.type === 'audio/ogg'
+              ? 'ogg'
+              : 'audio'
+      const safeName = item.title.replace(/[^\w\- ]+/g, '').trim() || 'track'
+      const file = new File([blob], `${safeName}.${ext}`, { type: blob.type || 'audio/mpeg' })
+      addMusicTrackFile(file, {
+        kind: 'music',
+        name: item.title,
+        start: playheadRef.current,
+        duration: item.duration_seconds ?? undefined,
+      })
+    } catch {
+      setMusicError(
+        'Could not download this track in the browser — try uploading the audio file instead.',
+      )
+    } finally {
+      setAddingLibraryId(null)
+    }
+  }
+
+  /** Record a voiceover from the microphone and add it at the playhead. */
+  async function startVoiceover() {
+    if (recording) return
+    setVoiceoverError(null)
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch (err) {
+      const denied =
+        err instanceof DOMException &&
+        (err.name === 'NotAllowedError' || err.name === 'SecurityError')
+      setVoiceoverError(
+        denied
+          ? 'Microphone permission denied — allow microphone access in the browser to record a voiceover.'
+          : 'Could not start the microphone — check that a microphone is available and try again.',
+      )
+      return
+    }
+    const chunks: Blob[] = []
+    const rec = new MediaRecorder(stream)
+    rec.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data)
+    }
+    rec.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop())
+      const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' })
+      if (blob.size === 0) {
+        setVoiceoverError('The recording came back empty — try again.')
+        return
+      }
+      const file = new File([blob], 'voiceover.webm', { type: blob.type })
+      const url = URL.createObjectURL(file)
+      const audio = new Audio(url)
+      const addIt = (dur?: number) => {
+        addMusicTrackFile(file, {
+          kind: 'voiceover',
+          name: 'Voiceover',
+          start: playheadRef.current,
+          duration: dur,
+        })
+        URL.revokeObjectURL(url)
+      }
+      audio.onloadedmetadata = () => {
+        addIt(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined)
+      }
+      audio.onerror = () => addIt(undefined)
+    }
+    rec.start()
+    recorderRef.current = rec
+    recStartRef.current = Date.now()
+    setRecElapsed(0)
+    setRecording(true)
+    recTimerRef.current = window.setInterval(
+      () => setRecElapsed((Date.now() - recStartRef.current) / 1000),
+      250,
+    )
+  }
+
+  function stopVoiceover() {
+    if (recTimerRef.current !== null) {
+      window.clearInterval(recTimerRef.current)
+      recTimerRef.current = null
+    }
+    setRecording(false)
+    const rec = recorderRef.current
+    recorderRef.current = null
+    if (rec && rec.state !== 'inactive') rec.stop()
   }
 
   function addPipFile(file: File | undefined) {
@@ -662,6 +1088,8 @@ export function EditorPage() {
       x: 0.62,
       y: 0.05,
       w: 0.32,
+      opacity: 1,
+      blend: 'normal' as const,
     }
     patchEdit((prev) => ({ ...prev, pips: [...prev.pips, overlay] }))
     setSelection({ kind: 'pip', id })
@@ -753,6 +1181,29 @@ export function EditorPage() {
     if (!orig) return
     const origX = orig.x
     const origY = orig.y
+    // Keyframes: dragging near a keyframe's time moves that keyframe,
+    // otherwise the overlay's base position moves.
+    const origKeyframes =
+      kind === 'text' || kind === 'sticker'
+        ? ((orig as TextOverlay | StickerOverlay).keyframes ?? [])
+        : []
+    const t01 =
+      kind === 'text' || kind === 'sticker'
+        ? Math.min(
+            1,
+            Math.max(0, (playheadRef.current - orig.start) / Math.max(0.1, orig.duration)),
+          )
+        : 0
+    let nearestKf = -1
+    let nearestDist = Infinity
+    origKeyframes.forEach((kf, i) => {
+      const d = Math.abs(kf.t - t01)
+      if (d < nearestDist) {
+        nearestDist = d
+        nearestKf = i
+      }
+    })
+    const dragKfIndex = nearestDist <= 0.15 ? nearestKf : -1
     const move = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / rect.width
       const dy = (ev.clientY - startY) / rect.height
@@ -763,21 +1214,45 @@ export function EditorPage() {
         if (kind === 'text') {
           return {
             ...prev,
-            texts: prev.texts.map((t) =>
-              t.id === id
-                ? { ...t, x: Math.min(0.95, Math.max(0.05, nx)), y: Math.min(0.95, Math.max(0.05, ny)) }
-                : t,
-            ),
+            texts: prev.texts.map((t) => {
+              if (t.id !== id) return t
+              if (dragKfIndex >= 0) {
+                const kfs = [...(t.keyframes ?? [])]
+                kfs[dragKfIndex] = {
+                  ...kfs[dragKfIndex],
+                  x: Math.min(0.95, Math.max(0.05, nx)),
+                  y: Math.min(0.95, Math.max(0.05, ny)),
+                }
+                return { ...t, keyframes: kfs }
+              }
+              return {
+                ...t,
+                x: Math.min(0.95, Math.max(0.05, nx)),
+                y: Math.min(0.95, Math.max(0.05, ny)),
+              }
+            }),
           }
         }
         if (kind === 'sticker') {
           return {
             ...prev,
-            stickers: prev.stickers.map((s) =>
-              s.id === id
-                ? { ...s, x: Math.min(0.95, Math.max(0.05, nx)), y: Math.min(0.95, Math.max(0.05, ny)) }
-                : s,
-            ),
+            stickers: prev.stickers.map((s) => {
+              if (s.id !== id) return s
+              if (dragKfIndex >= 0) {
+                const kfs = [...(s.keyframes ?? [])]
+                kfs[dragKfIndex] = {
+                  ...kfs[dragKfIndex],
+                  x: Math.min(0.95, Math.max(0.05, nx)),
+                  y: Math.min(0.95, Math.max(0.05, ny)),
+                }
+                return { ...s, keyframes: kfs }
+              }
+              return {
+                ...s,
+                x: Math.min(0.95, Math.max(0.05, nx)),
+                y: Math.min(0.95, Math.max(0.05, ny)),
+              }
+            }),
           }
         }
         const pip = prev.pips.find((p) => p.id === id)
@@ -1079,7 +1554,9 @@ export function EditorPage() {
                 if (el) musicAudioRefs.current.set(track.id, el)
                 else musicAudioRefs.current.delete(track.id)
               }}
-              src={musicUrls.get(track.id)}
+              // Detached audio comes from the project video file itself,
+              // not from an uploaded file.
+              src={track.kind === 'detached' ? videoUrl : musicUrls.get(track.id)}
               preload="auto"
             />
           ))}
@@ -1101,6 +1578,8 @@ export function EditorPage() {
             <canvas ref={previewCanvasRef} className="absolute inset-0 h-full w-full" />
             {edit.texts.map((t) => {
               const active = playhead >= t.start && playhead < t.start + t.duration
+              const vs = textVisualState(t, Math.max(0, playhead - t.start))
+              const isOutline = (t.style ?? 'plain') === 'outline'
               return (
                 <div
                   key={t.id}
@@ -1114,23 +1593,36 @@ export function EditorPage() {
                       : ''
                   }`}
                   style={{
-                    left: `${t.x * 100}%`,
-                    top: `${t.y * 100}%`,
-                    transform: 'translate(-50%, -50%)',
+                    left: `${vs.x * 100}%`,
+                    top: `${vs.y * 100}%`,
+                    transform: `translate(-50%, -50%) scale(${vs.scale})`,
                     fontSize: Math.max(12, t.size * previewBox.h),
-                    color: t.color,
+                    color: isOutline ? 'transparent' : t.color,
                     fontWeight: t.bold ? 700 : 400,
-                    textShadow: '0 2px 6px rgba(0,0,0,0.85)',
+                    textShadow: isOutline ? 'none' : '0 2px 6px rgba(0,0,0,0.85)',
+                    opacity: vs.alpha,
+                    mixBlendMode: t.blend ?? 'normal',
+                    backgroundColor:
+                      t.style === 'bar'
+                        ? 'rgba(0,0,0,0.55)'
+                        : t.style === 'highlight'
+                          ? '#facc15'
+                          : undefined,
+                    padding:
+                      t.style === 'bar' || t.style === 'highlight' ? '0.1em 0.35em' : undefined,
+                    borderRadius: t.style === 'bar' ? '0.3em' : undefined,
+                    WebkitTextStroke: isOutline ? `2px ${t.color}` : undefined,
                     visibility: active ? 'visible' : 'hidden',
                     touchAction: 'none',
                   }}
                 >
-                  {t.text}
+                  {vs.text}
                 </div>
               )
             })}
             {edit.stickers.map((s) => {
               const active = playhead >= s.start && playhead < s.start + s.duration
+              const vs = stickerVisualState(s, Math.max(0, playhead - s.start))
               return (
                 <div
                   key={s.id}
@@ -1144,10 +1636,12 @@ export function EditorPage() {
                       : ''
                   }`}
                   style={{
-                    left: `${s.x * 100}%`,
-                    top: `${s.y * 100}%`,
-                    transform: 'translate(-50%, -50%)',
-                    fontSize: Math.max(16, 0.14 * previewBox.h * s.scale),
+                    left: `${vs.x * 100}%`,
+                    top: `${vs.y * 100}%`,
+                    transform: `translate(-50%, -50%) scale(${vs.scale})`,
+                    fontSize: Math.max(16, 0.14 * previewBox.h),
+                    opacity: vs.opacity,
+                    mixBlendMode: s.blend ?? 'normal',
                     visibility: active ? 'visible' : 'hidden',
                     touchAction: 'none',
                   }}
@@ -1175,6 +1669,8 @@ export function EditorPage() {
                     left: `${p.x * 100}%`,
                     top: `${p.y * 100}%`,
                     width: `${p.w * 100}%`,
+                    opacity: p.opacity ?? 1,
+                    mixBlendMode: p.blend ?? 'normal',
                     visibility: active ? 'visible' : 'hidden',
                     touchAction: 'none',
                   }}
@@ -1278,6 +1774,11 @@ export function EditorPage() {
                   })
                   .slice(0, 4)
                 const selected = selection?.kind === 'segment' && selection.id === seg.id
+                const frozen = isFrozenSegment(seg)
+                const transitionLabel =
+                  seg.transition && seg.transition.type !== 'none'
+                    ? TRANSITIONS.find((t) => t.id === seg.transition.type)?.label ?? seg.transition.type
+                    : null
                 return (
                   <button
                     key={seg.id}
@@ -1286,14 +1787,26 @@ export function EditorPage() {
                       setSelection({ kind: 'segment', id: seg.id })
                       seekTo(start)
                     }}
-                    aria-label={`Video piece ${i + 1}: ${formatDuration(seg.sourceStart)} to ${formatDuration(seg.sourceEnd)}`}
+                    aria-label={
+                      frozen
+                        ? `Freeze frame, ${seg.freezeSeconds} seconds`
+                        : `Video piece ${i + 1}: ${formatDuration(seg.sourceStart)} to ${formatDuration(seg.sourceEnd)}`
+                    }
                     className={`absolute bottom-1 top-1 overflow-hidden rounded-md border text-left ${
-                      selected ? 'border-white ring-2 ring-brand' : 'border-ink-border'
+                      frozen
+                        ? 'border-cyan-300/70 bg-cyan-700/50'
+                        : selected
+                          ? 'border-white ring-2 ring-brand'
+                          : 'border-ink-border'
                     }`}
                     style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
                   >
                     <span className="flex h-full w-full">
-                      {segFrames.length > 0 ? (
+                      {frozen ? (
+                        <span className="flex h-full w-full items-center justify-center bg-cyan-800/60 text-[11px] font-semibold text-cyan-100">
+                          Freeze · {seg.freezeSeconds}s
+                        </span>
+                      ) : segFrames.length > 0 ? (
                         segFrames.map((src, fi) => (
                           <img
                             key={fi}
@@ -1308,9 +1821,14 @@ export function EditorPage() {
                         </span>
                       )}
                     </span>
-                    {seg.speed !== 1 ? (
+                    {seg.speed !== 1 && !frozen ? (
                       <span className="absolute right-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
                         {seg.speed}×
+                      </span>
+                    ) : null}
+                    {transitionLabel ? (
+                      <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
+                        {transitionLabel}
                       </span>
                     ) : null}
                   </button>
@@ -1340,7 +1858,7 @@ export function EditorPage() {
                     <div
                       key={m.id}
                       role="button"
-                      aria-label={`Music: ${m.name}`}
+                      aria-label={`Music: ${m.kind === 'detached' ? 'Detached audio' : m.name}`}
                       onPointerDown={(e) => onBlockPointerDown('music', m.id, e)}
                       onClick={() => setSelection({ kind: 'music', id: m.id })}
                       className={`absolute bottom-1 top-1 flex cursor-move items-center gap-1 overflow-hidden rounded-md border px-2 text-xs text-white ${
@@ -1349,7 +1867,9 @@ export function EditorPage() {
                       style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
                     >
                       <Music className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{m.name}</span>
+                      <span className="truncate">
+                        {m.kind === 'detached' ? 'Detached audio' : m.name}
+                      </span>
                     </div>
                   )
                 })
@@ -1464,13 +1984,47 @@ export function EditorPage() {
           </div>
 
           <div className="mt-3 panel-royal p-4">
-            {tool === 'edit' &&
-              (selectedSegment ? (
+            {tool === 'edit' && (
+              <>
+                {extractNote ? (
+                  <p className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                    {extractNote}
+                  </p>
+                ) : null}
+                {selectedSegment ? (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" onClick={splitAtPlayhead} className="btn-ghost">
+                    <button
+                      type="button"
+                      onClick={splitAtPlayhead}
+                      disabled={isFrozenSegment(selectedSegment)}
+                      title={
+                        isFrozenSegment(selectedSegment)
+                          ? 'Split is not available on a freeze frame'
+                          : undefined
+                      }
+                      className="btn-ghost disabled:cursor-not-allowed disabled:opacity-40"
+                    >
                       <Split className="h-4 w-4" /> Split at playhead
                     </button>
+                    <button type="button" onClick={extractAudio} className="btn-ghost">
+                      <Music className="h-4 w-4" /> Extract audio
+                    </button>
+                    {isFrozenSegment(selectedSegment) ? null : (
+                      <button
+                        type="button"
+                        onClick={freezeAtPlayhead}
+                        disabled={!playheadInsideSelected}
+                        title={
+                          playheadInsideSelected
+                            ? 'Hold this frame for 1 second'
+                            : 'Move the playhead inside this piece to freeze a frame'
+                        }
+                        className="btn-ghost disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Pause className="h-4 w-4" /> Freeze frame
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1501,6 +2055,131 @@ export function EditorPage() {
                       <Trash2 className="h-4 w-4" /> Delete
                     </button>
                   </div>
+                  {isFrozenSegment(selectedSegment) ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      This piece is a freeze frame — split is not available on it. Change its
+                      length below or delete it.
+                    </p>
+                  ) : null}
+                  {isFrozenSegment(selectedSegment) ? (
+                    <>
+                      <label className="block">
+                        <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                          <span>Freeze length</span>
+                          <span className="text-white tabular-nums">
+                            {selectedSegment.freezeSeconds.toFixed(1)}s
+                          </span>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.5}
+                          max={3}
+                          step={0.1}
+                          value={selectedSegment.freezeSeconds}
+                          onChange={(e) =>
+                            patchSelectedSegment({ freezeSeconds: Number(e.target.value) })
+                          }
+                          aria-label="Freeze length"
+                          className="mt-1 w-full accent-[#7C3AED]"
+                        />
+                      </label>
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        Freeze frame at {formatDuration(selectedSegment.sourceStart)} of the
+                        source video, held for {selectedSegment.freezeSeconds.toFixed(1)}s.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <span className="text-xs text-[var(--color-text-muted)]">
+                          Speed curve — {SPEED_CURVES.find((c) => c.id === selectedSegment.speedCurve)?.label ?? 'Constant'}
+                        </span>
+                        <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Speed curve">
+                          {SPEED_CURVES.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => patchSelectedSegment({ speedCurve: c.id })}
+                              aria-pressed={selectedSegment.speedCurve === c.id}
+                              className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                                selectedSegment.speedCurve === c.id
+                                  ? 'bg-brand text-white'
+                                  : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                              }`}
+                            >
+                              {c.label}
+                            </button>
+                          ))}
+                        </span>
+                        <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                          The curve changes how the speed buttons above play out across this
+                          piece — Ramp in speeds up, Ramp out slows down, Slow-mo holds half
+                          speed.
+                        </p>
+                      </div>
+                      {selectedSegmentIndex > 0 ? (
+                        <div>
+                          <span className="text-xs text-[var(--color-text-muted)]">
+                            Transition in —{' '}
+                            {TRANSITIONS.find((t) => t.id === selectedSegment.transition?.type)
+                              ?.label ?? 'None'}
+                          </span>
+                          <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Transition in">
+                            {TRANSITIONS.map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() =>
+                                  patchSelectedSegment({
+                                    transition: {
+                                      type: t.id,
+                                      duration: selectedSegment.transition?.duration ?? 0.5,
+                                    },
+                                  })
+                                }
+                                aria-pressed={selectedSegment.transition?.type === t.id}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                                  selectedSegment.transition?.type === t.id
+                                    ? 'bg-brand text-white'
+                                    : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                                }`}
+                              >
+                                {t.label}
+                              </button>
+                            ))}
+                          </span>
+                          {selectedSegment.transition &&
+                          selectedSegment.transition.type !== 'none' ? (
+                            <label className="mt-2 block">
+                              <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                                <span>Transition length</span>
+                                <span className="text-white tabular-nums">
+                                  {selectedSegment.transition.duration.toFixed(2)}s
+                                </span>
+                              </span>
+                              <input
+                                type="range"
+                                min={0.2}
+                                max={1}
+                                step={0.05}
+                                value={selectedSegment.transition.duration}
+                                onChange={(e) =>
+                                  patchSelectedSegment({
+                                    transition: {
+                                      type: selectedSegment.transition?.type ?? 'fade',
+                                      duration: Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                aria-label="Transition length"
+                                className="mt-1 w-full accent-[#7C3AED]"
+                              />
+                            </label>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                   <div>
                     <span className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
                       <Gauge className="h-4 w-4" /> Speed — {selectedSegment.speed}×
@@ -1543,37 +2222,143 @@ export function EditorPage() {
                       className="mt-1 w-full accent-[#7C3AED]"
                     />
                   </label>
-                  <p className="text-xs text-[var(--color-text-muted)]">
-                    Piece {formatDuration(selectedSegment.sourceStart)} –{' '}
-                    {formatDuration(selectedSegment.sourceEnd)} of the source video.
-                  </p>
+                  {isFrozenSegment(selectedSegment) ? null : (
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Piece {formatDuration(selectedSegment.sourceStart)} –{' '}
+                      {formatDuration(selectedSegment.sourceEnd)} of the source video.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <p className="text-sm text-[var(--color-text-muted)]">
                   Tap a video piece on the timeline to edit it — split, speed, volume, rotate,
                   flip, duplicate or delete it.
                 </p>
-              ))}
+                )}
+              </>
+            )}
 
             {tool === 'audio' && (
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={() => musicInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
-                >
-                  <Upload className="h-4 w-4" /> Add audio
-                </button>
-                <input
-                  ref={musicInputRef}
-                  type="file"
-                  accept="audio/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    addMusicFile(e.target.files?.[0])
-                    e.target.value = ''
-                  }}
-                />
+              <div className="space-y-4">
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => musicInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
+                  >
+                    <Upload className="h-4 w-4" /> Add audio
+                  </button>
+                  <input
+                    ref={musicInputRef}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      addMusicFile(e.target.files?.[0])
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    Library music — search free tracks and add one to the timeline
+                  </span>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      type="text"
+                      value={musicQuery}
+                      onChange={(e) => setMusicQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void searchLibrary()
+                      }}
+                      placeholder="Search music, e.g. upbeat piano…"
+                      aria-label="Search library music"
+                      className="min-w-0 flex-1 field"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void searchLibrary()}
+                      disabled={!musicQuery.trim() || musicSearching}
+                      className="shrink-0 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+                    >
+                      {musicSearching ? 'Searching…' : 'Search'}
+                    </button>
+                  </div>
+                  {musicError ? (
+                    <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      {musicError}
+                    </p>
+                  ) : null}
+                  {musicResults.length > 0 ? (
+                    <ul className="mt-2 space-y-2">
+                      {musicResults.map((item) => (
+                        <li
+                          key={item.id}
+                          className="rounded-xl border border-ink-border bg-ink-panel2 p-3"
+                        >
+                          <p className="text-sm font-medium text-white">
+                            {item.title} — {item.creator}
+                          </p>
+                          <p className="text-xs text-[var(--color-text-muted)]">
+                            {item.duration_seconds != null
+                              ? `${formatDuration(item.duration_seconds)} · `
+                              : ''}
+                            {item.license_name || item.license}
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <audio controls preload="none" src={item.audio_url} className="h-8 max-w-full" />
+                            <button
+                              type="button"
+                              onClick={() => void addLibraryTrack(item)}
+                              disabled={addingLibraryId === item.id}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              {addingLibraryId === item.id ? 'Adding…' : 'Add to timeline'}
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+
+                <div>
+                  <span className="text-xs text-[var(--color-text-muted)]">Voiceover</span>
+                  {recording ? (
+                    <div className="mt-2 flex items-center gap-3 rounded-xl border border-red-500/50 bg-red-500/10 px-3 py-2.5">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
+                      <span className="text-sm text-white tabular-nums">
+                        Recording… {formatDuration(recElapsed)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={stopVoiceover}
+                        className="ml-auto rounded-lg bg-red-500 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        Stop
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceover()}
+                      className="mt-2 inline-flex items-center gap-2 rounded-xl border border-ink-border bg-ink-panel2 px-4 py-2.5 text-sm font-medium text-white hover:border-brand/60"
+                    >
+                      <Music className="h-4 w-4" /> Record voiceover
+                    </button>
+                  )}
+                  {voiceoverError ? (
+                    <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                      {voiceoverError}
+                    </p>
+                  ) : null}
+                  <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                    The voiceover is added at the playhead as its own track.
+                  </p>
+                </div>
+
                 {edit.music.length === 0 ? (
                   <p className="text-sm text-[var(--color-text-muted)]">
                     No music yet — add an audio file and it plays under the video for the whole
@@ -1595,7 +2380,16 @@ export function EditorPage() {
                           onClick={() => setSelection({ kind: 'music', id: m.id })}
                           className="block w-full truncate text-left text-sm font-medium text-white"
                         >
-                          {m.name}
+                          {m.kind === 'detached' ? 'Detached audio' : m.name}
+                          {m.kind === 'detached' ? (
+                            <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                              · from this video
+                            </span>
+                          ) : m.kind === 'voiceover' ? (
+                            <span className="ml-2 text-xs font-normal text-[var(--color-text-muted)]">
+                              · voiceover
+                            </span>
+                          ) : null}
                         </button>
                         <label className="mt-2 block">
                           <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
@@ -1622,6 +2416,68 @@ export function EditorPage() {
                             className="mt-1 w-full accent-[#7C3AED]"
                           />
                         </label>
+                        {selection?.kind === 'music' && selection.id === m.id ? (
+                          <>
+                            <label className="mt-2 block">
+                              <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                                <span>Fade in</span>
+                                <span className="text-white tabular-nums">
+                                  {(m.fadeIn ?? 0).toFixed(1)}s
+                                </span>
+                              </span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={3}
+                                step={0.1}
+                                value={m.fadeIn ?? 0}
+                                onChange={(e) =>
+                                  patchEdit((prev) => ({
+                                    ...prev,
+                                    music: prev.music.map((track) =>
+                                      track.id === m.id
+                                        ? { ...track, fadeIn: Number(e.target.value) }
+                                        : track,
+                                    ),
+                                  }))
+                                }
+                                aria-label={`Fade in for ${m.name}`}
+                                className="mt-1 w-full accent-[#7C3AED]"
+                              />
+                            </label>
+                            <label className="mt-2 block">
+                              <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                                <span>Fade out</span>
+                                <span className="text-white tabular-nums">
+                                  {(m.fadeOut ?? 0).toFixed(1)}s
+                                </span>
+                              </span>
+                              <input
+                                type="range"
+                                min={0}
+                                max={3}
+                                step={0.1}
+                                value={m.fadeOut ?? 0}
+                                onChange={(e) =>
+                                  patchEdit((prev) => ({
+                                    ...prev,
+                                    music: prev.music.map((track) =>
+                                      track.id === m.id
+                                        ? { ...track, fadeOut: Number(e.target.value) }
+                                        : track,
+                                    ),
+                                  }))
+                                }
+                                aria-label={`Fade out for ${m.name}`}
+                                className="mt-1 w-full accent-[#7C3AED]"
+                              />
+                            </label>
+                          </>
+                        ) : (
+                          <p className="mt-1 text-xs text-[var(--color-text-muted)]">
+                            Tap this track to set its fade in / fade out.
+                          </p>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1713,6 +2569,109 @@ export function EditorPage() {
                         ))}
                       </span>
                     </div>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Animation</span>
+                      <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Text animation">
+                        {TEXT_ANIMATIONS.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => patchSelectedText({ animation: a.id })}
+                            aria-pressed={selectedText.animation === a.id}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              selectedText.animation === a.id
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {a.label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Style</span>
+                      <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Text style">
+                        {TEXT_STYLES.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => patchSelectedText({ style: s.id })}
+                            aria-pressed={selectedText.style === s.id}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              selectedText.style === s.id
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {s.label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Blend</span>
+                      <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Text blend mode">
+                        {BLEND_MODES.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => patchSelectedText({ blend: b.id })}
+                            aria-pressed={selectedText.blend === b.id}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              selectedText.blend === b.id
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {b.label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      <span className="text-xs text-[var(--color-text-muted)]">Keyframes</span>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => addKeyframe('text')}
+                          className="btn-ghost"
+                        >
+                          <Plus className="h-4 w-4" /> Add keyframe at playhead
+                        </button>
+                      </div>
+                      {(selectedText.keyframes ?? []).length === 0 ? (
+                        <p className="text-xs text-[var(--color-text-muted)]">
+                          No keyframes yet — a keyframe saves this text&apos;s position, size
+                          and opacity at the playhead, and the text moves between keyframes.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {(selectedText.keyframes ?? []).map((kf, i) => (
+                            <li
+                              key={i}
+                              className="flex items-center gap-2 rounded-lg border border-ink-border bg-ink-panel2 px-3 py-1.5 text-xs text-white"
+                            >
+                              <span className="tabular-nums">
+                                {Math.round(kf.t * 100)}% · x {kf.x.toFixed(2)} · y{' '}
+                                {kf.y.toFixed(2)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => deleteKeyframe('text', i)}
+                                className="ml-auto inline-flex items-center gap-1 text-red-300"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        Drag the text on the preview near a keyframe&apos;s time to move that
+                        keyframe; drag it anywhere else to move the text itself.
+                      </p>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
@@ -1802,8 +2761,102 @@ export function EditorPage() {
                     </button>
                   ))}
                 </div>
+                <div>
+                  <span className="text-xs text-[var(--color-text-muted)]">Shapes</span>
+                  <div className="mt-2 grid grid-cols-5 gap-2 sm:grid-cols-9">
+                    {SHAPE_STICKERS.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => addSticker(g)}
+                        aria-label={`Add shape ${g}`}
+                        className="flex h-12 items-center justify-center rounded-xl border border-ink-border bg-ink-panel2 text-2xl text-white hover:border-brand/60"
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 {selectedSticker ? (
                   <>
+                    <label className="block">
+                      <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                        <span>Opacity</span>
+                        <span className="text-white tabular-nums">
+                          {Math.round((selectedSticker.opacity ?? 1) * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={1}
+                        step={0.05}
+                        value={selectedSticker.opacity ?? 1}
+                        onChange={(e) => patchSelectedSticker({ opacity: Number(e.target.value) })}
+                        aria-label="Sticker opacity"
+                        className="mt-1 w-full accent-[#7C3AED]"
+                      />
+                    </label>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Blend</span>
+                      <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Sticker blend mode">
+                        {BLEND_MODES.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => patchSelectedSticker({ blend: b.id })}
+                            aria-pressed={selectedSticker.blend === b.id}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              selectedSticker.blend === b.id
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {b.label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      <span className="text-xs text-[var(--color-text-muted)]">Keyframes</span>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => addKeyframe('sticker')}
+                          className="btn-ghost"
+                        >
+                          <Plus className="h-4 w-4" /> Add keyframe at playhead
+                        </button>
+                      </div>
+                      {(selectedSticker.keyframes ?? []).length === 0 ? (
+                        <p className="text-xs text-[var(--color-text-muted)]">
+                          No keyframes yet — a keyframe saves this sticker&apos;s position,
+                          size and opacity at the playhead, and the sticker moves between
+                          keyframes.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1">
+                          {(selectedSticker.keyframes ?? []).map((kf, i) => (
+                            <li
+                              key={i}
+                              className="flex items-center gap-2 rounded-lg border border-ink-border bg-ink-panel2 px-3 py-1.5 text-xs text-white"
+                            >
+                              <span className="tabular-nums">
+                                {Math.round(kf.t * 100)}% · x {kf.x.toFixed(2)} · y{' '}
+                                {kf.y.toFixed(2)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => deleteKeyframe('sticker', i)}
+                                className="ml-auto inline-flex items-center gap-1 text-red-300"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                     <label className="block">
                       <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
                         <span>Size</span>
@@ -1897,6 +2950,60 @@ export function EditorPage() {
                         ))}
                       </span>
                     </div>
+                    <label className="block">
+                      <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                        <span>Opacity</span>
+                        <span className="text-white tabular-nums">
+                          {Math.round((selectedPip.opacity ?? 1) * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={1}
+                        step={0.05}
+                        value={selectedPip.opacity ?? 1}
+                        onChange={(e) =>
+                          patchEdit((prev) => ({
+                            ...prev,
+                            pips: prev.pips.map((p) =>
+                              p.id === selectedPip.id
+                                ? { ...p, opacity: Number(e.target.value) }
+                                : p,
+                            ),
+                          }))
+                        }
+                        aria-label="Picture-in-picture opacity"
+                        className="mt-1 w-full accent-[#7C3AED]"
+                      />
+                    </label>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Blend</span>
+                      <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Picture-in-picture blend mode">
+                        {BLEND_MODES.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() =>
+                              patchEdit((prev) => ({
+                                ...prev,
+                                pips: prev.pips.map((p) =>
+                                  p.id === selectedPip.id ? { ...p, blend: b.id } : p,
+                                ),
+                              }))
+                            }
+                            aria-pressed={selectedPip.blend === b.id}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              selectedPip.blend === b.id
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {b.label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={deleteSelectedOverlay}
@@ -1919,33 +3026,58 @@ export function EditorPage() {
 
             {tool === 'effects' &&
               (selectedSegment ? (
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {EFFECTS.map((fx) => (
-                      <button
-                        key={fx.id}
-                        type="button"
-                        onClick={() => patchSelectedSegment({ effect: fx.id })}
-                        aria-pressed={selectedSegment.effect === fx.id}
-                        className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-medium ${
-                          selectedSegment.effect === fx.id
-                            ? 'border-brand bg-brand/20 text-white'
-                            : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:text-white'
-                        }`}
-                      >
-                        {selectedSegment.effect === fx.id ? <Check className="h-4 w-4" /> : null}
-                        {fx.label}
-                      </button>
-                    ))}
+                <div className="space-y-4">
+                  <div>
+                    <span className="text-xs text-[var(--color-text-muted)]">Filter</span>
+                    <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {FILTERS.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => patchSelectedSegment({ filter: f.id })}
+                          aria-pressed={selectedSegment.filter === f.id}
+                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-medium ${
+                            selectedSegment.filter === f.id
+                              ? 'border-brand bg-brand/20 text-white'
+                              : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:text-white'
+                          }`}
+                        >
+                          {selectedSegment.filter === f.id ? <Check className="h-4 w-4" /> : null}
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[var(--color-text-muted)]">Motion</span>
+                    <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {EFFECTS.map((fx) => (
+                        <button
+                          key={fx.id}
+                          type="button"
+                          onClick={() => patchSelectedSegment({ effect: fx.id })}
+                          aria-pressed={selectedSegment.effect === fx.id}
+                          className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-medium ${
+                            selectedSegment.effect === fx.id
+                              ? 'border-brand bg-brand/20 text-white'
+                              : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:text-white'
+                          }`}
+                        >
+                          {selectedSegment.effect === fx.id ? <Check className="h-4 w-4" /> : null}
+                          {fx.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <p className="text-xs text-[var(--color-text-muted)]">
-                    The effect applies to the selected video piece only, and shows live in the
-                    preview.
+                    The filter and motion effect apply to the selected video piece only, and
+                    show live in the preview.
                   </p>
                 </div>
               ) : (
                 <p className="text-sm text-[var(--color-text-muted)]">
-                  Tap a video piece on the timeline first, then pick an effect for it.
+                  Tap a video piece on the timeline first, then pick a filter and a motion
+                  effect for it.
                 </p>
               ))}
 
@@ -1980,8 +3112,8 @@ export function EditorPage() {
             Export records the edit in this browser — the video, text, stickers, music and
             picture-in-picture are all burned into the downloaded file. It runs in real time,
             so a 30-second edit takes about 30 seconds, and the tab must stay open and visible
-            while it records. Detaching a clip&apos;s own audio to a separate track is not
-            built yet — use the per-piece volume control to mute a piece instead.
+            while it records. To move a clip&apos;s own audio to a separate track, select the
+            piece in the Edit tab and use “Extract audio”.
           </p>
         </div>
       )}

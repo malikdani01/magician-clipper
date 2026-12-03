@@ -15,13 +15,27 @@
  */
 
 import {
-  effectCanvasFilter,
+  blendComposite,
+  captureVideoFrame,
+  filterCanvasFilter,
+  isFrozenSegment,
+  musicFadeFactor,
   outputSize,
+  segmentPosFromSource,
+  segmentSpeedAt,
   segmentTimelineLength,
   segmentTimelineStart,
+  stickerVisualState,
+  textVisualState,
   type EditorEdit,
+  type FrameTransition,
   type VideoSegment,
 } from './editor-model'
+
+// Re-exported so the preview (Editor.tsx) can import the frame
+// snapshot helper and its type from this module too.
+export { captureVideoFrame }
+export type { FrameTransition }
 
 export interface EditorExportInputs {
   sourceFile: File
@@ -41,10 +55,26 @@ export type EditorExportOutcome =
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; error: string }
 
+/** Deterministic 0..1 hash of an integer seed (no Math.random). */
+function hash01(n: number): number {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453
+  return x - Math.floor(x)
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v))
+}
+
 /**
  * Draw one video frame into a canvas with the segment's rotate / flip /
- * effect / fade applied, cover-fitting the output box. Shared by the
- * live preview and the export render, so what you see is what exports.
+ * filter / effect / fade / motion / transition applied, cover-fitting
+ * the output box. Shared by the live preview and the export render, so
+ * what you see is what exports.
+ *
+ * Order: filter (seg.filter), fade alpha (seg.effect), motion
+ * (seg.effect zoom-in/shake/glitch), then transition compositing.
+ * With no transition argument (or type 'none') the output is identical
+ * to the previous behaviour for a segment with filter 'none'.
  */
 export function drawVideoFrame(
   ctx: CanvasRenderingContext2D,
@@ -54,23 +84,54 @@ export function drawVideoFrame(
   segLenSeconds: number,
   width: number,
   height: number,
+  transition?: FrameTransition,
 ): void {
   ctx.save()
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, width, height)
+  const trans: FrameTransition = transition ?? { type: 'none', progress: 0, prevFrame: null }
+  const progress = clamp01(trans.progress)
+  // Previous segment's last frame underneath, for dissolve / slide.
+  if ((trans.type === 'dissolve' || trans.type === 'slide') && trans.prevFrame) {
+    const pf = trans.prevFrame
+    const pScale = Math.max(width / pf.width, height / pf.height)
+    const pdw = pf.width * pScale
+    const pdh = pf.height * pScale
+    ctx.drawImage(pf, (width - pdw) / 2, (height - pdh) / 2, pdw, pdh)
+  }
   if (video.readyState >= 2 && video.videoWidth > 0) {
     const rot = seg.rotate
     const swap = rot === 90 || rot === 270
     const boxW = swap ? height : width
     const boxH = swap ? width : height
-    ctx.translate(width / 2, height / 2)
+    // Motion: shake offset (deterministic per frame time).
+    let shakeX = 0
+    let shakeY = 0
+    if (seg.effect === 'shake') {
+      const n = Math.floor(posInSegSeconds * 24)
+      shakeX = (hash01(n) - 0.5) * 2 * 0.01 * width
+      shakeY = (hash01(n + 7) - 0.5) * 2 * 0.01 * height
+    }
+    // Transition: slide-in from the right (only with a previous frame;
+    // without one it falls back to a fade-in, handled via alpha below).
+    let slideX = 0
+    if (trans.type === 'slide' && trans.prevFrame) slideX = (1 - progress) * width
+    ctx.translate(width / 2 + shakeX + slideX, height / 2 + shakeY)
     ctx.rotate((rot * Math.PI) / 180)
     ctx.scale(seg.flip ? -1 : 1, 1)
     const vw = video.videoWidth
     const vh = video.videoHeight
-    const scale = Math.max(boxW / vw, boxH / vh)
+    // Motion: zoom-in extra scale; transition: zoom scale.
+    const segLen = segLenSeconds > 0 ? segLenSeconds : 1
+    let extraScale = 1
+    if (seg.effect === 'zoom-in') {
+      extraScale *= 1.12 - 0.12 * clamp01(posInSegSeconds / segLen)
+    }
+    if (trans.type === 'zoom') extraScale *= 1.15 - 0.15 * progress
+    const scale = Math.max(boxW / vw, boxH / vh) * extraScale
     const dw = vw * scale
     const dh = vh * scale
+    // Fade alpha from the temporal effect.
     let alpha = 1
     const fadeSpan = 0.8
     if (seg.effect === 'fade-in' || seg.effect === 'fade-in-out') {
@@ -79,11 +140,35 @@ export function drawVideoFrame(
     if (seg.effect === 'fade-out' || seg.effect === 'fade-in-out') {
       alpha = Math.min(alpha, Math.max(0, (segLenSeconds - posInSegSeconds) / fadeSpan))
     }
-    ctx.globalAlpha = Math.max(0, Math.min(1, alpha))
-    ctx.filter = effectCanvasFilter(seg.effect)
+    // Transition alpha: fade is alpha 0->1 over black; dissolve/slide
+    // with no snapshot fall back to a fade-in.
+    if (trans.type === 'fade') alpha *= progress
+    else if ((trans.type === 'dissolve' || trans.type === 'slide') && !trans.prevFrame) {
+      alpha *= progress
+    }
+    ctx.globalAlpha = clamp01(alpha)
+    ctx.filter = filterCanvasFilter(seg.filter ?? 'none')
     ctx.drawImage(video, -dw / 2, -dh / 2, dw, dh)
     ctx.filter = 'none'
     ctx.globalAlpha = 1
+    // Motion: glitch — two thin horizontal slice strips, offset a few
+    // px with 'screen' composite at low alpha, seeded per frame time.
+    if (seg.effect === 'glitch') {
+      const seed = Math.floor(posInSegSeconds * 12)
+      for (let i = 0; i < 2; i += 1) {
+        const stripH = dh * 0.04
+        const sy = (hash01(seed * 2 + i) - 0.5) * dh * 0.6
+        const dx = (hash01(seed * 2 + i + 100) - 0.5) * 24
+        const srcY = Math.max(0, Math.min(vh - (stripH / dh) * vh, ((sy + dh / 2) / dh) * vh))
+        const srcH = (stripH / dh) * vh
+        if (srcH <= 0) continue
+        ctx.save()
+        ctx.globalCompositeOperation = 'screen'
+        ctx.globalAlpha = 0.5
+        ctx.drawImage(video, 0, srcY, vw, srcH, -dw / 2 + dx, sy - stripH / 2, dw, stripH)
+        ctx.restore()
+      }
+    }
   }
   ctx.restore()
 }
@@ -171,10 +256,17 @@ export async function renderEditorExport(
       videoGain.connect(streamDest)
       videoGain.connect(audioCtx.destination)
       for (const track of edit.music) {
-        const file = musicFiles.get(track.id)
-        if (!file) continue
-        const url = URL.createObjectURL(file)
-        ownedUrls.push(url)
+        let url: string | null = null
+        if (track.kind === 'detached') {
+          // Detached audio comes from the project video file itself.
+          url = sourceUrl
+        } else {
+          // 'music' and 'voiceover' are backed by a File in musicFiles.
+          const file = musicFiles.get(track.id)
+          if (!file) continue
+          url = URL.createObjectURL(file)
+          ownedUrls.push(url)
+        }
         const el = (await loadMedia(url, 'audio')) as HTMLAudioElement
         const source = audioCtx.createMediaElementSource(el)
         const gain = audioCtx.createGain()
@@ -228,10 +320,38 @@ export async function renderEditorExport(
     const deadline = startedAt + (total + 60) * 1000
     let finished = false
     let activeSegmentIndex = -1
+    /** Wall-clock entry time of the active frozen segment, if any. */
+    let freezeEnteredAt: number | null = null
+    /** Transition snapshot of the previous segment's last frame. */
+    let transitionSnapshot: HTMLCanvasElement | null = null
+    /** Segment index the snapshot belongs to (the incoming segment). */
+    let transitionSnapshotForIndex = -1
 
     const finish = (outcome: EditorExportOutcome): EditorExportOutcome => {
       finished = true
       return outcome
+    }
+
+    /** Start (or restart) segment `index`: seek + play, or hold a freeze. */
+    const enterSegment = (index: number): void => {
+      activeSegmentIndex = index
+      const s = edit.segments[index]
+      if (videoGain) videoGain.gain.value = s.volume
+      if (isFrozenSegment(s)) {
+        freezeEnteredAt = performance.now()
+        void video.pause()
+        if (Math.abs(video.currentTime - s.sourceStart) > 0.05) {
+          video.currentTime = s.sourceStart
+        }
+      } else {
+        freezeEnteredAt = null
+        video.playbackRate = segmentSpeedAt(s, 0)
+        video.volume = 1
+        if (Math.abs(video.currentTime - s.sourceStart) > 0.05) {
+          video.currentTime = s.sourceStart
+        }
+        void video.play().catch(() => undefined)
+      }
     }
 
     const outcome = await new Promise<EditorExportOutcome>((resolve) => {
@@ -247,79 +367,150 @@ export async function renderEditorExport(
           resolve(finish({ ok: false, cancelled: false, error: 'Export timed out.' }))
           return
         }
+        const now = performance.now()
         // Start the first segment.
-        if (activeSegmentIndex < 0) {
-          activeSegmentIndex = 0
-          const first = edit.segments[0]
-          video.playbackRate = first.speed
-          if (videoGain) videoGain.gain.value = first.volume
-          video.volume = 1
-          if (Math.abs(video.currentTime - first.sourceStart) > 0.05) {
-            video.currentTime = first.sourceStart
-          }
-          void video.play().catch(() => undefined)
-        }
+        if (activeSegmentIndex < 0) enterSegment(0)
         let seg = edit.segments[activeSegmentIndex]
         let segStart = segmentTimelineStart(edit, activeSegmentIndex)
         let segLen = segmentTimelineLength(seg)
-        const videoTime = video.currentTime
-        // Timeline position is driven by the video itself, so the
-        // render never drifts from the picture.
-        let timelinePos = segStart + Math.max(0, videoTime - seg.sourceStart) / seg.speed
-        // Segment finished: move to the next one (unless a seek is
-        // still in flight — re-checking during a seek would skip
-        // segments, so the seeking guard matters).
-        if (!video.seeking && (videoTime >= seg.sourceEnd - 0.03 || timelinePos >= segStart + segLen)) {
-          if (activeSegmentIndex + 1 < edit.segments.length) {
-            activeSegmentIndex += 1
-            const next = edit.segments[activeSegmentIndex]
-            video.playbackRate = next.speed
-            if (videoGain) videoGain.gain.value = next.volume
-            video.currentTime = next.sourceStart
-            timelinePos = segmentTimelineStart(edit, activeSegmentIndex)
-            // Re-read the segment: the frame below and the end check
-            // must use the NEW piece, not the one that just ended.
-            seg = next
-            segStart = timelinePos
-            segLen = segmentTimelineLength(next)
+        let timelinePos: number
+        if (isFrozenSegment(seg)) {
+          // Frozen: video stays paused at sourceStart; the playhead
+          // advances by wall-clock time.
+          if (freezeEnteredAt === null) {
+            freezeEnteredAt = now
+            void video.pause()
+            if (Math.abs(video.currentTime - seg.sourceStart) > 0.05) {
+              video.currentTime = seg.sourceStart
+            }
+          }
+          const elapsed = (now - freezeEnteredAt) / 1000
+          if (elapsed >= seg.freezeSeconds) {
+            if (activeSegmentIndex + 1 < edit.segments.length) {
+              transitionSnapshot = captureVideoFrame(video)
+              transitionSnapshotForIndex = activeSegmentIndex + 1
+              enterSegment(activeSegmentIndex + 1)
+              seg = edit.segments[activeSegmentIndex]
+              segStart = segmentTimelineStart(edit, activeSegmentIndex)
+              segLen = segmentTimelineLength(seg)
+              timelinePos = segStart
+            } else {
+              timelinePos = total
+            }
           } else {
-            timelinePos = total
+            timelinePos = segStart + elapsed
+          }
+        } else {
+          const videoTime = video.currentTime
+          // Timeline position is driven by the video itself, so the
+          // render never drifts from the picture.
+          timelinePos = segStart + segmentPosFromSource(seg, Math.max(0, videoTime - seg.sourceStart))
+          // Segment finished: move to the next one (unless a seek is
+          // still in flight — re-checking during a seek would skip
+          // segments, so the seeking guard matters).
+          if (!video.seeking && (videoTime >= seg.sourceEnd - 0.03 || timelinePos >= segStart + segLen)) {
+            if (activeSegmentIndex + 1 < edit.segments.length) {
+              // Capture the outgoing frame BEFORE seeking, for the
+              // incoming segment's transition.
+              transitionSnapshot = captureVideoFrame(video)
+              transitionSnapshotForIndex = activeSegmentIndex + 1
+              enterSegment(activeSegmentIndex + 1)
+              // Re-read the segment: the frame below and the end check
+              // must use the NEW piece, not the one that just ended.
+              seg = edit.segments[activeSegmentIndex]
+              segStart = segmentTimelineStart(edit, activeSegmentIndex)
+              segLen = segmentTimelineLength(seg)
+              timelinePos = segStart
+            } else {
+              timelinePos = total
+            }
           }
         }
-        if (video.paused && timelinePos < total - 0.01) {
+        if (video.paused && !isFrozenSegment(seg) && timelinePos < total - 0.01) {
           void video.play().catch(() => undefined)
         }
         const posInSeg = Math.max(0, timelinePos - segStart)
 
+        // Playback rate follows the speed curve, per frame.
+        if (!isFrozenSegment(seg)) {
+          video.playbackRate = segmentSpeedAt(seg, posInSeg)
+        }
+
+        // Transition into this segment, during its opening window.
+        const trans = seg.transition ?? { type: 'none', duration: 0.5 }
+        let frameTransition: FrameTransition | undefined
+        if (activeSegmentIndex > 0 && trans.type !== 'none' && posInSeg < trans.duration) {
+          frameTransition = {
+            type: trans.type,
+            progress: clamp01(posInSeg / trans.duration),
+            prevFrame: transitionSnapshotForIndex === activeSegmentIndex ? transitionSnapshot : null,
+          }
+        }
+
         // --- draw the frame (same helper as the live preview)
-        drawVideoFrame(ctx, video, seg, posInSeg, segLen, size.width, size.height)
+        drawVideoFrame(ctx, video, seg, posInSeg, segLen, size.width, size.height, frameTransition)
 
         // --- text overlays
         for (const text of edit.texts) {
           if (timelinePos < text.start || timelinePos >= text.start + text.duration) continue
-          const fontPx = Math.max(10, text.size * size.height)
+          const vs = textVisualState(text, timelinePos - text.start)
+          if (vs.alpha <= 0 || vs.text.length === 0) continue
+          const fontPx = Math.max(10, text.size * size.height) * vs.scale
           ctx.save()
+          ctx.globalAlpha = vs.alpha
+          ctx.globalCompositeOperation = blendComposite(text.blend ?? 'normal')
           ctx.font = `${text.bold ? '700' : '400'} ${fontPx}px system-ui, sans-serif`
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
           ctx.lineWidth = Math.max(2, fontPx * 0.08)
-          ctx.strokeStyle = 'rgba(0,0,0,0.75)'
-          ctx.fillStyle = text.color
-          const px = text.x * size.width
-          const py = text.y * size.height
-          ctx.strokeText(text.text, px, py)
-          ctx.fillText(text.text, px, py)
+          const px = vs.x * size.width
+          const py = vs.y * size.height
+          if (text.style === 'bar' || text.style === 'highlight') {
+            const textW = ctx.measureText(vs.text).width
+            const padX = fontPx * 0.3
+            const padY = fontPx * 0.25
+            const bx = px - textW / 2 - padX
+            const by = py - fontPx / 2 - padY
+            const bw = textW + padX * 2
+            const bh = fontPx + padY * 2
+            ctx.fillStyle = text.style === 'bar' ? 'rgba(0,0,0,0.55)' : '#facc15'
+            const roundRect = (
+              ctx as unknown as {
+                roundRect?: (x: number, y: number, w: number, h: number, r: number) => void
+              }
+            ).roundRect
+            if (roundRect) {
+              ctx.beginPath()
+              roundRect.call(ctx, bx, by, bw, bh, fontPx * 0.25)
+              ctx.fill()
+            } else {
+              ctx.fillRect(bx, by, bw, bh)
+            }
+          }
+          if (text.style === 'outline') {
+            ctx.strokeStyle = text.color
+            ctx.strokeText(vs.text, px, py)
+          } else {
+            ctx.strokeStyle = 'rgba(0,0,0,0.75)'
+            ctx.fillStyle = text.color
+            ctx.strokeText(vs.text, px, py)
+            ctx.fillText(vs.text, px, py)
+          }
           ctx.restore()
         }
         // --- stickers
         for (const sticker of edit.stickers) {
           if (timelinePos < sticker.start || timelinePos >= sticker.start + sticker.duration) continue
-          const fontPx = Math.max(12, 0.14 * size.height * sticker.scale)
+          const vs = stickerVisualState(sticker, timelinePos - sticker.start)
+          if (vs.opacity <= 0) continue
+          const fontPx = Math.max(12, 0.14 * size.height * vs.scale)
           ctx.save()
+          ctx.globalAlpha = vs.opacity
+          ctx.globalCompositeOperation = blendComposite(sticker.blend ?? 'normal')
           ctx.font = `${fontPx}px system-ui, sans-serif`
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
-          ctx.fillText(sticker.glyph, sticker.x * size.width, sticker.y * size.height)
+          ctx.fillText(sticker.glyph, vs.x * size.width, vs.y * size.height)
           ctx.restore()
         }
         // --- picture-in-picture
@@ -334,13 +525,16 @@ export async function renderEditorExport(
           const pw = pip.w * size.width
           const ph = (pw * el.videoHeight) / Math.max(1, el.videoWidth)
           ctx.save()
+          ctx.globalAlpha = pip.opacity ?? 1
+          ctx.globalCompositeOperation = blendComposite(pip.blend ?? 'normal')
           ctx.drawImage(el, pip.x * size.width, pip.y * size.height, pw, ph)
           ctx.restore()
         }
-        // --- music sync
+        // --- music sync (gain updated EVERY frame for fades)
         for (const node of musicNodes) {
           const track = edit.music.find((m) => m.id === node.trackId)
           if (!track) continue
+          node.gain.gain.value = track.volume * musicFadeFactor(track, timelinePos - track.start)
           const inside = timelinePos >= track.start && timelinePos < track.start + track.duration
           if (inside) {
             const want = track.sourceOffset + (timelinePos - track.start)
@@ -357,10 +551,13 @@ export async function renderEditorExport(
 
         onProgress(Math.min(total, timelinePos), total)
 
-        // --- end of timeline?
+        // --- end of timeline? Timeline-based, so frozen segments end
+        // correctly; the video-clock fallback only applies to the last
+        // non-frozen segment if its clock stops just short of the end.
         const ended =
           timelinePos >= total - 0.02 ||
           (activeSegmentIndex === edit.segments.length - 1 &&
+            !isFrozenSegment(seg) &&
             video.currentTime >= (seg?.sourceEnd ?? 0) - 0.05)
         if (ended) {
           void video.pause()
