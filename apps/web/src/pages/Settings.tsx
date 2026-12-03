@@ -238,11 +238,14 @@ export function SettingsPage() {
   // Stock Footage moved out of Settings into their own pages — old
   // deep-links redirect instead of 404ing. Placed after every hook
   // above so the early return never skips one.
+  // 2026-12-03: Cloud Storage moved to the admin panel — ?tab=cloud
+  // now points at /admin/cloud-storage (non-admins get the honest
+  // AdminRoute 403 there). API Keys / Webhooks stay user pages.
   const legacyTab = searchParams.get('tab')
   const legacyRedirect: Record<string, string> = {
     api: '/api',
     webhooks: '/webhooks',
-    cloud: '/cloud-storage',
+    cloud: '/admin/cloud-storage',
     stock: '/stock-library',
   }
   if (legacyTab && legacyRedirect[legacyTab]) {

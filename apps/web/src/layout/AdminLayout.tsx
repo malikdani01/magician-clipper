@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   Clapperboard,
+  Cloud,
   Coins,
   Cpu,
   CreditCard,
@@ -38,7 +39,7 @@ import { API_URL, engineHealth, getToken, type EngineHealth } from '../lib/api'
 import { useAuth } from '../state/auth'
 import { usePreferences } from '../state/preferences'
 
-/** The 23 admin nav items (prompt §8). */
+/** The 24 admin nav items (prompt §8). */
 const ADMIN_NAV_ITEMS = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/admin/users', label: 'Users Management', icon: Users },
@@ -59,6 +60,10 @@ const ADMIN_NAV_ITEMS = [
   { to: '/admin/queue', label: 'Queue & Worker Settings', icon: Server },
   { to: '/admin/website', label: 'Website Settings', icon: Globe },
   { to: '/admin/platform', label: 'Platform Controls', icon: ToggleLeft },
+  // 2026-12-03 (user request): Cloud Storage config (R2/S3 keys) is
+  // owner work — moved here from the user sidebar. Same page
+  // component as /cloud-storage, now admin-only via AdminRoute.
+  { to: '/admin/cloud-storage', label: 'Cloud Storage', icon: Cloud },
   { to: '/admin/notifications', label: 'Notifications', icon: Bell },
   { to: '/admin/tickets', label: 'Support Tickets', icon: ShieldCheck },
   { to: '/admin/logs', label: 'System Logs', icon: ScrollText },

@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AdminLayout } from './layout/AdminLayout'
 import { AppShell } from './layout/AppShell'
+import { PlatformProvider } from './lib/platform'
 import { AuthProvider } from './state/auth'
 import { PreferencesProvider } from './state/preferences'
 import { ProjectProvider } from './state/projects'
@@ -109,8 +110,19 @@ export function App() {
 
           {/* Admin panel — all content behind the AdminRoute guard (see AdminLayout).
               The guard checks the real Laravel session: admins pass, signed-in
-              non-admins get a 403, signed-out visitors get a sign-in notice. */}
-          <Route path="admin" element={<AdminLayout />}>
+              non-admins get a 403, signed-out visitors get a sign-in notice.
+              2026-12-03: the admin tree is wrapped in PlatformProvider so
+              admin pages can use usePlatform (CloudStoragePage needs it for
+              the cloud-storage gating check); the user panel has its own
+              provider inside AppShell. */}
+          <Route
+            path="admin"
+            element={
+              <PlatformProvider>
+                <AdminLayout />
+              </PlatformProvider>
+            }
+          >
             <Route index element={<AdminDashboardPage />} />
             {/* Batch 10: full admin pages (users, projects, clips, jobs,
                 failed jobs, platform controls, notifications, logs,
@@ -126,6 +138,11 @@ export function App() {
             <Route path="plans" element={<AdminPlansPage />} />
             <Route path="plan-requests" element={<AdminPlanRequestsPage />} />
             <Route path="platform" element={<AdminPlatformPage />} />
+            {/* 2026-12-03 (user request): Cloud Storage config (R2/S3
+                keys) moved here from the user sidebar — same page
+                component as /cloud-storage, now admin-only. The old
+                user route stays live by direct URL. */}
+            <Route path="cloud-storage" element={<CloudStoragePage />} />
             {/* These URLs have no page of their own — the features
                 live as sections elsewhere, so redirect instead of
                 404ing a bookmarked or documented link. */}

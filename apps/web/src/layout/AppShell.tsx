@@ -2,26 +2,21 @@ import { useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   CalendarDays,
-  Cloud,
   CreditCard,
   Crown,
   HelpCircle,
   History,
-  KeyRound,
   LayoutDashboard,
   Link2,
   ListVideo,
   LogOut,
   Menu,
   Moon,
-  Scissors,
   Settings,
   Sun,
-  Users,
   Video,
   Wand2,
   WandSparkles,
-  Webhook,
 } from 'lucide-react'
 import { NotificationsBell } from '../components/NotificationsBell'
 import { PlatformProvider, usePlatform, type PlatformPages } from '../lib/platform'
@@ -50,7 +45,10 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // Batch 26 (2026-12-01): connected accounts — TikTok /
   // Instagram via OAuth, for posting from the queue.
   { to: '/accounts', labelKey: 'navConnectedAccounts', icon: Link2 },
-  { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
+  // Hidden 2026-12-03 at the user's request — Studio Editor is not
+  // working / not useful yet; it will be set up later. Route stays
+  // live (reachable by URL); only the navigation link is hidden.
+  // { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   // Batch 21: templates library + stock library (licensed music +
   // stock clips) — next to the Video Library, same section.
@@ -65,13 +63,21 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   { to: '/usage', labelKey: 'navUsageCredits', icon: CreditCard },
   // Batch 11: plans (current plan, limits, upgrade requests).
   { to: '/plans', labelKey: 'navPlans', icon: Crown },
+  // Hidden 2026-12-03 at the user's request — Workspaces, API Keys
+  // and Webhooks are developer/team features, not for regular users.
+  // Routes stay live (reachable by URL); only the navigation links
+  // are hidden. Uncomment to bring one back.
   // Batch 23: workspaces — shared team spaces (after Plans, before Settings).
-  { to: '/workspaces', labelKey: 'navWorkspaces', icon: Users },
+  // { to: '/workspaces', labelKey: 'navWorkspaces', icon: Users },
   // Batch 22: API keys, webhooks and cloud storage moved out of
   // Settings into their own pages.
-  { to: '/api', labelKey: 'navApiKeys', icon: KeyRound },
-  { to: '/webhooks', labelKey: 'navWebhooks', icon: Webhook },
-  { to: '/cloud-storage', labelKey: 'navCloudStorage', icon: Cloud },
+  // { to: '/api', labelKey: 'navApiKeys', icon: KeyRound },
+  // { to: '/webhooks', labelKey: 'navWebhooks', icon: Webhook },
+  // Hidden 2026-12-03 at the user's request — Cloud Storage config
+  // (R2/S3 keys) is owner work; it moved to the admin panel
+  // (/admin/cloud-storage). The old /cloud-storage route stays live
+  // by direct URL; only the navigation link is hidden.
+  // { to: '/cloud-storage', labelKey: 'navCloudStorage', icon: Cloud },
   { to: '/settings', labelKey: 'navSettings', icon: Settings },
   { to: '/help', labelKey: 'navHelpSupport', icon: HelpCircle },
 ] as const
