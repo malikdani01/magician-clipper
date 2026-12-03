@@ -333,10 +333,14 @@ export function DashboardPage() {
               <ul className="divide-y divide-ink-border">
                 {recent.map((p) => (
                   <li key={p.id}>
-                    <Link
-                      to={`/editor?project=${encodeURIComponent(p.id)}`}
-                      className="flex items-center justify-between gap-3 py-3 transition-colors hover:opacity-80"
-                    >
+                    {/* Hidden 2026-12-03 at the user's request — the
+                        Studio Editor is hidden/not working, so
+                        Dashboard rows no longer link into it. This
+                        row used to be a Link to
+                        `/editor?project=<id>`; restore it by turning
+                        this div back into that Link. The project
+                        itself still shows here. */}
+                    <div className="flex items-center justify-between gap-3 py-3">
                       <span className="min-w-0">
                         <span className="block truncate text-sm font-medium text-white">
                           {p.title}
@@ -351,7 +355,7 @@ export function DashboardPage() {
                       <span className="shrink-0 rounded-full bg-ink-panel2 px-2.5 py-1 text-xs font-medium capitalize text-[var(--color-text-muted)]">
                         {p.status}
                       </span>
-                    </Link>
+                    </div>
                   </li>
                 ))}
               </ul>

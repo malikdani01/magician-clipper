@@ -1103,7 +1103,11 @@ export function ClipperPage() {
       : 20
   const gatedCaptions = captionsOff ? false : spec.captions
   const gatedOnScreenText = ostOff ? false : spec.onScreenText
-  const gatedBeatSync = beatSyncOff ? false : (spec.beatSync ?? true)
+  // Hidden 2026-12-03 at the user's request — beat sync is
+  // permanently on (its toggle is hidden on Step 2), so the gate
+  // below no longer reads the spec: the job goes out with beat
+  // sync on unless the admin disabled it platform-wide.
+  const gatedBeatSync = beatSyncOff ? false : true
   const gatedCaptionTranslation: CaptionTranslation = translationOff
     ? 'none'
     : (spec.captionTranslation ?? 'none')
@@ -1705,13 +1709,20 @@ export function ClipperPage() {
       captionStyle: spec.captionStyle,
       selectionMode: spec.selectionMode ?? 'interesting_only',
       onScreenText: gatedOnScreenText,
-      autoZoom: spec.autoZoom ?? true,
-      faceTracking: spec.faceTracking ?? true,
-      silenceRemoval: spec.silenceRemoval ?? true,
-      fillerRemoval: spec.fillerRemoval ?? true,
+      // Hidden 2026-12-03 at the user's request — these are
+      // permanently ON (their toggles are hidden on Step 2), so the
+      // submitted job carries them as on even when a clone or a
+      // preset stored them off. AI hook rewrite stays under the
+      // worker's campaign guard: a campaign job still has it
+      // skipped unless the brief asks for it — forcing it on here
+      // changes nothing for campaign jobs.
+      autoZoom: true,
+      faceTracking: true,
+      silenceRemoval: true,
+      fillerRemoval: true,
       patternInterrupts: true,
       loopPerfect: spec.loopPerfect ?? false,
-      aiHookRewrite: spec.aiHookRewrite ?? true,
+      aiHookRewrite: true,
       // Batch 19: prompt moment search (empty = auto-select) +
       // B-roll toggle (default OFF).
       momentPrompt: (spec.momentPrompt ?? '').trim(),
@@ -1768,7 +1779,9 @@ export function ClipperPage() {
       captionTranslation: gatedCaptionTranslation,
       exportRatios: exportRatiosForAspect(spec.aspect),
       logoOverlay: gatedLogoOverlay,
-      captionSafeZone: spec.captionSafeZone ?? true,
+      // Permanently on (see the note above) — forced here too so a
+      // clone or preset cannot turn it back off.
+      captionSafeZone: true,
       ostPersistent: spec.ostPersistent ?? false,
       // Batch 9: OST is always static — no animation is sent.
       ostAnimation: 'none',
@@ -3047,6 +3060,14 @@ export function ClipperPage() {
                     {spec.captions ? 'Captions on' : 'Captions off'}
                   </span>
                 </div>
+                {/* Hidden 2026-12-03 at the user's request — the four
+                    sections below (position, language, translate,
+                    style) show only while Captions is on. The values
+                    stay in the spec, so turning captions off and on
+                    again restores the previous choices; hiding
+                    unmounts the pickers but nothing resets them. */}
+                {spec.captions && (
+                <>
                 {/* Caption position — directly below the "Captions on"
                     toggle (user placement spec, Batch 9): a dropdown,
                     Bottom / Top / Centre. The stored value for Centre
@@ -3161,6 +3182,8 @@ export function ClipperPage() {
                   Selected caption style: <span className="font-medium text-white">{captionLabel}</span>
                   {' '}— kept with this wizard session; captions are rendered in Phase 3.
                 </p>
+                </>
+                )}
               </div>
               )}
 
@@ -3187,6 +3210,13 @@ export function ClipperPage() {
                     {spec.onScreenText ? 'On-screen text on' : 'On-screen text off'}
                   </span>
                 </div>
+                {/* Hidden 2026-12-03 at the user's request — the two
+                    sections below (position, language) show only
+                    while On-screen text is on. The values stay in
+                    the spec, so turning it off and on again
+                    restores the previous choices. */}
+                {spec.onScreenText && (
+                <>
                 {/* On-screen text position — directly below the
                     "On-screen text on" toggle (user placement spec,
                     Batch 9): a dropdown, Bottom / Top / Centre.
@@ -3244,13 +3274,20 @@ export function ClipperPage() {
                   </span>
                 </div>
                 )}
+                </>
+                )}
               </div>
               )}
 
               {/* Batch 2 headline style — defaults are the pre-Batch-2
                   behaviour (bold bar). Batch 8: static card grid, no
                   motion. The OST position dropdown lives under the
-                  On-screen text toggle above, not here. */}
+                  On-screen text toggle above, not here. Hidden
+                  2026-12-03 at the user's request — shown only while
+                  On-screen text is on; the value stays in the spec,
+                  so turning it off and on again restores the
+                  previous choice. */}
+              {spec.onScreenText && (
               <div className="block md:col-span-2">
                 <span className="text-sm font-medium text-white">Headline style</span>
                 <div className="mt-2">
@@ -3288,6 +3325,7 @@ export function ClipperPage() {
                   </PickerDropdown>
                 </div>
               </div>
+              )}
 
 
 
@@ -3300,7 +3338,12 @@ export function ClipperPage() {
                   captions control lives with the caption controls
                   above (directly below the Caption language
                   dropdown), not here. Batch 10: hidden with an
-                  honest note when beat sync is off. */}
+                  honest note when beat sync is off. Hidden
+                  2026-12-03 at the user's request — beat sync is
+                  permanently on (forced where the job is
+                  submitted); the toggle below is hidden. The
+                  admin-disabled note stays: when the admin turns
+                  beat sync off, the job still honours the gate. */}
               {beatSyncOff ? (
                 <div>
                   <span className="text-sm font-medium text-white">Beat sync</span>
@@ -3309,6 +3352,7 @@ export function ClipperPage() {
                   </p>
                 </div>
               ) : (
+              false && (
               <div>
                 <span className="text-sm font-medium text-white">Beat sync</span>
                 <div className="mt-2 flex items-center gap-3">
@@ -3322,14 +3366,18 @@ export function ClipperPage() {
                   </span>
                 </div>
               </div>
-              )}
+              ))}
 
 
 
               {/* Batch 6 caption safe zone — default ON. When ON,
                   captions keep clear of TikTok's right action rail
                   and the bottom bar; OFF restores full-width centred
-                  captions. */}
+                  captions. Hidden 2026-12-03 at the user's request —
+                  permanently on (forced where the job is submitted);
+                  the toggle is hidden, the code stays and can be
+                  shown again by flipping this back. */}
+              {false && (
               <div>
                 <span className="text-sm font-medium text-white">Caption safe zone</span>
                 <div className="mt-2 flex items-center gap-3">
@@ -3344,6 +3392,7 @@ export function ClipperPage() {
                   </span>
                 </div>
               </div>
+              )}
 
               {/* Batch 1 clip enhancements — all default ON. A spec saved
                   before they existed has no value; `?? true` keeps the
@@ -3351,6 +3400,15 @@ export function ClipperPage() {
               <div>
                 <span className="text-sm font-medium text-white">Clip enhancements</span>
                 <div className="mt-2 space-y-3">
+                  {/* Hidden 2026-12-03 at the user's request — Auto
+                      zoom, Face tracking, Remove silence and Remove
+                      filler words are permanently on (forced where
+                      the job is submitted); the four toggles below
+                      are hidden, the code stays and can be shown
+                      again by flipping these back. Loop-perfect
+                      stays visible: it is optional and off by
+                      default. */}
+                  {false && (
                   <div className="flex items-center gap-3">
                     <Toggle
                       checked={spec.autoZoom ?? true}
@@ -3361,6 +3419,8 @@ export function ClipperPage() {
                       Auto zoom — slow punch-in on the exciting parts
                     </span>
                   </div>
+                  )}
+                  {false && (
                   <div className="flex items-center gap-3">
                     <Toggle
                       checked={spec.faceTracking ?? true}
@@ -3371,6 +3431,8 @@ export function ClipperPage() {
                       Face tracking — keep the speaker centred as they move
                     </span>
                   </div>
+                  )}
+                  {false && (
                   <div className="flex items-center gap-3">
                     <Toggle
                       checked={spec.silenceRemoval ?? true}
@@ -3381,6 +3443,8 @@ export function ClipperPage() {
                       Remove silence — trim pauses over 0.7s, start on speech
                     </span>
                   </div>
+                  )}
+                  {false && (
                   <div className="flex items-center gap-3">
                     <Toggle
                       checked={spec.fillerRemoval ?? true}
@@ -3391,6 +3455,7 @@ export function ClipperPage() {
                       Remove filler words — cut um, uh, hmm, erm
                     </span>
                   </div>
+                  )}
                   {/* Batch 15: loop-perfect clips — the only new
                       wizard toggle in this batch (parity rule: add
                       only this one). Default OFF. */}
@@ -3408,7 +3473,13 @@ export function ClipperPage() {
                       Batch 18): Gemini rewrites the opening hook,
                       title + description per clip. Default ON; when
                       the API is unavailable the clip falls back to
-                      standard text and the job note says so. */}
+                      standard text and the job note says so. Hidden
+                      2026-12-03 at the user's request — permanently
+                      on (forced where the job is submitted); the
+                      toggle is hidden. Campaign jobs are unaffected:
+                      the worker's campaign guard still skips the
+                      rewrite unless the brief asks for it. */}
+                  {false && (
                   <div className="flex items-center gap-3">
                     <Toggle
                       checked={spec.aiHookRewrite ?? true}
@@ -3419,6 +3490,7 @@ export function ClipperPage() {
                       AI hook rewrite — Gemini rewrites the opening hook, title + description for each clip
                     </span>
                   </div>
+                  )}
                   {/* Hidden 2026-12-02 at the user's request — B-roll toggle;
                       code stays, can be shown again by flipping this back.
                       Batch 19: B-roll — free Pexels stock footage over

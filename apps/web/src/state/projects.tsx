@@ -190,6 +190,11 @@ export function defaultClipSpec(): ClipSpec {
     // keep their stored value; only a fresh job reads the setting.
     captions: captionsByDefault(),
     onScreenText: false,
+    // Permanently on since 2026-12-03 (user request): the wizard
+    // toggles for these are hidden and the submitted job forces
+    // them on — a clone or preset stored as off cannot turn them
+    // back off (see startRealProcessing in Clipper.tsx). AI hook
+    // rewrite stays under the worker's campaign guard.
     autoZoom: true,
     faceTracking: true,
     silenceRemoval: true,
@@ -206,11 +211,13 @@ export function defaultClipSpec(): ClipSpec {
     ostPosition: 'top',
     sfx: 'none',
     colourGrade: 'auto',
+    // Permanently on since 2026-12-03 (see the note above).
     beatSync: true,
     captionTranslation: 'none',
     exportRatios: ['9:16'],
     exportQuality: '720p',
     logoOverlay: false,
+    // Permanently on since 2026-12-03 (see the note above).
     captionSafeZone: true,
     ostPersistent: false,
     ostAnimation: 'none',
