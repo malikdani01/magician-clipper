@@ -1,27 +1,91 @@
-import { useEffect, useRef, useState } from 'react'
-import { Clapperboard, Download, FileVideo, FolderOpen, Pause, Play, Upload, Volume2 } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  Copy,
+  Crop,
+  Download,
+  FileVideo,
+  FlipHorizontal2,
+  FolderOpen,
+  Gauge,
+  Music,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Plus,
+  RotateCw,
+  Save,
+  Sparkles,
+  Split,
+  Sticker,
+  Trash2,
+  Type,
+  Upload,
+  Volume2,
+  X,
+} from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { EmptyState } from '../components/EmptyState'
 import { PageHeader } from '../components/PageHeader'
-import { ClipThumbnail } from '../components/ClipThumbnail'
-import { API_URL } from '../lib/api'
-import { CAPTION_STYLES, getCaptionStyle, isCaptionStyleId } from '../lib/captionStyles'
-import { downloadClip } from '../lib/jobs'
-import { createExport, downloadExport } from '../lib/exports'
-import { listProjectClips, type ProjectClipSummary } from '../lib/projects-api'
 import { formatBytes, formatDuration } from '../lib/format'
-import { useAuth } from '../state/auth'
+import {
+  blankEdit,
+  editDuration,
+  EFFECTS,
+  loadDraft,
+  newId,
+  outputSize,
+  RATIOS,
+  saveDraft,
+  segmentAt,
+  segmentTimelineLength,
+  segmentTimelineStart,
+  SPEEDS,
+  type EditorEdit,
+  type StickerOverlay,
+  type TextOverlay,
+  type VideoSegment,
+} from '../lib/editor-model'
+import { drawVideoFrame, renderEditorExport } from '../lib/editor-export'
 import {
   getProject,
   getProjectFile,
   getProjectVideoUrl,
   setProjectFile,
   useProjects,
-  type ClipSpec,
   type ProjectRecord,
 } from '../state/projects'
 
-type EditorTab = 'media' | 'transcript' | 'clips' | 'captions' | 'text' | 'brand-kit'
+type ToolTab = 'edit' | 'audio' | 'text' | 'stickers' | 'pip' | 'effects' | 'ratio'
+
+type Selection =
+  | { kind: 'segment'; id: string }
+  | { kind: 'text'; id: string }
+  | { kind: 'sticker'; id: string }
+  | { kind: 'pip'; id: string }
+  | { kind: 'music'; id: string }
+  | null
+
+const STICKERS = [
+  '🔥', '❤️', '⭐', '😂', '🎉', '👑', '💯', '✨',
+  '🙌', '😍', '🎬', '🎵', '⚡', '🌈', '💥', '🐱',
+  '🐶', '👏', '😎', '💡',
+]
+
+const TEXT_COLORS = ['#ffffff', '#facc15', '#000000', '#ef4444', '#22d3ee', '#4ade80', '#f472b6']
+
+/** Where the filmstrip frames are captured (fractions of the source). */
+const FRAME_FRACTIONS = [0.05, 0.17, 0.29, 0.41, 0.53, 0.65, 0.77, 0.89]
+
+const TOOLS: { id: ToolTab; label: string; icon: typeof Type }[] = [
+  { id: 'edit', label: 'Edit', icon: Split },
+  { id: 'audio', label: 'Audio', icon: Music },
+  { id: 'text', label: 'Text', icon: Type },
+  { id: 'stickers', label: 'Stickers', icon: Sticker },
+  { id: 'pip', label: 'PIP', icon: PictureInPicture2 },
+  { id: 'effects', label: 'Effects', icon: Sparkles },
+  { id: 'ratio', label: 'Ratio', icon: Crop },
+]
 
 /** Detail line under a project in the picker: duration/resolution,
  * plus the filename only when it names a different file than the
@@ -38,116 +102,128 @@ function pickerDetail(p: ProjectRecord): string {
   return parts.length > 0 ? parts.join(' · ') : '—'
 }
 
-const TABS: { id: EditorTab; label: string }[] = [
-  { id: 'media', label: 'Media' },
-  { id: 'transcript', label: 'Transcript' },
-  { id: 'clips', label: 'Clips' },
-  { id: 'captions', label: 'Captions' },
-  { id: 'text', label: 'Text' },
-  { id: 'brand-kit', label: 'Brand Kit' },
-]
-
-/** Render the saved clip spec as read-only text. */
-function specEntries(spec: ClipSpec): { label: string; value: string }[] {
-  const entries: { label: string; value: string }[] = [
-    { label: 'Platform', value: spec.platform },
-    { label: 'Aspect', value: spec.aspect },
-    { label: 'Clip count', value: String(spec.clipCount) },
-    {
-      label: 'Clip duration',
-      value: `${spec.durationSeconds}s (${spec.durationMode})`,
-    },
-    { label: 'Content type', value: spec.contentType },
-    { label: 'Processing mode', value: spec.processingMode },
-    { label: 'Captions', value: spec.captions ? 'On' : 'Off' },
-    { label: 'On-screen text', value: spec.onScreenText ? 'On' : 'Off' },
-  ]
-  if (spec.keywords.trim()) entries.push({ label: 'Keywords', value: spec.keywords })
-  return entries
-}
-
 /**
- * Studio Editor — redesign (same-to-same as the design collage).
- * Edits a REAL uploaded video from the in-memory project store: the
- * <video> preview, play/pause, seek, volume and start/end trim are all
- * live, and the filmstrip above the timeline shows real frames captured
- * from the attached source video. Save Draft persists the trim in this
- * browser; Preview plays the trimmed range; Export builds a ZIP of the
- * project's real generated clips. The Clips tab lists the project's
- * real server clips with downloads, and the Transcript tab shows the
- * transcribed lines burned into those clips. No fake video, no fake
- * waveform (audio analysis does not exist), no fake render.
+ * Studio Editor — CapCut-style editor (see
+ * ~/workspace/studio-editor-video/editor-spec.md).
+ *
+ * A project edit is a list of video segments (the source cut into
+ * pieces) plus text / sticker / picture-in-picture overlays and a
+ * music track, all on a multi-track timeline. The preview draws the
+ * composition to a canvas (same code as the export), overlays are
+ * HTML so they can be dragged, and Export records the composition
+ * in the browser with MediaRecorder into a real video file.
+ * Source files stay in browser memory only, as before.
  */
 export function EditorPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const { projects, updateProject } = useProjects()
-  const { token } = useAuth()
   const projectId = searchParams.get('project')
   const project = projectId ? getProject(projectId) : undefined
 
-  const [tab, setTab] = useState<EditorTab>('media')
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-
-  // Video bytes live only in memory; after a re-select we re-read the
-  // store, so bump this to re-render.
-  const [fileTick, setFileTick] = useState(0)
+  const [edit, setEdit] = useState<EditorEdit | null>(null)
+  const editRef = useRef<EditorEdit | null>(null)
+  const [tool, setTool] = useState<ToolTab>('edit')
+  const [selection, setSelection] = useState<Selection>(null)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [currentTime, setCurrentTime] = useState(0)
+  const [playhead, setPlayheadState] = useState(0)
+  const playheadRef = useRef(0)
   const [videoDuration, setVideoDuration] = useState<number | null>(null)
-  const [volume, setVolume] = useState(1)
-  const [trimStart, setTrimStart] = useState(project?.trimStartSeconds ?? 0)
-  const [trimEnd, setTrimEnd] = useState<number | null>(
-    project?.trimEndSeconds ?? null,
-  )
-  // Trim preview: while true, playback pauses at the trim end.
-  const [previewingTrim, setPreviewingTrim] = useState(false)
-  const [draftMessage, setDraftMessage] = useState<string | null>(null)
-  const [exportMessage, setExportMessage] = useState<string | null>(null)
+  const [quality, setQuality] = useState<720 | 1080>(720)
   const [exporting, setExporting] = useState(false)
-  const [downloadingClipId, setDownloadingClipId] = useState<number | null>(null)
-  // The project's real server clips (for the Clips / Transcript tabs
-  // and the Export button). Empty when the project was never synced.
-  const [projectClips, setProjectClips] = useState<ProjectClipSummary[]>([])
-  // The default caption style new jobs burn in (from /api/v1/settings).
-  const [defaultStyleId, setDefaultStyleId] = useState<string>('punchy')
-  // Real filmstrip frames captured from the attached source video.
+  const [exportProgress, setExportProgress] = useState(0)
+  const [exportMessage, setExportMessage] = useState<string | null>(null)
+  const [draftMessage, setDraftMessage] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [newText, setNewText] = useState('')
+  const [fileTick, setFileTick] = useState(0)
   const [frames, setFrames] = useState<string[]>([])
+  const [previewBox, setPreviewBox] = useState({ w: 0, h: 0 })
+
+  // Music / PIP files live in memory (never in the edit JSON).
+  const [musicFiles, setMusicFiles] = useState<Map<string, File>>(new Map())
+  const [musicUrls, setMusicUrls] = useState<Map<string, string>>(new Map())
+  const [pipFiles, setPipFiles] = useState<Map<string, File>>(new Map())
+  const [pipUrls, setPipUrls] = useState<Map<string, string>>(new Map())
+
+  const hiddenVideoRef = useRef<HTMLVideoElement>(null)
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null)
+  const previewBoxRef = useRef<HTMLDivElement>(null)
+  const timelineRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const musicInputRef = useRef<HTMLInputElement>(null)
+  const pipInputRef = useRef<HTMLInputElement>(null)
+  const musicAudioRefs = useRef(new Map<string, HTMLAudioElement>())
+  const pipVideoRefs = useRef(new Map<string, HTMLVideoElement>())
+  const exportCancelRef = useRef(false)
+
+  const fileAvailable = project ? getProjectFile(project.id) !== undefined : false
+  const videoUrl = project && fileAvailable ? getProjectVideoUrl(project.id) : undefined
+  const duration = project?.durationSeconds ?? videoDuration
+  const total = edit ? editDuration(edit) : 0
+
+  const setPlayhead = useCallback((t: number) => {
+    playheadRef.current = t
+    setPlayheadState(t)
+  }, [])
 
   useEffect(() => {
-    if (!project?.laravelId || !token) return
-    let cancelled = false
-    void (async () => {
-      const clips = await listProjectClips(project.laravelId as number)
-      if (!cancelled) setProjectClips(clips)
-    })()
+    editRef.current = edit
+  }, [edit])
+
+  // Switching projects resets the edit (and the in-memory media).
+  useEffect(() => {
+    setEdit(null)
+    setPlayhead(0)
+    setIsPlaying(false)
+    setSelection(null)
+    setMusicFiles(new Map())
+    setPipFiles(new Map())
+    setExportMessage(null)
+    setDraftMessage(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId])
+
+  // Revoke overlay media URLs when their maps are replaced.
+  useEffect(() => {
     return () => {
-      cancelled = true
+      for (const url of musicUrls.values()) URL.revokeObjectURL(url)
+      for (const url of pipUrls.values()) URL.revokeObjectURL(url)
     }
-  }, [project?.laravelId, token])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
+  // Initialise the edit once the source duration is known: restore
+  // the saved draft when it fits, else one segment = the whole video.
   useEffect(() => {
-    if (!token) return
-    let cancelled = false
-    void (async () => {
-      try {
-        const res = await fetch(`${API_URL}/settings`, {
-          headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
-        })
-        if (!res.ok) return
-        const body = (await res.json()) as { settings?: { caption_style?: unknown } }
-        if (!cancelled && isCaptionStyleId(body.settings?.caption_style)) {
-          setDefaultStyleId(body.settings.caption_style)
-        }
-      } catch {
-        // Backend unreachable — keep the 'punchy' default.
+    if (!project || edit || !duration || duration <= 0) return
+    const draft = loadDraft(project.id)
+    if (draft) {
+      const segments = draft.segments
+        .map((s) => ({
+          ...s,
+          sourceStart: Math.min(Math.max(0, s.sourceStart), duration - 0.1),
+          sourceEnd: Math.min(Math.max(s.sourceEnd, s.sourceStart + 0.1), duration),
+        }))
+        .filter((s) => s.sourceEnd > s.sourceStart)
+      if (segments.length > 0) {
+        setEdit({ ...draft, segments })
+        return
       }
-    })()
-    return () => {
-      cancelled = true
     }
-  }, [token])
+    setEdit(blankEdit(duration))
+  }, [project, edit, duration])
+
+  // Measure the preview box (overlay font sizes are fractions of it).
+  useEffect(() => {
+    const el = previewBoxRef.current
+    if (!el) return
+    const update = () => setPreviewBox({ w: el.clientWidth, h: el.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [edit?.ratio, projectId])
 
   // Capture real frames from the attached source video for the
   // filmstrip: a hidden video element seeks through the file and each
@@ -167,7 +243,7 @@ export function EditorPage() {
     offscreen.preload = 'auto'
     offscreen.src = url
     const captured: string[] = []
-    const fractions = [0.05, 0.17, 0.29, 0.41, 0.53, 0.65, 0.77, 0.89]
+    const fractions = FRAME_FRACTIONS
     let index = 0
     const canvas = document.createElement('canvas')
     canvas.width = 160
@@ -199,113 +275,610 @@ export function EditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, fileTick])
 
-  const fileAvailable = project ? getProjectFile(project.id) !== undefined : false
-  const videoUrl = project && fileAvailable ? getProjectVideoUrl(project.id) : undefined
-  const duration = project?.durationSeconds ?? videoDuration
-  const effectiveEnd = trimEnd ?? duration ?? 0
-  const trimmedLength = Math.max(0, effectiveEnd - trimStart)
-  const defaultStyle = getCaptionStyle(defaultStyleId)
-
-  function saveDraft() {
-    if (!project) return
-    updateProject(project.id, {
-      trimStartSeconds: trimStart,
-      trimEndSeconds: effectiveEnd,
-    })
-    setDraftMessage(
-      `Draft saved in this browser — trim ${formatDuration(trimStart)} – ${formatDuration(effectiveEnd)} kept for this project.`,
-    )
-  }
-
-  function previewTrim() {
-    const video = videoRef.current
-    if (!video || !duration) return
-    setPreviewingTrim(true)
-    video.currentTime = trimStart
-    setCurrentTime(trimStart)
-    void video.play()
-  }
-
-  async function exportProject() {
-    if (!project?.laravelId || projectClips.length === 0) return
-    setExportMessage(null)
-    setExporting(true)
-    const created = await createExport(project.laravelId)
-    if (!created.ok) {
-      setExportMessage(created.error)
-      setExporting(false)
+  // Size the preview canvas to the chosen ratio (720p long edge) and
+  // draw the current frame.
+  const drawPreview = useCallback(() => {
+    const canvas = previewCanvasRef.current
+    const v = hiddenVideoRef.current
+    const e = editRef.current
+    if (!canvas || !v || !e) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const totalDur = editDuration(e)
+    if (totalDur <= 0) return
+    const active = segmentAt(e, Math.min(playheadRef.current, Math.max(0, totalDur - 0.001)))
+    if (!active) {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
       return
     }
-    const result = await downloadExport(created.export)
-    setExporting(false)
-    setExportMessage(
-      result.ok
-        ? `Export ready — ${projectClips.length} clip${projectClips.length === 1 ? '' : 's'} downloaded as a ZIP.`
-        : result.error,
+    const segStart = segmentTimelineStart(e, active.index)
+    drawVideoFrame(
+      ctx,
+      v,
+      active.segment,
+      Math.max(0, playheadRef.current - segStart),
+      segmentTimelineLength(active.segment),
+      canvas.width,
+      canvas.height,
+    )
+  }, [])
+
+  useEffect(() => {
+    const canvas = previewCanvasRef.current
+    const v = hiddenVideoRef.current
+    if (!canvas || !edit) return
+    const vw = (v?.videoWidth || project?.width || 640) as number
+    const vh = (v?.videoHeight || project?.height || 360) as number
+    const size = outputSize(edit.ratio, 720, vw, vh)
+    canvas.width = size.width
+    canvas.height = size.height
+    drawPreview()
+  }, [edit?.ratio, videoDuration, fileTick, project?.id, drawPreview])
+
+  // Redraw the preview frame when the edit or playhead changes while paused.
+  useEffect(() => {
+    if (!isPlaying) drawPreview()
+  }, [edit, playhead, isPlaying, drawPreview])
+
+  const pauseOverlayMedia = useCallback(() => {
+    for (const el of musicAudioRefs.current.values()) el.pause()
+    for (const el of pipVideoRefs.current.values()) el.pause()
+  }, [])
+
+  /** Keep music + PIP elements in sync with the timeline position. */
+  const syncOverlayMedia = useCallback((t: number) => {
+    const e = editRef.current
+    if (!e) return
+    for (const track of e.music) {
+      const el = musicAudioRefs.current.get(track.id)
+      if (!el) continue
+      const inside = t >= track.start && t < track.start + track.duration
+      if (inside) {
+        const want = track.sourceOffset + (t - track.start)
+        if (el.paused) {
+          if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want
+          el.volume = track.volume
+          void el.play().catch(() => undefined)
+        } else if (Math.abs(el.currentTime - want) > 0.4) {
+          el.currentTime = want
+        }
+      } else if (!el.paused) {
+        el.pause()
+      }
+    }
+    for (const pip of e.pips) {
+      const el = pipVideoRefs.current.get(pip.id)
+      if (!el) continue
+      const inside = t >= pip.start && t < pip.start + pip.duration
+      if (inside) {
+        const want = t - pip.start
+        if (el.paused) {
+          if (Math.abs(el.currentTime - want) > 0.3) el.currentTime = want
+          void el.play().catch(() => undefined)
+        } else if (Math.abs(el.currentTime - want) > 0.4) {
+          el.currentTime = want
+        }
+      } else if (!el.paused) {
+        el.pause()
+      }
+    }
+  }, [])
+
+  // Playback engine: the playhead is driven by the video clock, so
+  // picture and timeline never drift apart. Segment changes seek the
+  // video to the next piece and apply its speed / volume.
+  useEffect(() => {
+    if (!isPlaying) return
+    let raf = 0
+    const tick = () => {
+      const v = hiddenVideoRef.current
+      const e = editRef.current
+      if (!v || !e) return
+      const totalDur = editDuration(e)
+      const ph = playheadRef.current
+      const active = segmentAt(e, Math.min(ph, Math.max(0, totalDur - 0.001)))
+      if (!active) {
+        setIsPlaying(false)
+        setPlayhead(totalDur)
+        v.pause()
+        pauseOverlayMedia()
+        return
+      }
+      const segStart = segmentTimelineStart(e, active.index)
+      const mapped =
+        active.segment.sourceStart + Math.max(0, ph - segStart) * active.segment.speed
+      if (v.paused) {
+        v.playbackRate = active.segment.speed
+        v.volume = active.segment.volume
+        void v.play().catch(() => undefined)
+      } else if (Math.abs(v.currentTime - mapped) > 0.35) {
+        v.currentTime = mapped
+      }
+      const next =
+        segStart +
+        Math.max(0, v.currentTime - active.segment.sourceStart) / active.segment.speed
+      if (next >= totalDur - 0.02) {
+        setPlayhead(totalDur)
+        setIsPlaying(false)
+        v.pause()
+        pauseOverlayMedia()
+        return
+      }
+      if (Math.abs(next - playheadRef.current) >= 0.04) setPlayhead(next)
+      drawPreview()
+      syncOverlayMedia(next)
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying])
+
+  const patchEdit = useCallback((fn: (prev: EditorEdit) => EditorEdit) => {
+    setEdit((prev) => (prev ? fn(prev) : prev))
+  }, [])
+
+  const seekTo = useCallback(
+    (t: number) => {
+      const e = editRef.current
+      const v = hiddenVideoRef.current
+      if (!e || !v) return
+      const totalDur = editDuration(e)
+      const clamped = Math.min(Math.max(0, t), totalDur)
+      setPlayhead(clamped)
+      const active = segmentAt(e, Math.min(clamped, Math.max(0, totalDur - 0.001)))
+      if (active) {
+        const mapped =
+          active.segment.sourceStart +
+          Math.max(0, clamped - segmentTimelineStart(e, active.index)) * active.segment.speed
+        v.playbackRate = active.segment.speed
+        v.volume = active.segment.volume
+        if (Math.abs(v.currentTime - mapped) > 0.05) v.currentTime = mapped
+        drawPreview()
+      }
+      if (!isPlaying) pauseOverlayMedia()
+    },
+    [drawPreview, isPlaying, pauseOverlayMedia, setPlayhead],
+  )
+
+  const togglePlay = () => {
+    const v = hiddenVideoRef.current
+    const e = editRef.current
+    if (!v || !e) return
+    if (isPlaying) {
+      v.pause()
+      setIsPlaying(false)
+      pauseOverlayMedia()
+      return
+    }
+    const totalDur = editDuration(e)
+    if (playheadRef.current >= totalDur - 0.05) setPlayhead(0)
+    const active = segmentAt(e, Math.min(playheadRef.current, Math.max(0, totalDur - 0.001)))
+    if (!active) return
+    const segStart = segmentTimelineStart(e, active.index)
+    v.currentTime =
+      active.segment.sourceStart +
+      Math.max(0, playheadRef.current - segStart) * active.segment.speed
+    v.playbackRate = active.segment.speed
+    v.volume = active.segment.volume
+    void v.play().catch(() => undefined)
+    setIsPlaying(true)
+  }
+
+  const selectedSegment =
+    edit && selection?.kind === 'segment'
+      ? edit.segments.find((s) => s.id === selection.id)
+      : undefined
+  const selectedText =
+    edit && selection?.kind === 'text'
+      ? edit.texts.find((t) => t.id === selection.id)
+      : undefined
+  const selectedSticker =
+    edit && selection?.kind === 'sticker'
+      ? edit.stickers.find((s) => s.id === selection.id)
+      : undefined
+  const selectedPip =
+    edit && selection?.kind === 'pip'
+      ? edit.pips.find((p) => p.id === selection.id)
+      : undefined
+
+  function splitAtPlayhead() {
+    const e = editRef.current
+    if (!e) return
+    const totalDur = editDuration(e)
+    const active = segmentAt(e, Math.min(playheadRef.current, Math.max(0, totalDur - 0.001)))
+    if (!active) return
+    const seg = active.segment
+    const cutSource =
+      seg.sourceStart +
+      Math.max(0, playheadRef.current - segmentTimelineStart(e, active.index)) * seg.speed
+    if (cutSource - seg.sourceStart < 0.15 || seg.sourceEnd - cutSource < 0.15) {
+      setNotice('Move the playhead a little away from the edge to split here.')
+      return
+    }
+    const second: (typeof e.segments)[number] = { ...seg, id: newId(), sourceStart: cutSource }
+    const first: (typeof e.segments)[number] = { ...seg, sourceEnd: cutSource }
+    patchEdit((prev) => ({
+      ...prev,
+      segments: prev.segments.flatMap((s) => (s.id === seg.id ? [first, second] : [s])),
+    }))
+    setSelection({ kind: 'segment', id: second.id })
+    setNotice(null)
+  }
+
+  function deleteSelectedSegment() {
+    const e = editRef.current
+    if (!e || !selectedSegment) return
+    if (e.segments.length <= 1) {
+      setNotice('Keep at least one piece of the video — trim it instead of deleting it.')
+      return
+    }
+    patchEdit((prev) => ({
+      ...prev,
+      segments: prev.segments.filter((s) => s.id !== selectedSegment.id),
+    }))
+    setSelection(null)
+    setPlayhead(Math.min(playheadRef.current, Math.max(0, editDuration(e) - 0.1)))
+  }
+
+  function duplicateSelectedSegment() {
+    if (!selectedSegment) return
+    const copy = { ...selectedSegment, id: newId() }
+    patchEdit((prev) => ({
+      ...prev,
+      segments: prev.segments.flatMap((s) => (s.id === selectedSegment.id ? [s, copy] : [s])),
+    }))
+    setSelection({ kind: 'segment', id: copy.id })
+  }
+
+  function patchSelectedSegment(patch: Partial<VideoSegment>) {
+    if (!selectedSegment) return
+    patchEdit((prev) => ({
+      ...prev,
+      segments: prev.segments.map((s) => (s.id === selectedSegment.id ? { ...s, ...patch } : s)),
+    }))
+  }
+
+  function addText() {
+    const text = newText.trim()
+    if (!text || !edit) return
+    const overlay = {
+      id: newId(),
+      text,
+      start: Math.min(playheadRef.current, Math.max(0, total - 3)),
+      duration: Math.min(3, Math.max(0.5, total - Math.min(playheadRef.current, Math.max(0, total - 3)))),
+      x: 0.5,
+      y: 0.82,
+      size: 0.07,
+      color: '#ffffff',
+      bold: true,
+    }
+    patchEdit((prev) => ({ ...prev, texts: [...prev.texts, overlay] }))
+    setSelection({ kind: 'text', id: overlay.id })
+    setTool('text')
+    setNewText('')
+  }
+
+  function patchSelectedText(patch: Partial<TextOverlay>) {
+    if (!selectedText) return
+    patchEdit((prev) => ({
+      ...prev,
+      texts: prev.texts.map((t) => (t.id === selectedText.id ? { ...t, ...patch } : t)),
+    }))
+  }
+
+  function addSticker(glyph: string) {
+    if (!edit) return
+    const overlay = {
+      id: newId(),
+      glyph,
+      start: Math.min(playheadRef.current, Math.max(0, total - 3)),
+      duration: Math.min(3, Math.max(0.5, total - Math.min(playheadRef.current, Math.max(0, total - 3)))),
+      x: 0.5,
+      y: 0.35,
+      scale: 1,
+    }
+    patchEdit((prev) => ({ ...prev, stickers: [...prev.stickers, overlay] }))
+    setSelection({ kind: 'sticker', id: overlay.id })
+  }
+
+  function patchSelectedSticker(patch: Partial<StickerOverlay>) {
+    if (!selectedSticker) return
+    patchEdit((prev) => ({
+      ...prev,
+      stickers: prev.stickers.map((s) => (s.id === selectedSticker.id ? { ...s, ...patch } : s)),
+    }))
+  }
+
+  function deleteSelectedOverlay() {
+    if (!selection) return
+    if (selection.kind === 'text') {
+      patchEdit((prev) => ({ ...prev, texts: prev.texts.filter((t) => t.id !== selection.id) }))
+    } else if (selection.kind === 'sticker') {
+      patchEdit((prev) => ({ ...prev, stickers: prev.stickers.filter((s) => s.id !== selection.id) }))
+    } else if (selection.kind === 'pip') {
+      const id = selection.id
+      patchEdit((prev) => ({ ...prev, pips: prev.pips.filter((p) => p.id !== id) }))
+      setPipFiles((prev) => {
+        const next = new Map(prev)
+        next.delete(id)
+        return next
+      })
+      setPipUrls((prev) => {
+        const next = new Map(prev)
+        const url = next.get(id)
+        if (url) URL.revokeObjectURL(url)
+        next.delete(id)
+        return next
+      })
+    } else if (selection.kind === 'music') {
+      const id = selection.id
+      patchEdit((prev) => ({ ...prev, music: prev.music.filter((m) => m.id !== id) }))
+      setMusicFiles((prev) => {
+        const next = new Map(prev)
+        next.delete(id)
+        return next
+      })
+      setMusicUrls((prev) => {
+        const next = new Map(prev)
+        const url = next.get(id)
+        if (url) URL.revokeObjectURL(url)
+        next.delete(id)
+        return next
+      })
+    }
+    setSelection(null)
+  }
+
+  function addMusicFile(file: File | undefined) {
+    if (!file || !edit) return
+    const id = newId()
+    const url = URL.createObjectURL(file)
+    setMusicFiles((prev) => new Map(prev).set(id, file))
+    setMusicUrls((prev) => new Map(prev).set(id, url))
+    const track = {
+      id,
+      name: file.name.replace(/\.[^.]+$/, ''),
+      start: 0,
+      duration: total,
+      sourceOffset: 0,
+      volume: 0.6,
+    }
+    patchEdit((prev) => ({ ...prev, music: [...prev.music, track] }))
+    setSelection({ kind: 'music', id })
+  }
+
+  function addPipFile(file: File | undefined) {
+    if (!file || !edit) return
+    const id = newId()
+    const url = URL.createObjectURL(file)
+    setPipFiles((prev) => new Map(prev).set(id, file))
+    setPipUrls((prev) => new Map(prev).set(id, url))
+    const overlay = {
+      id,
+      start: Math.min(playheadRef.current, Math.max(0, total - 3)),
+      duration: Math.min(3, Math.max(0.5, total - Math.min(playheadRef.current, Math.max(0, total - 3)))),
+      x: 0.62,
+      y: 0.05,
+      w: 0.32,
+    }
+    patchEdit((prev) => ({ ...prev, pips: [...prev.pips, overlay] }))
+    setSelection({ kind: 'pip', id })
+    setTool('pip')
+  }
+
+  function saveDraftEdit() {
+    if (!project || !edit) return
+    saveDraft(project.id, edit)
+    const first = edit.segments[0]
+    const last = edit.segments[edit.segments.length - 1]
+    updateProject(project.id, {
+      trimStartSeconds: first.sourceStart,
+      trimEndSeconds: last.sourceEnd,
+    })
+    setDraftMessage(
+      `Draft saved in this browser — ${edit.segments.length} video piece${edit.segments.length === 1 ? '' : 's'}, ${edit.texts.length} text, ${edit.stickers.length} stickers, ${edit.pips.length} picture-in-picture, ${edit.music.length} music.`,
     )
   }
 
-  async function downloadProjectClip(clip: ProjectClipSummary) {
-    setDownloadingClipId(clip.id)
-    const result = await downloadClip({
-      id: clip.id,
-      title: clip.title,
-      status: 'ready',
-      start_seconds: null,
-      end_seconds: null,
-      duration_seconds: clip.duration_seconds,
-      aspect_ratio: null,
-      file_size_bytes: clip.file_size_bytes,
-      score: clip.score,
-      reason: null,
-      score_breakdown: null,
-      transcript_excerpt: clip.transcript_excerpt,
-      download_url: `${API_URL}/clips/${clip.id}/download`,
-      thumbnail_path: clip.thumbnail_path,
-      thumbnail_candidates: null,
-      is_favourite: false,
-      caption_style: clip.caption_style ?? null,
-      created_at: '',
+  async function exportEdit() {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    if (!project || !sourceFile || !edit || exporting) return
+    exportCancelRef.current = false
+    setExporting(true)
+    setExportProgress(0)
+    setExportMessage(null)
+    setNotice(null)
+    const result = await renderEditorExport({
+      sourceFile,
+      edit,
+      quality,
+      musicFiles,
+      pipFiles,
+      onProgress: (elapsed, totalSeconds) =>
+        setExportProgress(totalSeconds > 0 ? elapsed / totalSeconds : 0),
+      isCancelled: () => exportCancelRef.current,
     })
-    setDownloadingClipId(null)
-    if (!result.ok) setExportMessage(result.error)
-  }
-
-  const togglePlay = () => {
-    const video = videoRef.current
-    if (!video) return
-    if (video.paused) void video.play()
-    else video.pause()
-  }
-
-  const seekTo = (seconds: number) => {
-    const video = videoRef.current
-    if (!video || !duration) return
-    const clamped = Math.min(Math.max(0, seconds), duration)
-    video.currentTime = clamped
-    setCurrentTime(clamped)
-  }
-
-  const clampTrimStart = (value: number) => {
-    if (!duration) return
-    setTrimStart(Math.min(Math.max(0, value), Math.max(0, effectiveEnd - 0.1)))
-  }
-
-  const clampTrimEnd = (value: number) => {
-    if (!duration) return
-    setTrimEnd(Math.min(Math.max(trimStart + 0.1, value), duration))
+    setExporting(false)
+    if (result.ok) {
+      const url = URL.createObjectURL(result.blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `magician-clipper-edit.${result.container === 'mp4' ? 'mp4' : 'webm'}`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000)
+      setExportMessage(
+        `Export ready — ${result.container === 'mp4' ? 'MP4' : 'WebM'} downloaded ` +
+          `(${result.seconds.toFixed(0)}s, ${(result.blob.size / 1048576).toFixed(1)} MB). ` +
+          `This browser records ${result.container === 'mp4' ? 'MP4' : 'WebM'}; the picture, text, stickers and music are all burned in.`,
+      )
+    } else if (result.cancelled) {
+      setExportMessage('Export cancelled — nothing was downloaded.')
+    } else {
+      setExportMessage(`Export failed: ${result.error}`)
+    }
   }
 
   const handleReselect = (file: File | undefined) => {
     if (!file || !project) return
     setProjectFile(project.id, file)
     setFileTick((t) => t + 1)
-    setCurrentTime(0)
-    setTrimStart(0)
-    setTrimEnd(null)
+    setPlayhead(0)
   }
 
-  const spec = project?.spec ? specEntries(project.spec) : []
+  /** Drag a text / sticker / PIP overlay around the preview. */
+  const onOverlayPointerDown = (
+    kind: 'text' | 'sticker' | 'pip',
+    id: string,
+    e: React.PointerEvent,
+  ) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    e.preventDefault()
+    e.stopPropagation()
+    const box = previewBoxRef.current
+    const current = editRef.current
+    if (!box || !current) return
+    const rect = box.getBoundingClientRect()
+    const startX = e.clientX
+    const startY = e.clientY
+    const orig =
+      kind === 'text'
+        ? current.texts.find((t) => t.id === id)
+        : kind === 'sticker'
+          ? current.stickers.find((s) => s.id === id)
+          : current.pips.find((p) => p.id === id)
+    if (!orig) return
+    const origX = orig.x
+    const origY = orig.y
+    const move = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / rect.width
+      const dy = (ev.clientY - startY) / rect.height
+      const nx = origX + dx
+      const ny = origY + dy
+      setEdit((prev) => {
+        if (!prev) return prev
+        if (kind === 'text') {
+          return {
+            ...prev,
+            texts: prev.texts.map((t) =>
+              t.id === id
+                ? { ...t, x: Math.min(0.95, Math.max(0.05, nx)), y: Math.min(0.95, Math.max(0.05, ny)) }
+                : t,
+            ),
+          }
+        }
+        if (kind === 'sticker') {
+          return {
+            ...prev,
+            stickers: prev.stickers.map((s) =>
+              s.id === id
+                ? { ...s, x: Math.min(0.95, Math.max(0.05, nx)), y: Math.min(0.95, Math.max(0.05, ny)) }
+                : s,
+            ),
+          }
+        }
+        const pip = prev.pips.find((p) => p.id === id)
+        const w = pip?.w ?? 0.32
+        return {
+          ...prev,
+          pips: prev.pips.map((p) =>
+            p.id === id
+              ? { ...p, x: Math.min(1 - w, Math.max(0, nx)), y: Math.min(0.95, Math.max(0, ny)) }
+              : p,
+          ),
+        }
+      })
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    setSelection({ kind, id })
+  }
+
+  /** Drag an overlay / music block along the timeline. */
+  const onBlockPointerDown = (
+    kind: 'text' | 'sticker' | 'pip' | 'music',
+    id: string,
+    e: React.PointerEvent,
+  ) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return
+    e.preventDefault()
+    e.stopPropagation()
+    const track = timelineRef.current
+    const current = editRef.current
+    if (!track || !current) return
+    const rect = track.getBoundingClientRect()
+    const totalDur = editDuration(current)
+    if (totalDur <= 0 || rect.width <= 0) return
+    const startX = e.clientX
+    const orig =
+      kind === 'text'
+        ? current.texts.find((t) => t.id === id)?.start ?? 0
+        : kind === 'sticker'
+          ? current.stickers.find((s) => s.id === id)?.start ?? 0
+          : kind === 'pip'
+            ? current.pips.find((p) => p.id === id)?.start ?? 0
+            : current.music.find((m) => m.id === id)?.start ?? 0
+    const dur =
+      kind === 'text'
+        ? current.texts.find((t) => t.id === id)?.duration ?? 0
+        : kind === 'sticker'
+          ? current.stickers.find((s) => s.id === id)?.duration ?? 0
+          : kind === 'pip'
+            ? current.pips.find((p) => p.id === id)?.duration ?? 0
+            : current.music.find((m) => m.id === id)?.duration ?? 0
+    const move = (ev: PointerEvent) => {
+      const dt = ((ev.clientX - startX) / rect.width) * totalDur
+      const next = Math.min(Math.max(0, orig + dt), Math.max(0, totalDur - dur))
+      setEdit((prev) => {
+        if (!prev) return prev
+        if (kind === 'text') {
+          return { ...prev, texts: prev.texts.map((t) => (t.id === id ? { ...t, start: next } : t)) }
+        }
+        if (kind === 'sticker') {
+          return { ...prev, stickers: prev.stickers.map((s) => (s.id === id ? { ...s, start: next } : s)) }
+        }
+        if (kind === 'pip') {
+          return { ...prev, pips: prev.pips.map((p) => (p.id === id ? { ...p, start: next } : p)) }
+        }
+        return { ...prev, music: prev.music.map((m) => (m.id === id ? { ...m, start: next } : m)) }
+      })
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    setSelection({ kind, id })
+  }
+
+  const sourceW = project?.width ?? 640
+  const sourceH = project?.height ?? 360
+  const previewAspect =
+    !edit || edit.ratio === 'original'
+      ? `${sourceW} / ${sourceH}`
+      : edit.ratio === '9:16'
+        ? '9 / 16'
+        : edit.ratio === '1:1'
+          ? '1 / 1'
+          : edit.ratio === '4:5'
+            ? '4 / 5'
+            : '4 / 3'
+  const previewMaxWidth =
+    !edit || edit.ratio === 'original' || edit.ratio === '4:3'
+      ? 760
+      : edit.ratio === '9:16'
+        ? 380
+        : 520
+
+  const rulerMarks = total > 0 ? [0, 0.25, 0.5, 0.75, 1] : []
 
   return (
     <div>
@@ -315,43 +888,53 @@ export function EditorPage() {
           project ? `Editing: ${project.title}` : 'Edit, customize and perfect your clips.'
         }
         actions={
-          <>
-            <button
-              type="button"
-              onClick={saveDraft}
-              className="btn-ghost"
-            >
-              Save Draft
-            </button>
-            <button
-              type="button"
-              onClick={previewTrim}
-              disabled={!videoUrl || !duration}
-              title={
-                !videoUrl
-                  ? 'Re-select the source file to preview the trim'
-                  : 'Play the trimmed range'
-              }
-              className="btn-ghost disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Preview
-            </button>
-            <button
-              type="button"
-              onClick={() => void exportProject()}
-              disabled={!project?.laravelId || projectClips.length === 0 || exporting}
-              title={
-                !project?.laravelId
-                  ? 'This project has not been synced to the server yet'
-                  : projectClips.length === 0
-                    ? 'No generated clips to export yet — create a job first'
-                    : 'Build a ZIP of this project’s generated clips and download it'
-              }
-              className="rounded-xl btn-aurora px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {exporting ? 'Preparing…' : 'Export'}
-            </button>
-          </>
+          project && edit ? (
+            <>
+              <span className="flex items-center rounded-xl border border-ink-border bg-ink-panel p-1" role="group" aria-label="Export quality">
+                {([720, 1080] as const).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setQuality(q)}
+                    aria-pressed={quality === q}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                      quality === q ? 'bg-brand text-white' : 'text-[var(--color-text-muted)]'
+                    }`}
+                  >
+                    {q}p
+                  </button>
+                ))}
+              </span>
+              <button type="button" onClick={saveDraftEdit} className="btn-ghost">
+                <Save className="h-4 w-4" /> Save Draft
+              </button>
+              {exporting ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportCancelRef.current = true
+                  }}
+                  className="btn-ghost"
+                >
+                  <X className="h-4 w-4" /> Cancel export
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void exportEdit()}
+                  disabled={!videoUrl || !edit}
+                  title={
+                    !videoUrl
+                      ? 'Re-select the source file to export'
+                      : 'Render the edit in this browser and download the video file'
+                  }
+                  className="rounded-xl btn-aurora px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Download className="h-4 w-4" /> Export
+                </button>
+              )}
+            </>
+          ) : undefined
         }
       />
       {draftMessage ? (
@@ -364,8 +947,26 @@ export function EditorPage() {
           {exportMessage}
         </p>
       ) : null}
+      {notice ? (
+        <p className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          {notice}
+        </p>
+      ) : null}
+      {exporting ? (
+        <div className="mb-4 rounded-xl border border-ink-border bg-ink-panel px-4 py-3">
+          <p className="text-sm text-white">
+            Recording export… {Math.round(exportProgress * 100)}% — keep this tab open and
+            visible until it finishes.
+          </p>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-ink-panel2">
+            <div
+              className="h-full rounded-full bg-brand transition-all"
+              style={{ width: `${Math.round(exportProgress * 100)}%` }}
+            />
+          </div>
+        </div>
+      ) : null}
 
-      {/* No project chosen: pick one for real. */}
       {!projectId ? (
         projects.length === 0 ? (
           <EmptyState
@@ -425,567 +1026,963 @@ export function EditorPage() {
             </Link>
           }
         />
+      ) : !edit ? (
+        <div className="panel-royal p-6">
+          <p className="text-sm text-[var(--color-text-muted)]">Loading the editor…</p>
+        </div>
+      ) : !fileAvailable || !videoUrl ? (
+        <EmptyState
+          title="Source file is not in this browser session"
+          description="Source file is not in this browser session — re-select the original file to edit. Video files are kept in memory only and do not survive a page reload."
+          icon={<FileVideo className="h-7 w-7" />}
+          action={
+            <>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
+              >
+                <Upload className="h-4 w-4" /> Re-select original file
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={(e) => handleReselect(e.target.files?.[0])}
+              />
+            </>
+          }
+        />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-4">
-          <div className="lg:col-span-1">
-            <div className="flex flex-col gap-1 rounded-2xl border border-ink-border bg-ink-panel p-3" role="tablist" aria-label="Editor panels">
-              {TABS.map((t) => (
+        <div>
+          {/* Hidden media elements: the source video drives the
+              preview canvas and the export render; music plays here
+              so it stays in sync with the timeline. */}
+          <video
+            ref={hiddenVideoRef}
+            src={videoUrl}
+            preload="auto"
+            playsInline
+            className="pointer-events-none absolute h-1 w-1 opacity-0"
+            onLoadedMetadata={(e) => {
+              const d = e.currentTarget.duration
+              if (Number.isFinite(d)) setVideoDuration(d)
+            }}
+            onSeeked={() => drawPreview()}
+            onLoadedData={() => drawPreview()}
+          />
+          {edit.music.map((track) => (
+            <audio
+              key={track.id}
+              ref={(el) => {
+                if (el) musicAudioRefs.current.set(track.id, el)
+                else musicAudioRefs.current.delete(track.id)
+              }}
+              src={musicUrls.get(track.id)}
+              preload="auto"
+            />
+          ))}
+          <p className="mb-3 text-xs text-[var(--color-text-muted)]">
+            {project.fileName} · {formatBytes(project.fileSize)}
+            {duration != null ? ` · ${formatDuration(duration)}` : ''}
+            {project.width && project.height ? ` · ${project.width}×${project.height}` : ''} ·{' '}
+            {edit.segments.length} video piece{edit.segments.length === 1 ? '' : 's'} · timeline{' '}
+            {formatDuration(total)}
+          </p>
+
+          {/* Preview — the canvas draws the composition (same code as
+              the export); overlays are HTML so they can be dragged. */}
+          <div
+            ref={previewBoxRef}
+            className="relative mx-auto overflow-hidden rounded-xl bg-black"
+            style={{ aspectRatio: previewAspect, maxWidth: previewMaxWidth }}
+          >
+            <canvas ref={previewCanvasRef} className="absolute inset-0 h-full w-full" />
+            {edit.texts.map((t) => {
+              const active = playhead >= t.start && playhead < t.start + t.duration
+              return (
+                <div
+                  key={t.id}
+                  role="button"
+                  aria-label={`Text overlay: ${t.text}`}
+                  onPointerDown={(e) => onOverlayPointerDown('text', t.id, e)}
+                  onClick={() => setSelection({ kind: 'text', id: t.id })}
+                  className={`absolute max-w-[90%] cursor-move whitespace-nowrap rounded px-1 ${
+                    selection?.kind === 'text' && selection.id === t.id
+                      ? 'ring-2 ring-white'
+                      : ''
+                  }`}
+                  style={{
+                    left: `${t.x * 100}%`,
+                    top: `${t.y * 100}%`,
+                    transform: 'translate(-50%, -50%)',
+                    fontSize: Math.max(12, t.size * previewBox.h),
+                    color: t.color,
+                    fontWeight: t.bold ? 700 : 400,
+                    textShadow: '0 2px 6px rgba(0,0,0,0.85)',
+                    visibility: active ? 'visible' : 'hidden',
+                    touchAction: 'none',
+                  }}
+                >
+                  {t.text}
+                </div>
+              )
+            })}
+            {edit.stickers.map((s) => {
+              const active = playhead >= s.start && playhead < s.start + s.duration
+              return (
+                <div
+                  key={s.id}
+                  role="button"
+                  aria-label={`Sticker: ${s.glyph}`}
+                  onPointerDown={(e) => onOverlayPointerDown('sticker', s.id, e)}
+                  onClick={() => setSelection({ kind: 'sticker', id: s.id })}
+                  className={`absolute cursor-move rounded px-1 leading-none ${
+                    selection?.kind === 'sticker' && selection.id === s.id
+                      ? 'ring-2 ring-white'
+                      : ''
+                  }`}
+                  style={{
+                    left: `${s.x * 100}%`,
+                    top: `${s.y * 100}%`,
+                    transform: 'translate(-50%, -50%)',
+                    fontSize: Math.max(16, 0.14 * previewBox.h * s.scale),
+                    visibility: active ? 'visible' : 'hidden',
+                    touchAction: 'none',
+                  }}
+                >
+                  {s.glyph}
+                </div>
+              )
+            })}
+            {edit.pips.map((p) => {
+              const active = playhead >= p.start && playhead < p.start + p.duration
+              const url = pipUrls.get(p.id)
+              return (
+                <div
+                  key={p.id}
+                  role="button"
+                  aria-label="Picture-in-picture video"
+                  onPointerDown={(e) => onOverlayPointerDown('pip', p.id, e)}
+                  onClick={() => setSelection({ kind: 'pip', id: p.id })}
+                  className={`absolute cursor-move overflow-hidden rounded-lg ${
+                    selection?.kind === 'pip' && selection.id === p.id
+                      ? 'ring-2 ring-white'
+                      : 'ring-1 ring-white/40'
+                  }`}
+                  style={{
+                    left: `${p.x * 100}%`,
+                    top: `${p.y * 100}%`,
+                    width: `${p.w * 100}%`,
+                    visibility: active ? 'visible' : 'hidden',
+                    touchAction: 'none',
+                  }}
+                >
+                  {url ? (
+                    <video
+                      ref={(el) => {
+                        if (el) pipVideoRefs.current.set(p.id, el)
+                        else pipVideoRefs.current.delete(p.id)
+                      }}
+                      src={url}
+                      muted
+                      playsInline
+                      preload="auto"
+                      className="pointer-events-none block h-auto w-full bg-black"
+                    />
+                  ) : null}
+                </div>
+              )
+            })}
+            {!isPlaying ? (
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label="Play"
+                className="absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white"
+              >
+                <Play className="h-7 w-7" />
+              </button>
+            ) : null}
+          </div>
+
+          {/* Transport */}
+          <div className="mx-auto mt-4 flex max-w-3xl items-center gap-3">
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand text-white"
+            >
+              {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
+            </button>
+            <span className="shrink-0 text-xs text-white tabular-nums">
+              {formatDuration(playhead)} / {formatDuration(total)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={total}
+              step={0.1}
+              value={Math.min(playhead, total)}
+              disabled={total <= 0}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              aria-label="Seek"
+              className="w-full accent-[#7C3AED]"
+            />
+          </div>
+
+          {/* Timeline */}
+          <div ref={timelineRef} className="relative mt-6 select-none">
+            <div
+              role="slider"
+              aria-label="Timeline ruler — click to seek"
+              aria-valuemin={0}
+              aria-valuemax={total}
+              aria-valuenow={Math.round(playhead)}
+              tabIndex={0}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect()
+                const frac = Math.min(Math.max(0, (e.clientX - rect.left) / rect.width), 1)
+                seekTo(frac * total)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') seekTo(playhead - 1)
+                if (e.key === 'ArrowRight') seekTo(playhead + 1)
+              }}
+              className="relative h-6 cursor-pointer rounded-lg bg-ink-panel2"
+            >
+              {rulerMarks.map((f) => (
+                <span
+                  key={f}
+                  className="absolute top-1 text-[10px] text-[var(--color-text-muted)] tabular-nums"
+                  style={{ left: `${f * 100}%`, transform: 'translateX(-50%)' }}
+                >
+                  {formatDuration(total * f)}
+                </span>
+              ))}
+            </div>
+
+            <p className="mt-3 text-[11px] font-medium text-[var(--color-text-muted)]">Video</p>
+            <div className="relative mt-1 h-14 rounded-lg bg-ink-panel2">
+              {edit.segments.map((seg, i) => {
+                const start = segmentTimelineStart(edit, i)
+                const len = segmentTimelineLength(seg)
+                const left = total > 0 ? (start / total) * 100 : 0
+                const width = total > 0 ? (len / total) * 100 : 0
+                const segFrames = frames
+                  .filter((_, fi) => {
+                    const t = (duration ?? 0) * FRAME_FRACTIONS[fi]
+                    return t >= seg.sourceStart && t <= seg.sourceEnd
+                  })
+                  .slice(0, 4)
+                const selected = selection?.kind === 'segment' && selection.id === seg.id
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    onClick={() => {
+                      setSelection({ kind: 'segment', id: seg.id })
+                      seekTo(start)
+                    }}
+                    aria-label={`Video piece ${i + 1}: ${formatDuration(seg.sourceStart)} to ${formatDuration(seg.sourceEnd)}`}
+                    className={`absolute bottom-1 top-1 overflow-hidden rounded-md border text-left ${
+                      selected ? 'border-white ring-2 ring-brand' : 'border-ink-border'
+                    }`}
+                    style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
+                  >
+                    <span className="flex h-full w-full">
+                      {segFrames.length > 0 ? (
+                        segFrames.map((src, fi) => (
+                          <img
+                            key={fi}
+                            src={src}
+                            alt=""
+                            className="h-full min-w-0 flex-1 object-cover"
+                          />
+                        ))
+                      ) : (
+                        <span className="flex h-full w-full items-center justify-center bg-ink-panel text-[10px] text-white">
+                          {formatDuration(seg.sourceStart)}–{formatDuration(seg.sourceEnd)}
+                        </span>
+                      )}
+                    </span>
+                    {seg.speed !== 1 ? (
+                      <span className="absolute right-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
+                        {seg.speed}×
+                      </span>
+                    ) : null}
+                  </button>
+                )
+              })}
+            </div>
+
+            <p className="mt-3 text-[11px] font-medium text-[var(--color-text-muted)]">Audio</p>
+            <div className="relative mt-1 h-10 rounded-lg bg-ink-panel2">
+              {edit.music.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTool('audio')
+                    musicInputRef.current?.click()
+                  }}
+                  className="flex h-full w-full items-center justify-center gap-1 text-xs text-[var(--color-text-muted)] hover:text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add audio
+                </button>
+              ) : (
+                edit.music.map((m) => {
+                  const left = total > 0 ? (m.start / total) * 100 : 0
+                  const width = total > 0 ? (m.duration / total) * 100 : 0
+                  const selected = selection?.kind === 'music' && selection.id === m.id
+                  return (
+                    <div
+                      key={m.id}
+                      role="button"
+                      aria-label={`Music: ${m.name}`}
+                      onPointerDown={(e) => onBlockPointerDown('music', m.id, e)}
+                      onClick={() => setSelection({ kind: 'music', id: m.id })}
+                      className={`absolute bottom-1 top-1 flex cursor-move items-center gap-1 overflow-hidden rounded-md border px-2 text-xs text-white ${
+                        selected ? 'border-white bg-brand/60 ring-2 ring-brand' : 'border-ink-border bg-emerald-600/40'
+                      }`}
+                      style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
+                    >
+                      <Music className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{m.name}</span>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+
+            <p className="mt-3 text-[11px] font-medium text-[var(--color-text-muted)]">Text</p>
+            <div className="relative mt-1 h-10 rounded-lg bg-ink-panel2">
+              {edit.texts.map((t) => {
+                const left = total > 0 ? (t.start / total) * 100 : 0
+                const width = total > 0 ? (t.duration / total) * 100 : 0
+                const selected = selection?.kind === 'text' && selection.id === t.id
+                return (
+                  <div
+                    key={t.id}
+                    role="button"
+                    aria-label={`Text: ${t.text}`}
+                    onPointerDown={(e) => onBlockPointerDown('text', t.id, e)}
+                    onClick={() => setSelection({ kind: 'text', id: t.id })}
+                    className={`absolute bottom-1 top-1 flex cursor-move items-center overflow-hidden rounded-md border px-2 text-xs text-white ${
+                      selected ? 'border-white bg-brand/60 ring-2 ring-brand' : 'border-ink-border bg-sky-600/40'
+                    }`}
+                    style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
+                  >
+                    <span className="truncate">{t.text}</span>
+                  </div>
+                )
+              })}
+            </div>
+
+            <p className="mt-3 text-[11px] font-medium text-[var(--color-text-muted)]">Stickers</p>
+            <div className="relative mt-1 h-10 rounded-lg bg-ink-panel2">
+              {edit.stickers.map((s) => {
+                const left = total > 0 ? (s.start / total) * 100 : 0
+                const width = total > 0 ? (s.duration / total) * 100 : 0
+                const selected = selection?.kind === 'sticker' && selection.id === s.id
+                return (
+                  <div
+                    key={s.id}
+                    role="button"
+                    aria-label={`Sticker: ${s.glyph}`}
+                    onPointerDown={(e) => onBlockPointerDown('sticker', s.id, e)}
+                    onClick={() => setSelection({ kind: 'sticker', id: s.id })}
+                    className={`absolute bottom-1 top-1 flex cursor-move items-center justify-center overflow-hidden rounded-md border text-base ${
+                      selected ? 'border-white bg-brand/60 ring-2 ring-brand' : 'border-ink-border bg-amber-600/40'
+                    }`}
+                    style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
+                  >
+                    {s.glyph}
+                  </div>
+                )
+              })}
+            </div>
+
+            <p className="mt-3 text-[11px] font-medium text-[var(--color-text-muted)]">Picture-in-picture</p>
+            <div className="relative mt-1 h-10 rounded-lg bg-ink-panel2">
+              {edit.pips.map((p) => {
+                const left = total > 0 ? (p.start / total) * 100 : 0
+                const width = total > 0 ? (p.duration / total) * 100 : 0
+                const selected = selection?.kind === 'pip' && selection.id === p.id
+                return (
+                  <div
+                    key={p.id}
+                    role="button"
+                    aria-label="Picture-in-picture video"
+                    onPointerDown={(e) => onBlockPointerDown('pip', p.id, e)}
+                    onClick={() => setSelection({ kind: 'pip', id: p.id })}
+                    className={`absolute bottom-1 top-1 flex cursor-move items-center overflow-hidden rounded-md border px-2 text-xs text-white ${
+                      selected ? 'border-white bg-brand/60 ring-2 ring-brand' : 'border-ink-border bg-violet-600/40'
+                    }`}
+                    style={{ left: `${left}%`, width: `calc(${width}% - 2px)` }}
+                  >
+                    <span className="truncate">Video overlay</span>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 top-6 w-0.5 bg-white"
+              style={{ left: total > 0 ? `${(playhead / total) * 100}%` : '0%' }}
+            />
+            <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+              Tap a piece to select it. Drag text, sticker, picture-in-picture and music blocks
+              to move them on the timeline. Click the ruler to seek.
+            </p>
+          </div>
+
+          {/* Bottom toolbar — Edit / Audio / Text / Stickers / PIP / Effects / Ratio */}
+          <div className="mt-5 flex gap-1 overflow-x-auto rounded-2xl border border-ink-border bg-ink-panel p-2" role="tablist" aria-label="Editor tools">
+            {TOOLS.map((t) => {
+              const Icon = t.icon
+              return (
                 <button
                   key={t.id}
                   type="button"
                   role="tab"
-                  aria-selected={tab === t.id}
-                  onClick={() => setTab(t.id)}
-                  className={`rounded-xl px-3 py-2.5 text-left text-sm font-medium transition-colors ${
-                    tab === t.id
+                  aria-selected={tool === t.id}
+                  onClick={() => setTool(t.id)}
+                  className={`flex shrink-0 flex-col items-center gap-1 rounded-xl px-4 py-2.5 text-xs font-medium ${
+                    tool === t.id
                       ? 'bg-brand text-white'
                       : 'text-[var(--color-text-muted)] hover:bg-ink-panel2 hover:text-white'
                   }`}
                 >
+                  <Icon className="h-5 w-5" />
                   {t.label}
                 </button>
-              ))}
-            </div>
-            <div className="mt-4 panel-royal p-4">
-              <h3 className="text-sm font-semibold text-white">Source video</h3>
-              <dl className="mt-3 space-y-1.5 text-xs">
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">File</dt>
-                  <dd className="truncate text-right text-white" title={project.fileName}>
-                    {project.fileName}
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Size</dt>
-                  <dd className="text-white">{formatBytes(project.fileSize)}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Duration</dt>
-                  <dd className="text-white">
-                    {duration != null ? formatDuration(duration) : '—'}
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Resolution</dt>
-                  <dd className="text-white">
-                    {project.width && project.height ? `${project.width}×${project.height}` : '—'}
-                  </dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Frame rate</dt>
-                  <dd className="text-white">{project.fps != null ? `${project.fps.toFixed(1)} fps` : '—'}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Video codec</dt>
-                  <dd className="text-white">{project.videoCodec ?? '—'}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Audio codec</dt>
-                  <dd className="text-white">{project.audioCodec ?? '—'}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-[var(--color-text-muted)]">Status</dt>
-                  <dd className="text-white">{project.status}</dd>
-                </div>
-              </dl>
-              {spec.length > 0 ? (
-                <>
-                  <h3 className="mt-5 text-sm font-semibold text-white">Clip spec</h3>
-                  <dl className="mt-3 space-y-1.5 text-xs">
-                    {spec.map((entry) => (
-                      <div key={entry.label} className="flex justify-between gap-2">
-                        <dt className="text-[var(--color-text-muted)]">{entry.label}</dt>
-                        <dd className="truncate text-right text-white">{entry.value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </>
-              ) : (
-                <p className="mt-5 text-xs text-[var(--color-text-muted)]">
-                  No clip spec saved for this project yet.
-                </p>
-              )}
-              <p className="mt-5 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                Trim: {formatDuration(trimStart)} – {formatDuration(effectiveEnd)} · Trimmed
-                length: {trimmedLength.toFixed(1)}s
-              </p>
-            </div>
+              )
+            })}
           </div>
 
-          <div className="lg:col-span-2">
-            <div className="panel-royal p-6">
-              {tab === 'media' &&
-                (!fileAvailable || !videoUrl ? (
-                  <EmptyState
-                    title="Source file is not in this browser session"
-                    description="Source file is not in this browser session — re-select the original file to edit. Video files are kept in memory only and do not survive a page reload."
-                    icon={<Clapperboard className="h-7 w-7" />}
-                    action={
-                      <>
+          <div className="mt-3 panel-royal p-4">
+            {tool === 'edit' &&
+              (selectedSegment ? (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={splitAtPlayhead} className="btn-ghost">
+                      <Split className="h-4 w-4" /> Split at playhead
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchSelectedSegment({
+                          rotate: ((selectedSegment.rotate + 90) % 360) as 0 | 90 | 180 | 270,
+                        })
+                      }
+                      className="btn-ghost"
+                    >
+                      <RotateCw className="h-4 w-4" /> Rotate ({selectedSegment.rotate}°)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => patchSelectedSegment({ flip: !selectedSegment.flip })}
+                      className="btn-ghost"
+                      aria-pressed={selectedSegment.flip}
+                    >
+                      <FlipHorizontal2 className="h-4 w-4" /> Flip {selectedSegment.flip ? 'on' : 'off'}
+                    </button>
+                    <button type="button" onClick={duplicateSelectedSegment} className="btn-ghost">
+                      <Copy className="h-4 w-4" /> Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={deleteSelectedSegment}
+                      className="inline-flex items-center gap-2 rounded-xl border border-red-500/50 bg-red-500/10 px-4 py-2.5 text-sm font-medium text-red-300"
+                    >
+                      <Trash2 className="h-4 w-4" /> Delete
+                    </button>
+                  </div>
+                  <div>
+                    <span className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                      <Gauge className="h-4 w-4" /> Speed — {selectedSegment.speed}×
+                    </span>
+                    <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Speed">
+                      {SPEEDS.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => patchSelectedSegment({ speed: s })}
+                          aria-pressed={selectedSegment.speed === s}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                            selectedSegment.speed === s
+                              ? 'bg-brand text-white'
+                              : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                          }`}
+                        >
+                          {s}×
+                        </button>
+                      ))}
+                    </span>
+                  </div>
+                  <label className="block">
+                    <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                      <span className="flex items-center gap-2">
+                        <Volume2 className="h-4 w-4" /> Volume
+                      </span>
+                      <span className="text-white tabular-nums">
+                        {Math.round(selectedSegment.volume * 100)}%
+                      </span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={selectedSegment.volume}
+                      onChange={(e) => patchSelectedSegment({ volume: Number(e.target.value) })}
+                      aria-label="Clip volume"
+                      className="mt-1 w-full accent-[#7C3AED]"
+                    />
+                  </label>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Piece {formatDuration(selectedSegment.sourceStart)} –{' '}
+                    {formatDuration(selectedSegment.sourceEnd)} of the source video.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-sm text-[var(--color-text-muted)]">
+                  Tap a video piece on the timeline to edit it — split, speed, volume, rotate,
+                  flip, duplicate or delete it.
+                </p>
+              ))}
+
+            {tool === 'audio' && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => musicInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
+                >
+                  <Upload className="h-4 w-4" /> Add audio
+                </button>
+                <input
+                  ref={musicInputRef}
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    addMusicFile(e.target.files?.[0])
+                    e.target.value = ''
+                  }}
+                />
+                {edit.music.length === 0 ? (
+                  <p className="text-sm text-[var(--color-text-muted)]">
+                    No music yet — add an audio file and it plays under the video for the whole
+                    timeline.
+                  </p>
+                ) : (
+                  <ul className="space-y-3">
+                    {edit.music.map((m) => (
+                      <li
+                        key={m.id}
+                        className={`rounded-xl border p-3 ${
+                          selection?.kind === 'music' && selection.id === m.id
+                            ? 'border-brand bg-ink-panel2'
+                            : 'border-ink-border bg-ink-panel2'
+                        }`}
+                      >
                         <button
                           type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
+                          onClick={() => setSelection({ kind: 'music', id: m.id })}
+                          className="block w-full truncate text-left text-sm font-medium text-white"
                         >
-                          <Upload className="h-4 w-4" /> Re-select original file
+                          {m.name}
                         </button>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          accept="video/*"
-                          className="hidden"
-                          onChange={(e) => handleReselect(e.target.files?.[0])}
-                        />
-                      </>
-                    }
-                  />
-                ) : (
-                  <div>
-                    <video
-                      key={`${videoUrl}-${fileTick}`}
-                      ref={videoRef}
-                      src={videoUrl}
-                      preload="metadata"
-                      className="aspect-video w-full rounded-xl bg-black"
-                      onLoadedMetadata={(e) => {
-                        const d = e.currentTarget.duration
-                        if (Number.isFinite(d)) setVideoDuration(d)
-                      }}
-                      onTimeUpdate={(e) => {
-                        const t = e.currentTarget.currentTime
-                        setCurrentTime(t)
-                        if (previewingTrim && t >= effectiveEnd) {
-                          e.currentTarget.pause()
-                          setPreviewingTrim(false)
-                        }
-                      }}
-                      onPlay={() => setIsPlaying(true)}
-                      onPause={() => setIsPlaying(false)}
-                      onEnded={() => setIsPlaying(false)}
-                    />
-                    <div className="mt-4 flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={togglePlay}
-                        aria-label={isPlaying ? 'Pause' : 'Play'}
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand text-white"
-                      >
-                        {isPlaying ? (
-                          <Pause className="h-5 w-5" />
-                        ) : (
-                          <Play className="h-5 w-5" />
-                        )}
-                      </button>
-                      <span className="shrink-0 text-xs text-white tabular-nums">
-                        {formatDuration(currentTime)} /{' '}
-                        {duration != null ? formatDuration(duration) : '—'}
-                      </span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={duration ?? 0}
-                        step={0.1}
-                        value={Math.min(currentTime, duration ?? 0)}
-                        disabled={!duration}
-                        onChange={(e) => seekTo(Number(e.target.value))}
-                        aria-label="Seek"
-                        className="w-full accent-[#7C3AED]"
-                      />
-                      <span className="flex shrink-0 items-center gap-2">
-                        <Volume2 className="h-4 w-4 text-[var(--color-text-muted)]" />
-                        <input
-                          type="range"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          value={volume}
-                          onChange={(e) => {
-                            const v = Number(e.target.value)
-                            setVolume(v)
-                            if (videoRef.current) videoRef.current.volume = v
-                          }}
-                          aria-label="Volume"
-                          className="w-20 accent-[#7C3AED]"
-                        />
-                      </span>
-                    </div>
-
-                    {/* Filmstrip — real frames captured from the attached
-                        source video (hidden video + canvas). No waveform:
-                        no audio analysis exists, so none is drawn. */}
-                    {frames.length > 0 ? (
-                      <div className="mt-6">
-                        <div className="flex gap-1 overflow-hidden rounded-lg">
-                          {frames.map((src, i) => (
-                            <button
-                              key={src}
-                              type="button"
-                              onClick={() => {
-                                if (!duration) return
-                                const fracs = [0.05, 0.17, 0.29, 0.41, 0.53, 0.65, 0.77, 0.89]
-                                seekTo(duration * (fracs[i] ?? 0))
-                              }}
-                              aria-label={`Seek to frame ${i + 1}`}
-                              className="min-w-0 flex-1 overflow-hidden rounded-md"
-                            >
-                              <img
-                                src={src}
-                                alt=""
-                                className="h-10 w-full object-cover sm:h-12"
-                              />
-                            </button>
-                          ))}
-                        </div>
-                        <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                          Frames from your source video — click one to seek.
-                        </p>
-                      </div>
-                    ) : null}
-                    <div className="mt-6">
-                      <div
-                        role="slider"
-                        aria-label="Timeline — click to seek"
-                        aria-valuemin={0}
-                        aria-valuemax={duration ?? 0}
-                        aria-valuenow={Math.round(currentTime)}
-                        tabIndex={0}
-                        onClick={(e) => {
-                          const rect = e.currentTarget.getBoundingClientRect()
-                          const frac = Math.min(
-                            Math.max(0, (e.clientX - rect.left) / rect.width),
-                            1,
-                          )
-                          seekTo(frac * (duration ?? 0))
-                        }}
-                        onKeyDown={(e) => {
-                          if (!duration) return
-                          if (e.key === 'ArrowLeft') seekTo(currentTime - 1)
-                          if (e.key === 'ArrowRight') seekTo(currentTime + 1)
-                        }}
-                        className="relative h-8 cursor-pointer rounded-lg bg-ink-panel2"
-                      >
-                        <div
-                          aria-hidden="true"
-                          className="absolute top-0 h-full rounded-lg bg-brand/50"
-                          style={{
-                            left: duration ? `${(trimStart / duration) * 100}%` : '0%',
-                            width: duration
-                              ? `${Math.max(0, ((effectiveEnd - trimStart) / duration) * 100)}%`
-                              : '0%',
-                          }}
-                        />
-                        <div
-                          aria-hidden="true"
-                          className="absolute top-0 h-full w-0.5 bg-white"
-                          style={{
-                            left: duration ? `${(currentTime / duration) * 100}%` : '0%',
-                          }}
-                        />
-                      </div>
-                      <div className="mt-1 flex justify-between text-[10px] text-[var(--color-text-muted)] tabular-nums">
-                        {[0, 0.25, 0.5, 0.75, 1].map((f) => (
-                          <span key={f}>
-                            {duration != null ? formatDuration(duration * f) : '—'}
-                          </span>
-                        ))}
-                      </div>
-                      <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                        Purple = kept trim range ({formatDuration(trimStart)} –{' '}
-                        {formatDuration(effectiveEnd)}). Click the ruler to seek.
-                      </p>
-                    </div>
-
-                    <div className="mt-6">
-                      <h3 className="text-sm font-semibold text-white">Trim</h3>
-                      <div className="mt-3 space-y-4">
-                        <label className="block">
+                        <label className="mt-2 block">
                           <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-                            <span>Start</span>
-                            <span className="text-white tabular-nums">
-                              {formatDuration(trimStart)}
-                            </span>
+                            <span>Volume</span>
+                            <span className="text-white tabular-nums">{Math.round(m.volume * 100)}%</span>
                           </span>
                           <input
                             type="range"
                             min={0}
-                            max={duration ? Math.max(0, effectiveEnd - 0.1) : 0}
-                            step={0.1}
-                            value={trimStart}
-                            disabled={!duration}
-                            onChange={(e) => clampTrimStart(Number(e.target.value))}
-                            aria-label="Trim start in seconds"
+                            max={1}
+                            step={0.05}
+                            value={m.volume}
+                            onChange={(e) =>
+                              patchEdit((prev) => ({
+                                ...prev,
+                                music: prev.music.map((track) =>
+                                  track.id === m.id
+                                    ? { ...track, volume: Number(e.target.value) }
+                                    : track,
+                                ),
+                              }))
+                            }
+                            aria-label={`Volume for ${m.name}`}
                             className="mt-1 w-full accent-[#7C3AED]"
                           />
                         </label>
-                        <label className="block">
-                          <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-                            <span>End</span>
-                            <span className="text-white tabular-nums">
-                              {formatDuration(effectiveEnd)}
-                            </span>
-                          </span>
-                          <input
-                            type="range"
-                            min={duration ? trimStart + 0.1 : 0}
-                            max={duration ?? 0}
-                            step={0.1}
-                            value={effectiveEnd}
-                            disabled={!duration}
-                            onChange={(e) => clampTrimEnd(Number(e.target.value))}
-                            aria-label="Trim end in seconds"
-                            className="mt-1 w-full accent-[#7C3AED]"
-                          />
-                        </label>
-                        <div className="grid grid-cols-2 gap-3">
-                          <label className="block">
-                            <span className="text-xs text-[var(--color-text-muted)]">
-                              Start (seconds)
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={duration ?? 0}
-                              step={0.1}
-                              value={Number(trimStart.toFixed(1))}
-                              disabled={!duration}
-                              onChange={(e) => clampTrimStart(Number(e.target.value))}
-                              className="mt-1 w-full field"
-                            />
-                          </label>
-                          <label className="block">
-                            <span className="text-xs text-[var(--color-text-muted)]">
-                              End (seconds)
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={duration ?? 0}
-                              step={0.1}
-                              value={Number(effectiveEnd.toFixed(1))}
-                              disabled={!duration}
-                              onChange={(e) => clampTrimEnd(Number(e.target.value))}
-                              className="mt-1 w-full field"
-                            />
-                          </label>
-                        </div>
-                        <p className="text-sm text-white">
-                          Trimmed length: {trimmedLength.toFixed(1)}s
-                        </p>
-                        <p className="text-xs text-[var(--color-text-muted)]">
-                          Save Draft keeps this trim in the browser. Cutting
-                          and exporting the trimmed video itself is not built
-                          yet — Export downloads the project’s generated
-                          clips as a ZIP instead.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelection({ kind: 'music', id: m.id })
+                            deleteSelectedOverlay()
+                          }}
+                          className="mt-2 inline-flex items-center gap-1.5 text-xs text-red-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
-              {tab === 'transcript' && (
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-white">Transcript</h2>
-                  {projectClips.length === 0 ? (
-                    <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                      No transcript yet — the worker transcribes during a job
-                      run, and the transcribed lines are kept with each
-                      generated clip. Create a job for this project first.
-                    </p>
-                  ) : (
-                    <>
-                      <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                        The transcribed lines burned into this project’s
-                        generated clips. A full transcript of the source is
-                        not stored — the worker transcribes during a job run.
-                      </p>
-                      <ul className="mt-4 space-y-3">
-                        {projectClips
-                          .filter((c) => c.transcript_excerpt)
-                          .map((c) => (
-                            <li
-                              key={c.id}
-                              className="rounded-xl border border-ink-border bg-ink-panel2 p-3"
-                            >
-                              <p className="text-xs font-semibold text-brand-light">
-                                {c.title}
-                              </p>
-                              <p className="mt-1 text-sm leading-relaxed text-white">
-                                {c.transcript_excerpt}
-                              </p>
-                            </li>
-                          ))}
-                      </ul>
-                      {projectClips.every((c) => !c.transcript_excerpt) ? (
-                        <p className="mt-4 text-sm text-[var(--color-text-muted)]">
-                          These clips have no transcribed lines stored.
-                        </p>
-                      ) : null}
-                    </>
-                  )}
+            {tool === 'text' && (
+              <div className="space-y-4">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newText}
+                    onChange={(e) => setNewText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') addText()
+                    }}
+                    placeholder="Type text to add…"
+                    aria-label="New text overlay"
+                    className="min-w-0 flex-1 field"
+                  />
+                  <button
+                    type="button"
+                    onClick={addText}
+                    disabled={!newText.trim()}
+                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+                  >
+                    <Plus className="h-4 w-4" /> Add
+                  </button>
                 </div>
-              )}
-
-              {tab === 'clips' && (
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-white">Clips</h2>
-                  {projectClips.length === 0 ? (
-                    <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                      No clips yet — generate them with a job in the AI
-                      Clipper. Clips appear here once the worker finishes.
-                    </p>
-                  ) : (
-                    <>
-                      <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                        {projectClips.length} generated clip
-                        {projectClips.length === 1 ? '' : 's'} for this project.
-                      </p>
-                      <ul className="mt-4 space-y-3">
-                        {projectClips.map((clip) => (
-                          <li
-                            key={clip.id}
-                            className="flex items-center gap-3 rounded-xl border border-ink-border bg-ink-panel2 p-3"
+                {selectedText ? (
+                  <>
+                    <label className="block">
+                      <span className="text-xs text-[var(--color-text-muted)]">Text</span>
+                      <input
+                        type="text"
+                        value={selectedText.text}
+                        onChange={(e) => patchSelectedText({ text: e.target.value })}
+                        className="mt-1 w-full field"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                        <span>Size</span>
+                        <span className="text-white tabular-nums">
+                          {Math.round(selectedText.size * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.03}
+                        max={0.14}
+                        step={0.005}
+                        value={selectedText.size}
+                        onChange={(e) => patchSelectedText({ size: Number(e.target.value) })}
+                        aria-label="Text size"
+                        className="mt-1 w-full accent-[#7C3AED]"
+                      />
+                    </label>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Colour</span>
+                      <span className="mt-2 flex flex-wrap gap-2">
+                        {TEXT_COLORS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => patchSelectedText({ color: c })}
+                            aria-label={`Text colour ${c}`}
+                            aria-pressed={selectedText.color === c}
+                            className={`flex h-8 w-8 items-center justify-center rounded-full border ${
+                              selectedText.color === c ? 'border-white ring-2 ring-brand' : 'border-ink-border'
+                            }`}
+                            style={{ backgroundColor: c }}
                           >
-                            <span className="relative block h-14 w-14 shrink-0 overflow-hidden rounded-lg">
-                              <ClipThumbnail
-                                clipId={clip.id}
-                                hasThumbnail={clip.thumbnail_path !== null}
-                                alt={`${clip.title} — first frame`}
-                                className="h-full w-full object-cover"
-                              />
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-sm font-medium text-white">
-                                {clip.title}
-                              </span>
-                              <span className="block text-xs text-[var(--color-text-muted)]">
-                                {clip.duration_seconds !== null
-                                  ? formatDuration(clip.duration_seconds)
-                                  : 'Duration unknown'}
-                                {clip.file_size_bytes
-                                  ? ` · ${formatBytes(clip.file_size_bytes)}`
-                                  : ''}
-                                {clip.score !== null
-                                  ? ` · viral ${Math.round(clip.score * 100)}`
-                                  : ''}
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => void downloadProjectClip(clip)}
-                              disabled={downloadingClipId === clip.id}
-                              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl btn-aurora px-3 py-2 text-sm font-semibold text-white disabled:cursor-wait disabled:opacity-60"
-                            >
-                              <Download className="h-4 w-4" />
-                              {downloadingClipId === clip.id ? 'Downloading…' : 'Download'}
-                            </button>
-                          </li>
+                            {selectedText.color === c ? (
+                              <Check className="h-4 w-4 text-black mix-blend-difference" />
+                            ) : null}
+                          </button>
                         ))}
-                      </ul>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {tab === 'captions' && (
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-white">Captions</h2>
-                  <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                    Caption styles are designed in Captions Studio and burned
-                    onto new jobs by the worker. To re-render a finished clip
-                    with a new style, open the clip on its job page — each
-                    clip has a Re-render control there.
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => patchSelectedText({ bold: !selectedText.bold })}
+                        aria-pressed={selectedText.bold}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                          selectedText.bold
+                            ? 'bg-brand text-white'
+                            : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                        }`}
+                      >
+                        Bold
+                      </button>
+                      <button
+                        type="button"
+                        onClick={deleteSelectedOverlay}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/50 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete text
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <label className="block">
+                        <span className="text-xs text-[var(--color-text-muted)]">Starts at (seconds)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={total}
+                          step={0.1}
+                          value={Number(selectedText.start.toFixed(1))}
+                          onChange={(e) =>
+                            patchSelectedText({
+                              start: Math.min(
+                                Math.max(0, Number(e.target.value)),
+                                Math.max(0, total - selectedText.duration),
+                              ),
+                            })
+                          }
+                          className="mt-1 w-full field"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-xs text-[var(--color-text-muted)]">Length (seconds)</span>
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={total}
+                          step={0.1}
+                          value={Number(selectedText.duration.toFixed(1))}
+                          onChange={(e) =>
+                            patchSelectedText({
+                              duration: Math.min(
+                                Math.max(0.5, Number(e.target.value)),
+                                Math.max(0.5, total - selectedText.start),
+                              ),
+                            })
+                          }
+                          className="mt-1 w-full field"
+                        />
+                      </label>
+                    </div>
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Drag the text on the preview to move it, or drag its block on the timeline
+                      to shift it.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-[var(--color-text-muted)]">
+                    Tap a text block on the timeline to change its words, size or colour.
                   </p>
-                  <Link
-                    to={`/captions?project=${project.id}`}
-                    className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
-                  >
-                    Open Captions Studio
-                  </Link>
-                </div>
-              )}
+                )}
+              </div>
+            )}
 
-              {tab === 'text' && (
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-white">Text</h2>
-                  <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                    Text overlays use the same caption styles. Open Captions
-                    Studio to design them; overlaying text on a finished
-                    clip is not built yet.
+            {tool === 'stickers' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
+                  {STICKERS.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => addSticker(g)}
+                      aria-label={`Add sticker ${g}`}
+                      className="flex h-12 items-center justify-center rounded-xl border border-ink-border bg-ink-panel2 text-2xl hover:border-brand/60"
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+                {selectedSticker ? (
+                  <>
+                    <label className="block">
+                      <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                        <span>Size</span>
+                        <span className="text-white tabular-nums">
+                          {Math.round(selectedSticker.scale * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2}
+                        step={0.1}
+                        value={selectedSticker.scale}
+                        onChange={(e) => patchSelectedSticker({ scale: Number(e.target.value) })}
+                        aria-label="Sticker size"
+                        className="mt-1 w-full accent-[#7C3AED]"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={deleteSelectedOverlay}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/50 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete sticker
+                    </button>
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Drag the sticker on the preview to move it, or drag its block on the
+                      timeline to shift it.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-[var(--color-text-muted)]">
+                    Tap a sticker to add it at the playhead — it stays on screen for 3 seconds.
+                    Tap its block to resize it.
                   </p>
-                  <Link
-                    to={`/captions?project=${project.id}`}
-                    className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
-                  >
-                    Open Captions Studio
-                  </Link>
-                </div>
-              )}
+                )}
+              </div>
+            )}
 
-              {tab === 'brand-kit' && (
-                <div>
-                  <h2 className="font-display text-lg font-semibold text-white">Brand Kit</h2>
-                  <p className="mt-2 text-sm text-[var(--color-text-muted)]">
-                    Your colours, logo and fonts live in the Brand Kit.
-                    Applying them to a finished clip is not built yet.
+            {tool === 'pip' && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => pipInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
+                >
+                  <Upload className="h-4 w-4" /> Add video overlay
+                </button>
+                <input
+                  ref={pipInputRef}
+                  type="file"
+                  accept="video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    addPipFile(e.target.files?.[0])
+                    e.target.value = ''
+                  }}
+                />
+                {selectedPip ? (
+                  <>
+                    <div>
+                      <span className="text-xs text-[var(--color-text-muted)]">Size</span>
+                      <span className="mt-2 flex gap-1" role="group" aria-label="Overlay size">
+                        {(
+                          [
+                            { label: 'Small', w: 0.25 },
+                            { label: 'Medium', w: 0.35 },
+                            { label: 'Large', w: 0.5 },
+                          ] as const
+                        ).map((s) => (
+                          <button
+                            key={s.label}
+                            type="button"
+                            onClick={() =>
+                              patchEdit((prev) => ({
+                                ...prev,
+                                pips: prev.pips.map((p) =>
+                                  p.id === selectedPip.id ? { ...p, w: s.w } : p,
+                                ),
+                              }))
+                            }
+                            aria-pressed={selectedPip.w === s.w}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              selectedPip.w === s.w
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {s.label}
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={deleteSelectedOverlay}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/50 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete overlay
+                    </button>
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Drag the overlay on the preview to move it. The overlay video plays
+                      without sound.
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-[var(--color-text-muted)]">
+                    Add a second video as a small overlay on top of the main video.
                   </p>
-                  <Link
-                    to="/brand-kit"
-                    className="mt-4 inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white"
-                  >
-                    Open Brand Kit
-                  </Link>
-                </div>
-              )}
-            </div>
-          </div>
+                )}
+              </div>
+            )}
 
-          {/* Caption Style rail — design-reference right panel. The top
-              block shows the default style new jobs actually burn in;
-              the tiles are real preset previews; picking one opens
-              Captions Studio. */}
-          <div className="lg:col-span-1">
-            <div className="panel-royal p-4">
-              <h3 className="text-sm font-semibold text-white">Caption Style</h3>
-              <div className="mt-3 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+            {tool === 'effects' &&
+              (selectedSegment ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {EFFECTS.map((fx) => (
+                      <button
+                        key={fx.id}
+                        type="button"
+                        onClick={() => patchSelectedSegment({ effect: fx.id })}
+                        aria-pressed={selectedSegment.effect === fx.id}
+                        className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-medium ${
+                          selectedSegment.effect === fx.id
+                            ? 'border-brand bg-brand/20 text-white'
+                            : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:text-white'
+                        }`}
+                      >
+                        {selectedSegment.effect === fx.id ? <Check className="h-4 w-4" /> : null}
+                        {fx.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    The effect applies to the selected video piece only, and shows live in the
+                    preview.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-sm text-[var(--color-text-muted)]">
+                  Tap a video piece on the timeline first, then pick an effect for it.
+                </p>
+              ))}
+
+            {tool === 'ratio' && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Aspect ratio">
+                  {RATIOS.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => patchEdit((prev) => ({ ...prev, ratio: r.id }))}
+                      aria-pressed={edit.ratio === r.id}
+                      className={`rounded-xl border px-4 py-2.5 text-sm font-semibold ${
+                        edit.ratio === r.id
+                          ? 'border-brand bg-brand/20 text-white'
+                          : 'border-ink-border bg-ink-panel2 text-[var(--color-text-muted)] hover:text-white'
+                      }`}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
                 <p className="text-xs text-[var(--color-text-muted)]">
-                  Default for new jobs
-                </p>
-                <p className="mt-1 text-sm font-semibold text-white">
-                  {defaultStyle.name}
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                  {defaultStyle.description}
-                </p>
-                <p className="mt-2 text-xs italic text-[var(--color-text-muted)]">
-                  “{defaultStyle.sample}”
+                  The ratio changes the preview frame and the exported video. Original keeps
+                  the source video&apos;s own shape.
                 </p>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                {CAPTION_STYLES.slice(0, 6).map((style) => (
-                  <Link
-                    key={style.id}
-                    to={`/captions?project=${project.id}`}
-                    title={`Open ${style.name} in Captions Studio`}
-                    className="flex h-16 items-center justify-center rounded-xl border border-ink-border bg-ink-panel2 px-2 text-center transition-colors hover:border-brand/60"
-                  >
-                    <span className="text-sm font-bold leading-tight text-white">
-                      {style.sample}
-                    </span>
-                  </Link>
-                ))}
-              </div>
-              <p className="mt-3 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                Styles are designed in Captions Studio — the default above
-                is what the worker burns onto new jobs.
-              </p>
-              <Link
-                to={`/captions?project=${project.id}`}
-                className="mt-3 block rounded-xl btn-aurora px-4 py-2.5 text-center text-sm font-semibold text-white"
-              >
-                Open Captions Studio
-              </Link>
-            </div>
+            )}
           </div>
+
+          <p className="mt-4 text-xs leading-relaxed text-[var(--color-text-muted)]">
+            Export records the edit in this browser — the video, text, stickers, music and
+            picture-in-picture are all burned into the downloaded file. It runs in real time,
+            so a 30-second edit takes about 30 seconds, and the tab must stay open and visible
+            while it records. Detaching a clip&apos;s own audio to a separate track is not
+            built yet — use the per-piece volume control to mute a piece instead.
+          </p>
         </div>
       )}
     </div>

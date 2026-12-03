@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Scissors,
   Settings,
   Sun,
   Video,
@@ -45,10 +46,10 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // Batch 26 (2026-12-01): connected accounts — TikTok /
   // Instagram via OAuth, for posting from the queue.
   { to: '/accounts', labelKey: 'navConnectedAccounts', icon: Link2 },
-  // Hidden 2026-12-03 at the user's request — Studio Editor is not
-  // working / not useful yet; it will be set up later. Route stays
-  // live (reachable by URL); only the navigation link is hidden.
-  // { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
+  // Restored 2026-12-03 — Studio Editor rebuilt (CapCut-style:
+  // timeline, split, text, stickers, PIP, effects, ratio, real
+  // export). It was hidden 2026-12-03 because it did not work yet.
+  { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   // Batch 21: templates library + stock library (licensed music +
   // stock clips) — next to the Video Library, same section.
