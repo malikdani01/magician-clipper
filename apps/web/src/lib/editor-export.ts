@@ -15,28 +15,39 @@
  */
 
 import {
+  EXPORT_BITRATES,
   applyChromaKey,
   blendComposite,
   captureVideoFrame,
   composedCanvasFilter,
+  duckFactorAt,
+  interpolateKeyframes,
   isFrozenSegment,
-  musicFadeFactor,
+  musicVolumeAt,
   outputSize,
+  segmentAt,
   segmentPosFromSource,
   segmentSourceAt,
   segmentSpeedAt,
   segmentTimelineLength,
   segmentTimelineStart,
+  segmentVisualState,
   stickerVisualState,
   textFontFamily,
   textVisualState,
   voiceEffectRate,
+  type CanvasBackground,
   type EditorEdit,
+  type ExportFps,
+  type ExportQuality,
   type FrameTransition,
   type MaskId,
   type PipOverlay,
+  type ShapeOverlay,
+  type TextOverlay,
   type VideoSegment,
 } from './editor-model'
+import { decodeFileToAudioBuffer, normalizeGainFactor } from './editor-beats'
 import { isSegmenterLoaded, loadSegmenter, segmentPersonFrame } from './editor-segmentation'
 
 // Re-exported so the preview (Editor.tsx) can import the frame
@@ -47,8 +58,29 @@ export type { FrameTransition }
 export interface EditorExportInputs {
   sourceFile: File
   edit: EditorEdit
-  /** Long edge in px (720 or 1080). */
-  quality: number
+  /**
+   * Long edge in px (720 or 1080) — LEGACY numeric form. When a number
+   * is passed it is the resolution; prefer `resolution` + the string
+   * `quality` below. Kept so the current Editor.tsx keeps compiling
+   * until the UI agent switches to the new fields.
+   */
+  quality: number | ExportQuality
+  /** Long edge in px (360/480/720/1080); overrides a numeric `quality`. */
+  resolution?: number
+  /** Export frame rate, 24 or 30 (default 30). */
+  fps?: ExportFps
+  /** Record only the audio stream (default false). */
+  audioOnly?: boolean
+  /** Record video with no audio at all (default false). */
+  withoutAudio?: boolean
+  /** Canvas background image (used when edit.canvasBg.mode === 'image'). */
+  bgImageFile?: File | null
+  /**
+   * Stabilization data per segment id (from computeStabilization).
+   * Only applied for segments with `stabilize: true`; a segment with
+   * no entry renders unstabilized (never faked).
+   */
+  stabilization?: Map<string, { dx: number[]; dy: number[]; times: number[] }>
   /** music track id -> audio file (in-memory, from the editor). */
   musicFiles: Map<string, File>
   /** pip overlay id -> video file (in-memory, from the editor). */
@@ -74,7 +106,86 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v))
 }
 
-/** Options for drawVideoFrame (round 3, §8). */
+/** Deterministic monochrome noise tile (128×128), built once, for film grain. */
+let noiseCanvas: HTMLCanvasElement | null = null
+function getNoiseCanvas(): HTMLCanvasElement {
+  if (noiseCanvas) return noiseCanvas
+  const c = document.createElement('canvas')
+  c.width = 128
+  c.height = 128
+  const ctx = c.getContext('2d')
+  if (ctx) {
+    const image = ctx.createImageData(128, 128)
+    const data = image.data
+    for (let i = 0; i < data.length; i += 4) {
+      const v = Math.floor(hash01(i / 4) * 255)
+      data[i] = v
+      data[i + 1] = v
+      data[i + 2] = v
+      data[i + 3] = 255
+    }
+    ctx.putImageData(image, 0, 0)
+  }
+  noiseCanvas = c
+  return c
+}
+
+/** 1 px dark line every 4 px, for the VHS scanlines. */
+let scanlinePattern: CanvasPattern | null = null
+let scanlinePatternCtx: CanvasRenderingContext2D | null = null
+function getScanlinePattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
+  if (scanlinePattern && scanlinePatternCtx === ctx) return scanlinePattern
+  const tile = document.createElement('canvas')
+  tile.width = 1
+  tile.height = 4
+  const tctx = tile.getContext('2d')
+  if (!tctx) return null
+  tctx.fillStyle = 'rgba(0,0,0,0.12)'
+  tctx.fillRect(0, 0, 1, 1)
+  scanlinePattern = ctx.createPattern(tile, 'repeat')
+  scanlinePatternCtx = ctx
+  return scanlinePattern
+}
+
+/** Vignette + grain overlays, drawn after the frame (round 4, item 30). */
+function applyVignetteGrain(
+  ctx: CanvasRenderingContext2D,
+  seg: VideoSegment,
+  posInSegSeconds: number,
+  width: number,
+  height: number,
+): void {
+  const vignette = seg.vignette ?? 0
+  if (vignette > 0) {
+    const grad = ctx.createRadialGradient(
+      width / 2, height / 2, Math.min(width, height) * 0.35,
+      width / 2, height / 2, Math.max(width, height) * 0.75,
+    )
+    grad.addColorStop(0, 'rgba(0,0,0,0)')
+    grad.addColorStop(1, `rgba(0,0,0,${(vignette * 0.55).toFixed(3)})`)
+    ctx.save()
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
+  }
+  const grain = seg.grain ?? 0
+  if (grain > 0) {
+    const frameIndex = Math.floor(posInSegSeconds * 30)
+    const noise = getNoiseCanvas()
+    const ox = (frameIndex * 7) % 128
+    const oy = (frameIndex * 13) % 128
+    ctx.save()
+    ctx.globalAlpha = grain * 0.12
+    for (let x = -ox; x < width; x += 128) {
+      for (let y = -oy; y < height; y += 128) {
+        ctx.drawImage(noise, x, y)
+      }
+    }
+    ctx.restore()
+  }
+}
+
+/** Options for drawVideoFrame (round 3, §8; round 4 adds canvasBg/bgImage/stabilizeOffset). */
 export interface DrawFrameOptions {
   /** Person-segmentation mask (white = person, black = background), or null. */
   bgMask?: HTMLCanvasElement | null
@@ -82,6 +193,15 @@ export interface DrawFrameOptions {
   bgMode?: 'off' | 'cutout' | 'color'
   /** Background replacement colour for 'color' mode, default '#000000' */
   bgColor?: string
+  /** Canvas background (round 4, §3); default black fill. */
+  canvasBg?: CanvasBackground
+  /** Canvas background image (used when canvasBg.mode === 'image'). */
+  bgImage?: HTMLImageElement | HTMLCanvasElement | null
+  /**
+   * Stabilization counter-translate for this frame, 0..1 of frame size
+   * (round 4, §4). Applied with an extra 1.1x scale (10% crop margin).
+   */
+  stabilizeOffset?: { dx: number; dy: number }
 }
 
 /**
@@ -190,11 +310,24 @@ function drawGlitchStrips(
   }
 }
 
+export interface RenderTransformedSourceExtra {
+  /** Contain (fit) instead of cover-fit — used for non-black canvas backgrounds. */
+  fit?: boolean
+  /** Stabilization counter-translate for this frame, 0..1 of frame size. */
+  stabilizeOffset?: { dx: number; dy: number }
+}
+
 /**
- * Draw `source` cover-fitting the output box with the segment's
- * rotate / flip / filter / effect / fade / motion / transition applied.
- * Caller handles the black fill, the previous-frame underlay and any
- * wipe clip; this function owns the transform stack.
+ * Draw `source` cover-fitting (or containing, with `extra.fit`) the
+ * output box with the segment's crop / rotate / fine rotate / flip /
+ * filter / effect / fade / motion / keyframes / Ken Burns / transition
+ * applied. Caller handles the black fill, the previous-frame underlay
+ * and any wipe/iris clip; this function owns the transform stack.
+ *
+ * Filter intensity: when `seg.filterIntensity` < 1 the look filter is
+ * crossfaded — the unfiltered frame is drawn, then the filtered frame
+ * (same transform, offscreen) is composited over it at
+ * alpha = filterIntensity. At intensity 1 it is a single filtered pass.
  */
 function renderTransformedSource(
   ctx: CanvasRenderingContext2D,
@@ -208,32 +341,46 @@ function renderTransformedSource(
   height: number,
   trans: FrameTransition,
   filterStr: string,
+  extra?: RenderTransformedSourceExtra,
 ): void {
   const progress = clamp01(trans.progress)
-  const rot = seg.rotate
-  const swap = rot === 90 || rot === 270
+  const intensity = seg.effectIntensity ?? 1
+  const crop = seg.crop ?? { x: 0, y: 0, w: 1, h: 1 }
+  // Crop applies BEFORE rotate/flip: the source rect is the crop window.
+  const sx = crop.x * sw
+  const sy = crop.y * sh
+  const swCrop = Math.max(1, crop.w * sw)
+  const shCrop = Math.max(1, crop.h * sh)
+  const rot = seg.rotate + (seg.fineRotate ?? 0)
+  const swap = seg.rotate === 90 || seg.rotate === 270
   const boxW = swap ? height : width
   const boxH = swap ? width : height
-  // Motion: shake offset (deterministic per frame time).
+  const segLen = segLenSeconds > 0 ? segLenSeconds : 1
+
+  // Video keyframes + Ken Burns (round 4, items 17/29).
+  const vs = segmentVisualState(seg, posInSegSeconds, segLenSeconds)
+
+  // Motion offsets (deterministic per frame time).
   let shakeX = 0
   let shakeY = 0
-  if (seg.effect === 'shake') {
+  if (seg.effect === 'shake' && intensity > 0) {
     const n = Math.floor(posInSegSeconds * 24)
-    shakeX = (hash01(n) - 0.5) * 2 * 0.01 * width
-    shakeY = (hash01(n + 7) - 0.5) * 2 * 0.01 * height
+    shakeX = (hash01(n) - 0.5) * 2 * 0.01 * width * intensity
+    shakeY = (hash01(n + 7) - 0.5) * 2 * 0.01 * height * intensity
   }
-  // Transition: slide-in from the right (only with a previous frame;
-  // without one it falls back to a fade-in, handled via alpha below).
+  // VHS vertical jitter, seeded per frame.
+  let vhsY = 0
+  if (seg.effect === 'vhs' && intensity > 0) {
+    vhsY = (hash01(Math.floor(posInSegSeconds * 12)) - 0.5) * 2 * intensity
+  }
+  // Transition: slide / push-in from the right (only with a previous
+  // frame; without one they fall back to a fade-in, handled via alpha).
   let slideX = 0
   if (trans.type === 'slide' && trans.prevFrame) slideX = (1 - progress) * width
-  ctx.save()
-  ctx.translate(width / 2 + shakeX + slideX, height / 2 + shakeY)
-  ctx.rotate((rot * Math.PI) / 180)
-  // Transition: spin — half a turn, settling as progress -> 1.
-  if (trans.type === 'spin') ctx.rotate((1 - progress) * Math.PI)
-  ctx.scale(seg.flip ? -1 : 1, 1)
-  // Motion: zoom-in extra scale; transition: zoom / zoom-out / spin scale.
-  const segLen = segLenSeconds > 0 ? segLenSeconds : 1
+  if (trans.type === 'push' && trans.prevFrame) slideX = (1 - progress) * width
+
+  // Scale: cover (or contain) the cropped source, then the effect /
+  // transition / keyframe / Ken Burns / stabilization scales.
   let extraScale = 1
   if (seg.effect === 'zoom-in') {
     extraScale *= 1.12 - 0.12 * clamp01(posInSegSeconds / segLen)
@@ -241,10 +388,18 @@ function renderTransformedSource(
   if (trans.type === 'zoom') extraScale *= 1.15 - 0.15 * progress
   if (trans.type === 'zoom-out') extraScale *= 0.85 + 0.15 * progress
   if (trans.type === 'spin') extraScale *= 0.7 + 0.3 * progress
-  const scale = Math.max(boxW / sw, boxH / sh) * extraScale
-  const dw = sw * scale
-  const dh = sh * scale
-  // Fade alpha from the temporal effect.
+  if (trans.type === 'cross-zoom') extraScale *= 1.3 - 0.3 * progress
+  extraScale *= vs.scale
+  const stab = seg.stabilize && extra?.stabilizeOffset ? extra.stabilizeOffset : null
+  if (stab) extraScale *= 1.1 // 10% crop margin for the counter-translate
+  const baseScale = extra?.fit
+    ? Math.min(boxW / swCrop, boxH / shCrop)
+    : Math.max(boxW / swCrop, boxH / shCrop)
+  const scale = baseScale * extraScale
+  const dw = swCrop * scale
+  const dh = shCrop * scale
+
+  // Fade alpha from the temporal effect (+ old-film flicker).
   let alpha = 1
   const fadeSpan = 0.8
   if (seg.effect === 'fade-in' || seg.effect === 'fade-in-out') {
@@ -253,29 +408,150 @@ function renderTransformedSource(
   if (seg.effect === 'fade-out' || seg.effect === 'fade-in-out') {
     alpha = Math.min(alpha, Math.max(0, (segLenSeconds - posInSegSeconds) / fadeSpan))
   }
+  if (seg.effect === 'old-film' && intensity > 0) {
+    alpha *= 0.92 + 0.08 * hash01(Math.floor(posInSegSeconds * 24)) * intensity
+  }
   // Transition alpha: fade is alpha 0->1 over black; dissolve/slide/
-  // wipe with no snapshot fall back to a fade-in.
+  // wipe/push/iris with no snapshot fall back to a fade-in; cross-zoom
+  // fades in from the previous frame's snapshot.
   if (trans.type === 'fade') alpha *= progress
   else if (
-    (trans.type === 'dissolve' || trans.type === 'slide' || trans.type === 'wipe') &&
+    (trans.type === 'dissolve' || trans.type === 'slide' || trans.type === 'wipe' ||
+      trans.type === 'push' || trans.type === 'iris') &&
     !trans.prevFrame
   ) {
     alpha *= progress
+  } else if (trans.type === 'cross-zoom' && trans.prevFrame) {
+    alpha *= progress
   }
-  ctx.globalAlpha = clamp01(alpha)
-  ctx.filter = filterStr
-  ctx.drawImage(source, -dw / 2, -dh / 2, dw, dh)
-  ctx.filter = 'none'
-  ctx.globalAlpha = 1
-  // Motion: glitch effect strips.
-  if (seg.effect === 'glitch') {
-    drawGlitchStrips(ctx, source, sw, sh, dw, dh, Math.floor(posInSegSeconds * 12), 1)
+  alpha *= vs.opacity
+  alpha = clamp01(alpha)
+
+  // Effect filter suffixes (appended to the look filter in each pass).
+  let effectSuffix = ''
+  if (seg.effect === 'blur-soft' && intensity > 0) {
+    effectSuffix += ` blur(${(6 * intensity).toFixed(1)}px)`
+  }
+  if (seg.effect === 'old-film' && intensity > 0) {
+    effectSuffix += ' sepia(0.5) contrast(0.95) brightness(1.02)'
+  }
+  const lookFilter = filterStr === 'none' ? '' : filterStr
+
+  const cx = width / 2 + shakeX + slideX + vs.x * width + (stab ? -stab.dx * width : 0)
+  const cy = height / 2 + shakeY + vhsY + vs.y * height + (stab ? -stab.dy * height : 0)
+  const rotation = (rot * Math.PI) / 180 + (vs.rotate * Math.PI) / 180
+    + (trans.type === 'spin' ? (1 - progress) * Math.PI : 0)
+
+  /** One transformed draw of the (cropped) source into `target`. */
+  const drawPass = (
+    target: CanvasRenderingContext2D,
+    filter: string,
+    offX = 0,
+    offY = 0,
+    alphaMul = 1,
+  ): void => {
+    target.save()
+    target.translate(cx + offX, cy + offY)
+    target.rotate(rotation)
+    target.scale(seg.flip ? -1 : 1, 1)
+    target.globalAlpha = clamp01(alpha * alphaMul)
+    target.filter = filter === '' ? 'none' : filter
+    if (seg.effect === 'pixelate' && intensity > 0) {
+      // Pixelate: downscale to width/24 (scaled by intensity), then
+      // upscale with smoothing off.
+      const divisor = Math.max(2, Math.round(24 * intensity))
+      const tw = Math.max(2, Math.round(swCrop / divisor))
+      const th = Math.max(2, Math.round(shCrop / divisor))
+      const tiny = document.createElement('canvas')
+      tiny.width = tw
+      tiny.height = th
+      const tctx = tiny.getContext('2d')
+      if (tctx) {
+        tctx.drawImage(source, sx, sy, swCrop, shCrop, 0, 0, tw, th)
+        target.imageSmoothingEnabled = false
+        target.drawImage(tiny, -dw / 2, -dh / 2, dw, dh)
+        target.imageSmoothingEnabled = true
+      } else {
+        target.drawImage(source, sx, sy, swCrop, shCrop, -dw / 2, -dh / 2, dw, dh)
+      }
+    } else {
+      target.drawImage(source, sx, sy, swCrop, shCrop, -dw / 2, -dh / 2, dw, dh)
+    }
+    target.filter = 'none'
+    target.globalAlpha = 1
+    target.restore()
+  }
+
+  const filterIntensity = seg.filterIntensity ?? 1
+  if (lookFilter !== '' && filterIntensity < 1) {
+    // Crossfade: unfiltered pass, then the filtered pass composited
+    // over it at alpha = filterIntensity.
+    drawPass(ctx, effectSuffix.trim() === '' ? 'none' : effectSuffix.trim())
+    const off = document.createElement('canvas')
+    off.width = Math.max(1, width)
+    off.height = Math.max(1, height)
+    const octx = off.getContext('2d')
+    if (octx) {
+      drawPass(octx, `${lookFilter}${effectSuffix}`)
+      ctx.save()
+      ctx.globalAlpha = filterIntensity
+      ctx.drawImage(off, 0, 0)
+      ctx.restore()
+    }
+  } else {
+    drawPass(ctx, `${lookFilter}${effectSuffix}`.trim() === '' ? 'none' : `${lookFilter}${effectSuffix}`.trim())
+  }
+
+  // Motion: glitch effect strips (strength scaled by intensity).
+  if (seg.effect === 'glitch' && intensity > 0) {
+    drawGlitchStrips(ctx, source, sw, sh, dw, dh, Math.floor(posInSegSeconds * 12), intensity)
   }
   // Transition: glitch — same strips, strength (1 - progress).
   if (trans.type === 'glitch') {
     drawGlitchStrips(ctx, source, sw, sh, dw, dh, Math.floor(posInSegSeconds * 12), 1 - progress)
   }
-  ctx.restore()
+  // VHS: red-shifted re-draw (screen, low alpha, +2 px) + scanlines.
+  if (seg.effect === 'vhs' && intensity > 0) {
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    drawPass(ctx, 'sepia(1) hue-rotate(-50deg) saturate(3)', 2, 0, 0.12 * intensity)
+    ctx.restore()
+    const pattern = getScanlinePattern(ctx)
+    if (pattern) {
+      ctx.save()
+      ctx.globalAlpha = 0.12 * intensity
+      ctx.fillStyle = pattern
+      ctx.fillRect(0, 0, width, height)
+      ctx.restore()
+    }
+  }
+  // Light leak: warm radial gradient, top-left, screen composite.
+  if (seg.effect === 'light-leak' && intensity > 0) {
+    const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(width, height) * 0.8)
+    grad.addColorStop(0, `rgba(255, 160, 60, ${(0.35 * intensity).toFixed(3)})`)
+    grad.addColorStop(1, 'rgba(255, 160, 60, 0)')
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    ctx.fillStyle = grad
+    ctx.fillRect(0, 0, width, height)
+    ctx.restore()
+  }
+  // Old film: deterministic scratch lines.
+  if (seg.effect === 'old-film' && intensity > 0) {
+    const seed = Math.floor(posInSegSeconds * 8)
+    ctx.save()
+    ctx.globalAlpha = 0.15 * intensity
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1
+    for (let i = 0; i < 2; i++) {
+      const x = hash01(seed * 3 + i * 17) * width
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x + (hash01(seed + i) - 0.5) * 8, height)
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
 }
 
 /**
@@ -303,16 +579,21 @@ function toAlphaMask(mask: HTMLCanvasElement, width: number, height: number): HT
 }
 
 /**
- * Draw one video frame into a canvas with the segment's rotate / flip /
- * filter / colour adjustment / effect / fade / motion / transition
- * applied, cover-fitting the output box. Shared by the live preview and
- * the export render, so what you see is what exports.
+ * Draw one video frame into a canvas with the segment's crop / rotate /
+ * fine rotate / flip / filter / colour adjustment / effect / fade /
+ * motion / keyframes / Ken Burns / vignette / grain / transition
+ * applied, cover-fitting (or containing, for non-black canvas
+ * backgrounds) the output box. Shared by the live preview and the
+ * export render, so what you see is what exports.
  *
- * Order: look filter + colour adjust (seg.filter, seg.color), fade alpha
- * (seg.effect), motion (seg.effect zoom-in/shake/glitch), then transition
- * compositing. With no transition argument (or type 'none') the output
- * is identical to the previous behaviour for a segment with filter
- * 'none' and a neutral colour adjustment.
+ * Order: canvas background (black / colour / blurred frame / image),
+ * previous-frame underlay for transitions, look filter + colour adjust
+ * (seg.filter, seg.color, crossfaded by seg.filterIntensity), fade
+ * alpha (seg.effect), motion (seg.effect zoom-in/shake/glitch/vhs/…),
+ * then transition compositing, then vignette/grain. With no transition
+ * argument (or type 'none') the output is identical to the previous
+ * behaviour for a segment with filter 'none' and a neutral colour
+ * adjustment.
  *
  * `opts` (round 3, §8): when a person-segmentation mask is supplied and
  * the effective background mode is not 'off', the frame is drawn to an
@@ -332,28 +613,98 @@ export function drawVideoFrame(
   opts?: DrawFrameOptions,
 ): void {
   ctx.save()
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, width, height)
   const trans: FrameTransition = transition ?? { type: 'none', progress: 0, prevFrame: null }
   const progress = clamp01(trans.progress)
+  const canvasBg: CanvasBackground = opts?.canvasBg ?? { mode: 'black', color: '#000000' }
+  const videoReady = video.readyState >= 2 && video.videoWidth > 0
+  // Canvas background (round 4, §3), BEFORE the video is drawn. When
+  // the mode is not black and the aspects differ, the video is drawn
+  // CONTAINED (fit) over the background; when they match, cover == fit.
+  let fit = false
+  if (canvasBg.mode === 'color') {
+    ctx.fillStyle = canvasBg.color
+    ctx.fillRect(0, 0, width, height)
+  } else if (canvasBg.mode === 'blur' && videoReady) {
+    const bScale = Math.max(width / video.videoWidth, height / video.videoHeight)
+    const bdw = video.videoWidth * bScale
+    const bdh = video.videoHeight * bScale
+    ctx.save()
+    ctx.filter = 'blur(24px) brightness(0.7)'
+    ctx.drawImage(video, (width - bdw) / 2, (height - bdh) / 2, bdw, bdh)
+    ctx.restore()
+  } else if (canvasBg.mode === 'image' && opts?.bgImage) {
+    const img = opts.bgImage
+    const iw = img instanceof HTMLImageElement ? img.naturalWidth || img.width : img.width
+    const ih = img instanceof HTMLImageElement ? img.naturalHeight || img.height : img.height
+    if (iw > 0 && ih > 0) {
+      const iScale = Math.max(width / iw, height / ih)
+      const idw = iw * iScale
+      const idh = ih * iScale
+      ctx.drawImage(img, (width - idw) / 2, (height - idh) / 2, idw, idh)
+    } else {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, width, height)
+    }
+  } else {
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, width, height)
+  }
+  if (canvasBg.mode !== 'black' && videoReady) {
+    const sourceAspect = video.videoWidth / video.videoHeight
+    const outAspect = width / height
+    fit = Math.abs(sourceAspect - outAspect) > 0.01
+  }
+  const extra = { fit, stabilizeOffset: opts?.stabilizeOffset }
   // Previous segment's last frame underneath, for dissolve / slide /
-  // wipe / spin.
-  if (
-    (trans.type === 'dissolve' || trans.type === 'slide' || trans.type === 'wipe' || trans.type === 'spin') &&
-    trans.prevFrame
-  ) {
+  // wipe / spin / push / iris / cross-zoom. Push shoves the previous
+  // frame left as the current one slides in from the right.
+  const prevTypes: FrameTransition['type'][] = [
+    'dissolve', 'slide', 'wipe', 'spin', 'push', 'iris', 'cross-zoom',
+  ]
+  if (prevTypes.includes(trans.type) && trans.prevFrame) {
     const pf = trans.prevFrame
     const pScale = Math.max(width / pf.width, height / pf.height)
     const pdw = pf.width * pScale
     const pdh = pf.height * pScale
-    ctx.drawImage(pf, (width - pdw) / 2, (height - pdh) / 2, pdw, pdh)
+    const px = trans.type === 'push' ? (width - pdw) / 2 - progress * width : (width - pdw) / 2
+    ctx.drawImage(pf, px, (height - pdh) / 2, pdw, pdh)
   }
-  if (video.readyState >= 2 && video.videoWidth > 0) {
+  if (videoReady) {
     const composed = composedCanvasFilter(seg.filter ?? 'none', seg.color)
     // Background-removal path: mask supplied + effective mode not 'off'.
     const segMode = seg.removeBackground ? (seg.bgMode ?? 'off') : 'off'
     const effectiveMode = opts?.bgMode ?? segMode
     const bgColor = opts?.bgColor ?? seg.bgColor ?? '#000000'
+    const drawMain = (): void => {
+      if (trans.type === 'wipe' && trans.prevFrame) {
+        // Wipe: current frame revealed left-to-right over the previous one.
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, width * progress, height)
+        ctx.clip()
+        renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
+        ctx.restore()
+      } else if (trans.type === 'iris' && trans.prevFrame) {
+        // Iris: current frame revealed by a circle growing from the centre.
+        const diagonal = Math.sqrt(width * width + height * height)
+        ctx.save()
+        ctx.beginPath()
+        ctx.arc(width / 2, height / 2, (progress * diagonal) / 2, 0, Math.PI * 2)
+        ctx.clip()
+        renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
+        ctx.restore()
+      } else {
+        renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
+      }
+      // Flash: white overlay fading out over the current frame.
+      if (trans.type === 'flash') {
+        ctx.save()
+        ctx.globalAlpha = 1 - progress
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, width, height)
+        ctx.restore()
+      }
+    }
     if (opts?.bgMask && effectiveMode !== 'off') {
       const off = document.createElement('canvas')
       off.width = width
@@ -362,7 +713,9 @@ export function drawVideoFrame(
       if (octx) {
         const vw = video.videoWidth
         const vh = video.videoHeight
-        const scale = Math.max(width / vw, height / vh)
+        const scale = fit
+          ? Math.min(width / vw, height / vh)
+          : Math.max(width / vw, height / vh)
         const dw = vw * scale
         const dh = vh * scale
         octx.filter = composed
@@ -397,25 +750,401 @@ export function drawVideoFrame(
           ctx.beginPath()
           ctx.rect(0, 0, width * progress, height)
           ctx.clip()
-          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none')
+          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+          ctx.restore()
+        } else if (trans.type === 'iris' && trans.prevFrame) {
+          const diagonal = Math.sqrt(width * width + height * height)
+          ctx.save()
+          ctx.beginPath()
+          ctx.arc(width / 2, height / 2, (progress * diagonal) / 2, 0, Math.PI * 2)
+          ctx.clip()
+          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
           ctx.restore()
         } else {
-          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none')
+          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+        }
+        if (trans.type === 'flash') {
+          ctx.save()
+          ctx.globalAlpha = 1 - progress
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, width, height)
+          ctx.restore()
         }
       }
-    } else if (trans.type === 'wipe' && trans.prevFrame) {
-      // Wipe: current frame revealed left-to-right over the previous one.
-      ctx.save()
-      ctx.beginPath()
-      ctx.rect(0, 0, width * progress, height)
-      ctx.clip()
-      renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed)
-      ctx.restore()
     } else {
-      renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed)
+      drawMain()
     }
   }
+  applyVignetteGrain(ctx, seg, posInSegSeconds, width, height)
   ctx.restore()
+}
+
+/**
+ * Draw one shape overlay (round 4, item 49), shared by export and the
+ * preview. x/y = top-left 0..1, w/h = 0..1 of the canvas. Keyframes
+ * interpolate x/y/scale/opacity; rect = filled rounded rect + stroke,
+ * circle = ellipse, line = stroked line from (x,y) to (x+w, y+h),
+ * arrow = line + arrowhead at the end.
+ */
+export function drawShapeOverlay(
+  ctx: CanvasRenderingContext2D,
+  shape: ShapeOverlay,
+  width: number,
+  height: number,
+  localSeconds: number,
+): void {
+  const dur = Math.max(0.1, shape.duration)
+  const t01 = Math.max(0, Math.min(1, localSeconds / dur))
+  const vs = interpolateKeyframes(shape.keyframes ?? [], t01, {
+    x: shape.x,
+    y: shape.y,
+    scale: 1,
+    opacity: shape.opacity ?? 1,
+  })
+  if (vs.opacity <= 0) return
+  const x = vs.x * width
+  const y = vs.y * height
+  const w = shape.w * width * vs.scale
+  const h = shape.h * height * vs.scale
+  const strokePx = Math.max(1, (shape.strokeWidth ?? 0) * (height / 720))
+  ctx.save()
+  ctx.globalAlpha = vs.opacity
+  ctx.globalCompositeOperation = blendComposite(shape.blend ?? 'normal')
+  withOverlayMask(ctx, shape.mask ?? 'none', x, y, Math.max(1, w), Math.max(1, h), (c) => {
+    c.save()
+    c.globalAlpha = vs.opacity
+    c.globalCompositeOperation = blendComposite(shape.blend ?? 'normal')
+    c.fillStyle = shape.fill
+    c.strokeStyle = shape.stroke
+    c.lineWidth = strokePx
+    c.lineCap = 'round'
+    c.lineJoin = 'round'
+    if (shape.kind === 'rect') {
+      const roundRect = (
+        c as unknown as {
+          roundRect?: (x: number, y: number, w: number, h: number, r: number) => void
+        }
+      ).roundRect
+      c.beginPath()
+      if (roundRect) roundRect.call(c, x, y, w, h, Math.min(w, h) * 0.1)
+      else c.rect(x, y, w, h)
+      c.fill()
+      if (strokePx > 0 && shape.stroke) c.stroke()
+    } else if (shape.kind === 'circle') {
+      c.beginPath()
+      c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2)
+      c.fill()
+      if (strokePx > 0 && shape.stroke) c.stroke()
+    } else {
+      // line / arrow: from (x, y) to (x+w, y+h).
+      const x2 = x + w
+      const y2 = y + h
+      c.beginPath()
+      c.moveTo(x, y)
+      c.lineTo(x2, y2)
+      c.stroke()
+      if (shape.kind === 'arrow') {
+        const angle = Math.atan2(y2 - y, x2 - x)
+        const head = Math.max(8, Math.min(24, Math.hypot(w, h) * 0.15))
+        c.beginPath()
+        c.moveTo(x2, y2)
+        c.lineTo(x2 - head * Math.cos(angle - 0.45), y2 - head * Math.sin(angle - 0.45))
+        c.moveTo(x2, y2)
+        c.lineTo(x2 - head * Math.cos(angle + 0.45), y2 - head * Math.sin(angle + 0.45))
+        c.stroke()
+        c.beginPath()
+        c.arc(x2, y2, strokePx / 2, 0, Math.PI * 2)
+        c.fill()
+      }
+    }
+    c.restore()
+  })
+  ctx.restore()
+}
+
+// Cached half-frame canvases for split-screen (reused across frames).
+let splitHalfA: HTMLCanvasElement | null = null
+let splitHalfB: HTMLCanvasElement | null = null
+
+/**
+ * Split-screen (round 4, item 28): draws segment[0] and segment[1]
+ * side by side ('side') or stacked ('top') for the timeline region
+ * they overlap. Each half is rendered through the shared
+ * `drawVideoFrame` path (same crop/filters/effects as a normal frame).
+ * Both halves share the `video` element's current frame unless
+ * `opts.secondVideo` is given — the export passes a second element
+ * seeking to segment[1]'s source time; the preview may do the same,
+ * or accept the same-frame fallback. No-op (draws nothing) unless the
+ * edit has exactly two segments and splitScreen is on.
+ */
+export function drawSplitScreen(
+  ctx: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  edit: EditorEdit,
+  timelinePos: number,
+  size: { width: number; height: number },
+  opts?: { secondVideo?: HTMLVideoElement },
+): void {
+  if ((edit.splitScreen ?? 'none') === 'none') return
+  if (edit.segments.length !== 2) return
+  const [seg0, seg1] = edit.segments
+  const len0 = segmentTimelineLength(seg0)
+  const len1 = segmentTimelineLength(seg1)
+  const pos0 = Math.max(0, Math.min(len0, timelinePos))
+  const pos1 = Math.max(0, Math.min(len1, timelinePos))
+  const side = edit.splitScreen === 'side'
+  const halfW = side ? Math.floor(size.width / 2) : size.width
+  const halfH = side ? size.height : Math.floor(size.height / 2)
+  const drawHalf = (
+    half: HTMLCanvasElement | null,
+    srcVideo: HTMLVideoElement,
+    seg: VideoSegment,
+    pos: number,
+    len: number,
+  ): HTMLCanvasElement | null => {
+    if (!half || half.width !== halfW || half.height !== halfH) {
+      half = document.createElement('canvas')
+      half.width = Math.max(2, halfW)
+      half.height = Math.max(2, halfH)
+    }
+    const hctx = half.getContext('2d')
+    if (!hctx) return half
+    drawVideoFrame(hctx, srcVideo, seg, pos, len, half.width, half.height)
+    return half
+  }
+  splitHalfA = drawHalf(splitHalfA, video, seg0, pos0, len0)
+  splitHalfB = drawHalf(splitHalfB, opts?.secondVideo ?? video, seg1, pos1, len1)
+  ctx.save()
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, size.width, size.height)
+  if (splitHalfA) ctx.drawImage(splitHalfA, 0, 0, halfW, halfH)
+  if (splitHalfB) ctx.drawImage(splitHalfB, side ? halfW : 0, side ? 0 : halfH, halfW, halfH)
+  ctx.restore()
+}
+
+/**
+ * Draw one text overlay (round 4, items 33–38), shared by export and
+ * the preview. Handles multi-line text (`\n`, stacked with
+ * `lineHeight`), alignment, letter-spacing, shadow, stroke width,
+ * background shapes (rounded bar / badge pill / underline), arc curve,
+ * and karaoke word highlight (`overlay.words` — the word sounding at
+ * the local time is drawn in yellow; ignored for typewriter animation
+ * or multi-line text).
+ */
+export function drawTextOverlay(
+  ctx: CanvasRenderingContext2D,
+  text: TextOverlay,
+  timelinePos: number,
+  width: number,
+  height: number,
+): void {
+  const local = timelinePos - text.start
+  if (local < 0 || local >= text.duration) return
+  const vs = textVisualState(text, local)
+  if (vs.alpha <= 0 || vs.text.length === 0) return
+  const fontPx = Math.max(10, text.size * height) * vs.scale
+  const fontFamily = textFontFamily(text.font, text.customFontFamily)
+  const fontStr = `${text.bold ? '700' : '400'} ${fontPx}px ${fontFamily}`
+  const align = text.align ?? 'center'
+  const lineHeightPx = fontPx * (text.lineHeight ?? 1.15)
+  const lines = vs.text.split('\n')
+  const strokeW = Math.max(0, fontPx * (text.strokeWidth ?? 0.08))
+  const shadowStrength = text.shadow ?? 0
+  const letterSpacingEm = text.letterSpacing ?? 0
+
+  ctx.save()
+  ctx.font = fontStr
+  if (letterSpacingEm !== 0) {
+    try {
+      ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing =
+        `${letterSpacingEm}em`
+    } catch {
+      // Older browsers ignore letterSpacing — plain text still draws.
+    }
+  }
+  const lineWidths = lines.map((line) => ctx.measureText(line).width)
+  const maxW = Math.max(...lineWidths, 1)
+  const totalH = lines.length * lineHeightPx
+  const cx = vs.x * width
+  const cy = vs.y * height
+  const padX = fontPx * 0.3
+  const padY = fontPx * 0.25
+  // Effective background: explicit bgShape wins; otherwise the legacy
+  // bar/highlight styles keep their bar (old drafts have bgShape 'none').
+  const bgShape =
+    (text.bgShape ?? 'none') !== 'none'
+      ? (text.bgShape as 'rounded' | 'badge' | 'underline')
+      : text.style === 'bar' || text.style === 'highlight'
+        ? 'rounded'
+        : 'none'
+  const hasBg = bgShape === 'rounded' || bgShape === 'badge'
+  const bw = hasBg ? maxW + padX * 2 : maxW
+  const bh = hasBg ? totalH + padY * 2 : totalH
+  const bx = cx - bw / 2
+  const by = cy - bh / 2
+  const contentLeft = hasBg ? bx + padX : cx - maxW / 2
+  const contentRight = hasBg ? bx + bw - padX : cx + maxW / 2
+  const lineX = (): number => {
+    if (align === 'left') return contentLeft
+    if (align === 'right') return contentRight
+    return cx
+  }
+  const firstLineTop = hasBg ? by + padY + lineHeightPx / 2 : cy - totalH / 2 + lineHeightPx / 2
+  const badgeText = bgShape === 'badge'
+  const textFill = badgeText ? '#111827' : text.color
+
+  // Mask box: pad by the stroke + glyph overhang so a circle mask
+  // never clips the first/last glyph (the preview masks the padded
+  // HTML element, so the export must match it).
+  const mbx = bx - padX
+  const mby = by - padY
+  const mbw = bw + padX * 2
+  const mbh = bh + padY * 2
+  withOverlayMask(ctx, text.mask ?? 'none', mbx, mby, mbw, mbh, (c) => {
+    c.save()
+    c.globalAlpha = vs.alpha
+    c.globalCompositeOperation = blendComposite(text.blend ?? 'normal')
+    c.font = fontStr
+    if (letterSpacingEm !== 0) {
+      try {
+        ;(c as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing =
+          `${letterSpacingEm}em`
+      } catch {
+        // Ignore.
+      }
+    }
+    c.textAlign = align
+    c.textBaseline = 'middle'
+    c.lineWidth = strokeW
+    if (shadowStrength > 0) {
+      c.shadowColor = 'rgba(0,0,0,0.6)'
+      c.shadowBlur = fontPx * 0.2 * shadowStrength
+      c.shadowOffsetY = fontPx * 0.05 * shadowStrength
+    }
+    if (hasBg) {
+      const roundRect = (
+        c as unknown as {
+          roundRect?: (x: number, y: number, w: number, h: number, r: number) => void
+        }
+      ).roundRect
+      c.fillStyle =
+        bgShape === 'badge'
+          ? text.color
+          : text.style === 'highlight' && (text.bgShape ?? 'none') === 'none'
+            ? '#facc15'
+            : 'rgba(0,0,0,0.55)'
+      const radius = bgShape === 'badge' ? bh / 2 : fontPx * 0.25
+      if (roundRect) {
+        c.beginPath()
+        roundRect.call(c, bx, by, bw, bh, radius)
+        c.fill()
+      } else {
+        c.fillRect(bx, by, bw, bh)
+      }
+    }
+    const paint = (str: string, x: number, y: number): void => {
+      if (text.style === 'outline') {
+        c.strokeStyle = badgeText ? '#111827' : text.color
+        c.strokeText(str, x, y)
+      } else {
+        if (strokeW > 0) {
+          c.strokeStyle = 'rgba(0,0,0,0.75)'
+          c.strokeText(str, x, y)
+        }
+        c.fillStyle = textFill
+        c.fillText(str, x, y)
+      }
+    }
+    const useWords =
+      !!text.words && text.words.length > 0 && lines.length === 1 && text.animation !== 'typewriter'
+    if (text.curve === 'arc' && lines.length === 1 && !useWords) {
+      // Arc: bend the line along a circle of radius 3 * fontPx, the
+      // text centred on top of the arc.
+      const line = lines[0]
+      const radius = 3 * fontPx
+      const chars = [...line]
+      const charWidths = chars.map((ch) => c.measureText(ch).width)
+      const totalW = charWidths.reduce((s, w) => s + w, 0)
+      const totalAngle = totalW / radius
+      let cursor = -totalAngle / 2
+      const cyArc = firstLineTop
+      for (let i = 0; i < chars.length; i++) {
+        const halfAngle = charWidths[i] / 2 / radius
+        const angle = cursor + halfAngle
+        const px = cx + radius * Math.sin(angle)
+        const py = cyArc + radius - radius * Math.cos(angle)
+        c.save()
+        c.translate(px, py)
+        c.rotate(angle)
+        c.textAlign = 'center'
+        paint(chars[i], 0, 0)
+        c.restore()
+        cursor += charWidths[i] / radius
+      }
+    } else if (useWords) {
+      // Karaoke: word-by-word on one line; the sounding word is yellow.
+      const words = text.words ?? []
+      const spaceW = c.measureText(' ').width
+      const wordWidths = words.map((w) => c.measureText(w.text).width)
+      const totalW = wordWidths.reduce((s, w) => s + w, 0) + spaceW * Math.max(0, words.length - 1)
+      let cursor = align === 'left' ? contentLeft : align === 'right' ? contentRight - totalW : cx - totalW / 2
+      const y = firstLineTop
+      const prevAlign = c.textAlign
+      c.textAlign = 'left'
+      for (let i = 0; i < words.length; i++) {
+        const w = words[i]
+        const isCurrent = local >= w.start && local < w.end
+        if (text.style === 'outline') {
+          c.strokeStyle = isCurrent ? '#facc15' : badgeText ? '#111827' : text.color
+          c.strokeText(w.text, cursor, y)
+        } else {
+          if (strokeW > 0) {
+            c.strokeStyle = 'rgba(0,0,0,0.75)'
+            c.strokeText(w.text, cursor, y)
+          }
+          c.fillStyle = isCurrent ? '#facc15' : textFill
+          c.fillText(w.text, cursor, y)
+        }
+        cursor += wordWidths[i] + spaceW
+      }
+      c.textAlign = prevAlign
+    } else {
+      for (let i = 0; i < lines.length; i++) {
+        paint(lines[i], lineX(), firstLineTop + i * lineHeightPx)
+      }
+    }
+    if (bgShape === 'underline') {
+      // Thick underline bar in the overlay colour, under the last line.
+      const lastY = firstLineTop + (lines.length - 1) * lineHeightPx
+      const barH = Math.max(2, fontPx * 0.14)
+      c.shadowColor = 'transparent'
+      c.shadowBlur = 0
+      c.shadowOffsetY = 0
+      c.fillStyle = text.color
+      c.fillRect(contentLeft, lastY + fontPx * 0.55, maxW, barH)
+    }
+    c.restore()
+  })
+  ctx.restore()
+}
+
+function pickAudioMimeType(): string {
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ]
+  for (const mimeType of candidates) {
+    try {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(mimeType)) {
+        return mimeType
+      }
+    } catch {
+      // Ignore and try the next one.
+    }
+  }
+  return ''
 }
 
 function pickMimeType(): { mimeType: string; container: 'mp4' | 'webm' } {
@@ -465,12 +1194,23 @@ function loadMedia(
 export async function renderEditorExport(
   inputs: EditorExportInputs,
 ): Promise<EditorExportOutcome> {
-  const { sourceFile, edit, quality, musicFiles, pipFiles, pip2Files, onProgress, isCancelled } = inputs
+  const {
+    sourceFile, edit, quality, musicFiles, pipFiles, pip2Files, onProgress, isCancelled,
+  } = inputs
   const total = edit.segments.reduce((sum, s) => sum + segmentTimelineLength(s), 0)
   if (total <= 0) return { ok: false, cancelled: false, error: 'Nothing to export — the timeline is empty.' }
   if (typeof MediaRecorder === 'undefined') {
     return { ok: false, cancelled: false, error: 'This browser cannot record video (MediaRecorder is unavailable).' }
   }
+  // Round 4, §1/§3: fps + bitrate tier + resolution. `quality` is the
+  // tier ('lower' | 'recommended' | 'higher') or, for the pre-round-4
+  // caller, the legacy long-edge number (then it IS the resolution).
+  const exportFps: ExportFps = inputs.fps ?? 30
+  const qualityTier: ExportQuality = typeof quality === 'string' ? quality : 'recommended'
+  const videoBitsPerSecond = EXPORT_BITRATES[qualityTier]
+  const longEdge = inputs.resolution ?? (typeof quality === 'number' ? quality : 720)
+  const audioOnly = inputs.audioOnly ?? false
+  const withoutAudio = inputs.withoutAudio ?? false
 
   const sourceUrl = URL.createObjectURL(sourceFile)
   const ownedUrls: string[] = [sourceUrl]
@@ -481,12 +1221,32 @@ export async function renderEditorExport(
   try {
     const video = (await loadMedia(sourceUrl, 'video')) as HTMLVideoElement
     video.playsInline = true
-    const size = outputSize(edit.ratio, quality, video.videoWidth, video.videoHeight)
+    const size = outputSize(edit.ratio, longEdge, video.videoWidth, video.videoHeight)
     const canvas = document.createElement('canvas')
     canvas.width = size.width
     canvas.height = size.height
     const ctx = canvas.getContext('2d')
     if (!ctx) return { ok: false, cancelled: false, error: 'This browser could not create the export canvas.' }
+
+    // Canvas background image (round 4, item 56): loaded once here,
+    // passed to drawVideoFrame as an element.
+    let bgImage: HTMLImageElement | null = null
+    if ((edit.canvasBg?.mode ?? 'black') === 'image' && inputs.bgImageFile) {
+      const bgUrl = URL.createObjectURL(inputs.bgImageFile)
+      ownedUrls.push(bgUrl)
+      try {
+        bgImage = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const img = new Image()
+          img.onload = () => resolve(img)
+          img.onerror = () => reject(new Error('Could not load the canvas background image.'))
+          img.src = bgUrl
+        })
+      } catch {
+        // A background image the user picked must not silently
+        // export as black — fail honestly instead.
+        return { ok: false, cancelled: false, error: 'Could not load the canvas background image.' }
+      }
+    }
 
     // --- background removal: the segmenter must be loaded before the
     // export starts, so the export matches the preview. The editor
@@ -510,10 +1270,19 @@ export async function renderEditorExport(
     }
 
     // --- audio graph: video audio + music tracks -> recorder + speakers
+    // `withoutAudio` skips the graph entirely (video-only export).
     let streamDest: MediaStreamAudioDestinationNode | null = null
     let videoGain: GainNode | null = null
-    const musicNodes: { el: HTMLAudioElement; gain: GainNode; trackId: string; rate: number }[] = []
+    const musicNodes: {
+      el: HTMLAudioElement
+      gain: GainNode
+      trackId: string
+      rate: number
+      normalizeFactor: number
+      currentDuck: number
+    }[] = []
     try {
+      if (withoutAudio) throw new Error('without-audio export — skip the audio graph')
       audioCtx = new AudioContext()
       streamDest = audioCtx.createMediaStreamDestination()
       const videoSource = audioCtx.createMediaElementSource(video)
@@ -523,21 +1292,24 @@ export async function renderEditorExport(
       videoGain.connect(audioCtx.destination)
       for (const track of edit.music) {
         let url: string | null = null
+        let trackFile: File | null = null
         if (track.kind === 'detached') {
           // Detached audio comes from the project video file itself.
           url = sourceUrl
+          trackFile = sourceFile
         } else {
-          // 'music' and 'voiceover' are backed by a File in musicFiles.
+          // 'music', 'voiceover' and 'sfx' are backed by a File in musicFiles.
           const file = musicFiles.get(track.id)
           if (!file) continue
+          trackFile = file
           url = URL.createObjectURL(file)
           ownedUrls.push(url)
         }
         const el = (await loadMedia(url, 'audio')) as HTMLAudioElement
-        // Voice effect (§12): playbackRate + preservesPitch=false.
-        // The element then advances rate× faster; the sync math in the
-        // draw loop seeks to sourceOffset + elapsed * rate.
-        const rate = voiceEffectRate(track.voiceEffect)
+        // Voice effect (§12) + audio speed (round 4, item 42):
+        // playbackRate is the combined rate; the sync math seeks to
+        // sourceOffset + elapsed * combinedRate.
+        const rate = (track.speed ?? 1) * voiceEffectRate(track.voiceEffect)
         el.playbackRate = rate
         el.preservesPitch = false
         const source = audioCtx.createMediaElementSource(el)
@@ -558,15 +1330,29 @@ export async function renderEditorExport(
         }
         gain.connect(streamDest)
         gain.connect(audioCtx.destination)
-        musicNodes.push({ el, gain, trackId: track.id, rate })
+        // Normalization (round 4, item 41): measure the peak once at
+        // load and scale by 1/peak (max boost 6 dB, factor <= 2).
+        // Best-effort — a decode failure leaves the factor at 1.
+        let normalizeFactor = 1
+        if (track.normalize && trackFile) {
+          try {
+            const buffer = await decodeFileToAudioBuffer(trackFile)
+            normalizeFactor = normalizeGainFactor(buffer)
+          } catch {
+            normalizeFactor = 1
+          }
+        }
+        musicNodes.push({ el, gain, trackId: track.id, rate, normalizeFactor, currentDuck: 1 })
       }
       await audioCtx.resume()
     } catch {
       // Audio graph failed (e.g. no audio hardware) — fall back to
       // video-only export rather than failing the whole render.
+      // (withoutAudio lands here on purpose, by the throw above.)
       audioCtx = null
       streamDest = null
       videoGain = null
+      musicNodes.length = 0
     }
 
     // --- picture-in-picture elements (muted; only the picture is used)
@@ -609,15 +1395,173 @@ export async function renderEditorExport(
       })
     await Promise.all(pipNodes.map((n) => preRollPip(n.el)))
 
+    // --- split-screen (round 4, item 28): a second video element for
+    // segment[1]'s half. Only when the edit has exactly two normal
+    // (non-frozen, non-reversed) segments; otherwise the export falls
+    // back to the normal sequential render.
+    let splitActive =
+      (edit.splitScreen ?? 'none') !== 'none' &&
+      edit.segments.length === 2 &&
+      !isFrozenSegment(edit.segments[0]) &&
+      !edit.segments[0].reversed &&
+      !isFrozenSegment(edit.segments[1]) &&
+      !edit.segments[1].reversed
+    let splitVideo: HTMLVideoElement | null = null
+    if (splitActive) {
+      try {
+        splitVideo = (await loadMedia(sourceUrl, 'video')) as HTMLVideoElement
+        splitVideo.muted = true
+        splitVideo.playsInline = true
+      } catch {
+        // No second element — fall back to the normal render.
+        splitActive = false
+        splitVideo = null
+      }
+    }
+
+    /** Stabilization counter-translate for a segment at a timeline position (round 4, §4). */
+    const stabilizationOffsetFor = (
+      s: VideoSegment,
+      posInSeg: number,
+    ): { dx: number; dy: number } | undefined => {
+      if (!s.stabilize) return undefined
+      const data = inputs.stabilization?.get(s.id)
+      if (!data || data.times.length === 0) return undefined
+      let idx = 0
+      for (let i = 0; i < data.times.length; i++) {
+        if (data.times[i] <= posInSeg) idx = i
+        else break
+      }
+      return { dx: data.dx[idx] ?? 0, dy: data.dy[idx] ?? 0 }
+    }
+
+    /**
+     * Music sync (gain updated EVERY tick): volume keyframes + fades
+     * (musicVolumeAt), ducking with smoothing (duckFactorAt, lerped
+     * 0.2/tick so the gain never pumps), normalization, mute/solo.
+     * Shared by the video export and the audio-only export.
+     */
+    const syncMusic = (timelinePos: number): void => {
+      const anySolo = edit.music.some((m) => m.solo)
+      for (const node of musicNodes) {
+        const track = edit.music.find((m) => m.id === node.trackId)
+        if (!track) continue
+        const local = timelinePos - track.start
+        const targetDuck = duckFactorAt(edit, timelinePos, track.id)
+        node.currentDuck += (targetDuck - node.currentDuck) * 0.2
+        const soloGain = anySolo && !track.solo ? 0 : 1
+        node.gain.gain.value =
+          musicVolumeAt(track, local) * node.currentDuck * node.normalizeFactor * soloGain
+        const inside = timelinePos >= track.start && timelinePos < track.start + track.duration
+        if (inside && soloGain > 0) {
+          // Combined rate (audio speed × voice effect): the element
+          // advances rate× faster, so seek to sourceOffset + elapsed * rate.
+          const want = track.sourceOffset + local * node.rate
+          if (node.el.paused) {
+            node.el.currentTime = want
+            void node.el.play().catch(() => undefined)
+          } else if (Math.abs(node.el.currentTime - want) > 0.4) {
+            node.el.currentTime = want
+          }
+        } else if (!node.el.paused) {
+          node.el.pause()
+        }
+      }
+    }
+
     const { mimeType, container } = pickMimeType()
-    const canvasStream = canvas.captureStream(30)
+    // Audio-only export (round 4, item 46): record the audio stream
+    // only — no canvas, no video track. The outcome blob is audio
+    // (mimeType from the recorder, container reported honestly).
+    if (audioOnly) {
+      if (!streamDest || streamDest.stream.getAudioTracks().length === 0) {
+        return {
+          ok: false,
+          cancelled: false,
+          error: 'Audio-only export needs audio — the timeline has no audible track.',
+        }
+      }
+      const audioMime = pickAudioMimeType()
+      recorder = audioMime
+        ? new MediaRecorder(streamDest.stream, { mimeType: audioMime, audioBitsPerSecond: 128_000 })
+        : new MediaRecorder(streamDest.stream, { audioBitsPerSecond: 128_000 })
+      const audioChunks: Blob[] = []
+      const audioStopped = new Promise<void>((resolve) => {
+        recorder?.addEventListener('stop', () => resolve())
+      })
+      recorder.addEventListener('dataavailable', (e) => {
+        if (e.data.size > 0) audioChunks.push(e.data)
+      })
+      recorder.start(250)
+      // Drive the timeline with a wall clock: there is no canvas, so
+      // the music sync below is the only clock. The video element is
+      // played (through the graph, so its own audio is recorded) and
+      // re-seeked each tick to the current segment's source time, so
+      // splits/speeds stay in sync with the wall clock.
+      const audioStartedAt = performance.now()
+      const audioDeadline = audioStartedAt + (total + 60) * 1000
+      void video.play().catch(() => undefined)
+      const audioOutcome = await new Promise<EditorExportOutcome>((resolve) => {
+        const tick = () => {
+          if (isCancelled()) {
+            resolve({ ok: false, cancelled: true })
+            return
+          }
+          if (performance.now() > audioDeadline) {
+            resolve({ ok: false, cancelled: false, error: 'Export timed out.' })
+            return
+          }
+          const timelinePos = Math.min(total, (performance.now() - audioStartedAt) / 1000)
+          const at = segmentAt(edit, timelinePos)
+          if (at) {
+            const posInSeg = Math.max(0, timelinePos - segmentTimelineStart(edit, at.index))
+            if (videoGain) videoGain.gain.value = at.segment.reversed ? 0 : at.segment.volume
+            if (isFrozenSegment(at.segment)) {
+              void video.pause()
+            } else if (!at.segment.reversed) {
+              video.playbackRate = segmentSpeedAt(at.segment, posInSeg)
+              const want = segmentSourceAt(at.segment, posInSeg)
+              if (!video.seeking && Math.abs(video.currentTime - want) > 0.15) {
+                video.currentTime = want
+              }
+              if (video.paused) void video.play().catch(() => undefined)
+            } else {
+              void video.pause()
+            }
+          }
+          syncMusic(timelinePos)
+          onProgress(timelinePos, total)
+          if (timelinePos >= total - 0.02) {
+            resolve({ ok: true, blob: new Blob([], { type: audioMime || 'audio/webm' }), mimeType: audioMime || 'audio/webm', container, seconds: total })
+            return
+          }
+          raf = requestAnimationFrame(tick)
+        }
+        raf = requestAnimationFrame(tick)
+      })
+      if (recorder.state !== 'inactive') {
+        recorder.stop()
+        await audioStopped
+      }
+      cancelAnimationFrame(raf)
+      for (const node of musicNodes) node.el.pause()
+      if (audioCtx) void audioCtx.close()
+      if (!audioOutcome.ok) return audioOutcome
+      const audioBlob = new Blob(audioChunks, { type: audioMime || 'audio/webm' })
+      if (audioBlob.size === 0) {
+        return { ok: false, cancelled: false, error: 'Export finished but the recording was empty.' }
+      }
+      return { ok: true, blob: audioBlob, mimeType: audioBlob.type, container, seconds: total }
+    }
+
+    const canvasStream = canvas.captureStream(exportFps)
     const combined = new MediaStream([
       ...canvasStream.getVideoTracks(),
       ...(streamDest ? streamDest.stream.getAudioTracks() : []),
     ])
     recorder = mimeType
-      ? new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 8_000_000 })
-      : new MediaRecorder(combined, { videoBitsPerSecond: 8_000_000 })
+      ? new MediaRecorder(combined, { mimeType, videoBitsPerSecond })
+      : new MediaRecorder(combined, { videoBitsPerSecond })
     const chunks: Blob[] = []
     const stopped = new Promise<void>((resolve) => {
       recorder?.addEventListener('stop', () => resolve())
@@ -746,13 +1690,40 @@ export async function renderEditorExport(
           return
         }
         const now = performance.now()
-        // Start the first segment.
-        if (activeSegmentIndex < 0) enterSegment(0)
-        let seg = edit.segments[activeSegmentIndex]
-        let segStart = segmentTimelineStart(edit, activeSegmentIndex)
+        // Start the first segment (unless split-screen drives the clock).
+        if (activeSegmentIndex < 0 && !splitActive) enterSegment(0)
+        let seg = edit.segments[Math.max(0, activeSegmentIndex)]
+        let segStart = segmentTimelineStart(edit, Math.max(0, activeSegmentIndex))
         let segLen = segmentTimelineLength(seg)
         let timelinePos: number
-        if (seg.reversed) {
+        if (splitActive) {
+          // Split-screen: wall-clock timeline; both halves are
+          // seek-driven from their own video elements (paused).
+          if (activeSegmentIndex < 0) {
+            activeSegmentIndex = 0
+            if (videoGain) videoGain.gain.value = edit.segments[0].volume
+            void video.pause()
+            if (splitVideo) void splitVideo.pause()
+          }
+          seg = edit.segments[0]
+          segStart = 0
+          segLen = segmentTimelineLength(seg)
+          timelinePos = Math.min(total, (now - startedAt) / 1000)
+          const pos0 = Math.max(0, Math.min(segLen, timelinePos))
+          const want0 = segmentSourceAt(seg, pos0)
+          if (!video.seeking && Math.abs(video.currentTime - want0) > 0.08) {
+            video.currentTime = want0
+          }
+          if (splitVideo) {
+            const seg1 = edit.segments[1]
+            const len1 = segmentTimelineLength(seg1)
+            const pos1 = Math.max(0, Math.min(len1, timelinePos))
+            const want1 = segmentSourceAt(seg1, pos1)
+            if (!splitVideo.seeking && Math.abs(splitVideo.currentTime - want1) > 0.08) {
+              splitVideo.currentTime = want1
+            }
+          }
+        } else if (seg.reversed) {
           // Reversed: driven by the VIDEO clock, not the wall clock.
           // The entry seek to the segment's far end (sourceEnd) can
           // take longer than the segment's wall-clock life on
@@ -854,7 +1825,7 @@ export async function renderEditorExport(
             }
           }
         }
-        if (video.paused && !isFrozenSegment(seg) && !seg.reversed && timelinePos < total - 0.01) {
+        if (!splitActive && video.paused && !isFrozenSegment(seg) && !seg.reversed && timelinePos < total - 0.01) {
           void video.play().catch(() => undefined)
         }
         const posInSeg = Math.max(0, timelinePos - segStart)
@@ -877,12 +1848,18 @@ export async function renderEditorExport(
         }
 
         // --- draw the frame (same helper as the live preview)
-        // Reversed segments: while a seek is in flight, re-draw the last
-        // composed frame instead of skipping the tick — captureStream
-        // only emits a frame when the canvas is painted, so skipping
-        // ticks would leave the exported video track shorter than the
-        // audio (the reversed tail would have no picture).
-        if (seg.reversed && video.seeking) {
+        // Split-screen renders both halves through drawSplitScreen;
+        // otherwise the single segment goes through drawVideoFrame.
+        if (splitActive) {
+          drawSplitScreen(ctx, video, edit, timelinePos, { width: size.width, height: size.height }, {
+            secondVideo: splitVideo ?? undefined,
+          })
+        } else if (seg.reversed && video.seeking) {
+          // Reversed segments: while a seek is in flight, re-draw the
+          // last composed frame instead of skipping the tick —
+          // captureStream only emits a frame when the canvas is
+          // painted, so skipping ticks would leave the exported video
+          // track shorter than the audio.
           if (lastFrameCanvas) ctx.drawImage(lastFrameCanvas, 0, 0)
           else {
             ctx.fillStyle = '#000'
@@ -892,72 +1869,19 @@ export async function renderEditorExport(
           // Background removal for this frame (throttled mask, cached —
           // the first frames of a segment draw unmasked until the first
           // mask resolves, then every frame uses the latest mask).
-          const frameOpts = updateBgMask(seg, video)
+          // Canvas background + stabilization ride the same options.
+          const frameOpts: DrawFrameOptions = {
+            ...(updateBgMask(seg, video) ?? {}),
+            canvasBg: edit.canvasBg ?? { mode: 'black', color: '#000000' },
+            bgImage: bgImage ?? null,
+            stabilizeOffset: stabilizationOffsetFor(seg, posInSeg),
+          }
           drawVideoFrame(ctx, video, seg, posInSeg, segLen, size.width, size.height, frameTransition, frameOpts)
         }
 
-        // --- text overlays
+        // --- text overlays (shared helper — same math as the preview)
         for (const text of edit.texts) {
-          if (timelinePos < text.start || timelinePos >= text.start + text.duration) continue
-          const vs = textVisualState(text, timelinePos - text.start)
-          if (vs.alpha <= 0 || vs.text.length === 0) continue
-          const fontPx = Math.max(10, text.size * size.height) * vs.scale
-          const fontFamily = textFontFamily(text.font)
-          const fontStr = `${text.bold ? '700' : '400'} ${fontPx}px ${fontFamily}`
-          ctx.font = fontStr
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          const px = vs.x * size.width
-          const py = vs.y * size.height
-          const textW = ctx.measureText(vs.text).width
-          const padX = fontPx * 0.3
-          const padY = fontPx * 0.25
-          const hasBar = text.style === 'bar' || text.style === 'highlight'
-          const bw = hasBar ? textW + padX * 2 : textW
-          const bh = hasBar ? fontPx + padY * 2 : fontPx
-          const bx = px - bw / 2
-          const by = py - bh / 2
-          // Mask box: pad by the stroke + glyph overhang so a circle
-          // mask never clips the first/last glyph (the preview masks
-          // the padded HTML element, so the export must match it).
-          const mbx = bx - padX
-          const mby = by - padY
-          const mbw = bw + padX * 2
-          const mbh = bh + padY * 2
-          withOverlayMask(ctx, text.mask ?? 'none', mbx, mby, mbw, mbh, (c) => {
-            c.save()
-            c.globalAlpha = vs.alpha
-            c.globalCompositeOperation = blendComposite(text.blend ?? 'normal')
-            c.font = fontStr
-            c.textAlign = 'center'
-            c.textBaseline = 'middle'
-            c.lineWidth = Math.max(2, fontPx * 0.08)
-            if (hasBar) {
-              c.fillStyle = text.style === 'bar' ? 'rgba(0,0,0,0.55)' : '#facc15'
-              const roundRect = (
-                c as unknown as {
-                  roundRect?: (x: number, y: number, w: number, h: number, r: number) => void
-                }
-              ).roundRect
-              if (roundRect) {
-                c.beginPath()
-                roundRect.call(c, bx, by, bw, bh, fontPx * 0.25)
-                c.fill()
-              } else {
-                c.fillRect(bx, by, bw, bh)
-              }
-            }
-            if (text.style === 'outline') {
-              c.strokeStyle = text.color
-              c.strokeText(vs.text, px, py)
-            } else {
-              c.strokeStyle = 'rgba(0,0,0,0.75)'
-              c.fillStyle = text.color
-              c.strokeText(vs.text, px, py)
-              c.fillText(vs.text, px, py)
-            }
-            c.restore()
-          })
+          drawTextOverlay(ctx, text, timelinePos, size.width, size.height)
         }
         // --- stickers
         for (const sticker of edit.stickers) {
@@ -974,12 +1898,24 @@ export async function renderEditorExport(
             c.save()
             c.globalAlpha = vs.opacity
             c.globalCompositeOperation = blendComposite(sticker.blend ?? 'normal')
+            // Sticker loop animation (round 4, item 50): spin rotates
+            // around the sticker centre; pulse/bounce are in vs already.
+            if (vs.rotation) {
+              c.translate(cx, cy)
+              c.rotate((vs.rotation * Math.PI) / 180)
+              c.translate(-cx, -cy)
+            }
             c.font = `${fontPx}px system-ui, sans-serif`
             c.textAlign = 'center'
             c.textBaseline = 'middle'
             c.fillText(sticker.glyph, cx, cy)
             c.restore()
           })
+        }
+        // --- shape overlays (round 4, item 49)
+        for (const shape of edit.shapes ?? []) {
+          if (timelinePos < shape.start || timelinePos >= shape.start + shape.duration) continue
+          drawShapeOverlay(ctx, shape, size.width, size.height, timelinePos - shape.start)
         }
         // --- picture-in-picture (both overlay tracks, same rules)
         const drawPipTrack = (pips: PipOverlay[]): void => {
@@ -1028,26 +1964,8 @@ export async function renderEditorExport(
         }
         const lctx = lastFrameCanvas.getContext('2d')
         if (lctx) lctx.drawImage(canvas, 0, 0)
-        // --- music sync (gain updated EVERY frame for fades)
-        for (const node of musicNodes) {
-          const track = edit.music.find((m) => m.id === node.trackId)
-          if (!track) continue
-          node.gain.gain.value = track.volume * musicFadeFactor(track, timelinePos - track.start)
-          const inside = timelinePos >= track.start && timelinePos < track.start + track.duration
-          if (inside) {
-            // Voice effect (§12): the element advances rate× faster, so
-            // seek to sourceOffset + elapsed * rate.
-            const want = track.sourceOffset + (timelinePos - track.start) * node.rate
-            if (node.el.paused) {
-              node.el.currentTime = want
-              void node.el.play().catch(() => undefined)
-            } else if (Math.abs(node.el.currentTime - want) > 0.4) {
-              node.el.currentTime = want
-            }
-          } else if (!node.el.paused) {
-            node.el.pause()
-          }
-        }
+        // --- music sync (gain updated EVERY frame; shared helper)
+        syncMusic(timelinePos)
 
         onProgress(Math.min(total, timelinePos), total)
 
@@ -1068,6 +1986,7 @@ export async function renderEditorExport(
             video.currentTime >= (seg?.sourceEnd ?? 0) - 0.05)
         if (ended) {
           void video.pause()
+          if (splitVideo) void splitVideo.pause()
           for (const node of musicNodes) node.el.pause()
           for (const node of pipNodes) node.el.pause()
           resolve(finish({ ok: true, blob: new Blob([], { type: mimeType }), mimeType, container, seconds: total }))
@@ -1082,7 +2001,7 @@ export async function renderEditorExport(
         // `seeking` on every tick and drawVideoFrame never runs.
         if (seg.reversed && !video.seeking && timelinePos < total - 0.01) {
           const posInSeg = Math.max(0, timelinePos - segStart)
-          const nextSrc = clampSeekTarget(segmentSourceAt(seg, Math.min(segLen, posInSeg + 1 / 30)))
+          const nextSrc = clampSeekTarget(segmentSourceAt(seg, Math.min(segLen, posInSeg + 1 / exportFps)))
           if (Math.abs(video.currentTime - nextSrc) > 0.01) {
             video.currentTime = nextSrc
           }
@@ -1127,3 +2046,52 @@ export async function renderEditorExport(
 }
 
 
+
+/**
+ * Poster frame (round 4, item 60): capture one frame of `file` at
+ * `timeSeconds` as a JPEG blob (long edge `maxEdge`, default 720).
+ * Returns null when the file cannot be loaded or the seek never
+ * settles — the caller shows an honest error, never a black image
+ * passed off as a poster.
+ */
+export async function capturePosterFrame(
+  file: File,
+  timeSeconds: number,
+  maxEdge = 720,
+): Promise<Blob | null> {
+  const url = URL.createObjectURL(file)
+  try {
+    const video = (await loadMedia(url, 'video')) as HTMLVideoElement
+    const duration = video.duration
+    const t = Number.isFinite(duration) && duration > 0
+      ? Math.max(0, Math.min(duration - 0.05, timeSeconds))
+      : Math.max(0, timeSeconds)
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        video.removeEventListener('seeked', finish)
+        resolve()
+      }
+      video.addEventListener('seeked', finish)
+      video.currentTime = t
+      setTimeout(finish, 3000)
+    })
+    if (video.readyState < 2 || video.videoWidth < 1) return null
+    const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(2, Math.round((video.videoWidth * scale) / 2) * 2)
+    canvas.height = Math.max(2, Math.round((video.videoHeight * scale) / 2) * 2)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+    return await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.9)
+    })
+  } catch {
+    return null
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}

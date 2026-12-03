@@ -23,6 +23,8 @@ export interface CaptionSegment {
   /** End time in seconds. */
   end: number
   text: string
+  /** Word timestamps (round 4, item 36) for karaoke highlight. */
+  words?: { start: number; end: number; text: string }[]
 }
 
 export interface CaptionProgress {
@@ -179,7 +181,7 @@ export async function transcribeVideoFile(
     .filter((w) => w.start < durationSeconds && w.end > w.start)
     .sort((a, b) => a.start - b.start)
 
-  const segments = mergeWordsIntoSegments(words)
+  const segments = mergeWordsIntoSegmentsWithWords(words)
   onProgress({
     phase: 'done',
     percent: 100,
@@ -194,17 +196,33 @@ export async function transcribeVideoFile(
 /**
  * Merge word-level timestamps into phrase segments: up to 8 words or
  * ~4 s each, breaking early on a pause. Exported for testing.
+ * (Round 4: the plain version strips the word timestamps; use
+ * `mergeWordsIntoSegmentsWithWords` when karaoke highlight is needed.)
  */
 export function mergeWordsIntoSegments(words: WordTimestamp[]): CaptionSegment[] {
+  return mergeWordsIntoSegmentsWithWords(words).map(({ words: _w, ...seg }) => seg)
+}
+
+/**
+ * Same merge as `mergeWordsIntoSegments`, but each segment keeps its
+ * words attached (round 4, item 36 — karaoke highlight). Word times
+ * are absolute (same clock as the segment start/end).
+ */
+export function mergeWordsIntoSegmentsWithWords(words: WordTimestamp[]): CaptionSegment[] {
   const segments: CaptionSegment[] = []
-  let current: { start: number; end: number; words: string[] } | null = null
+  let current: { start: number; end: number; words: WordTimestamp[] } | null = null
 
   const flush = () => {
     if (!current) return
     segments.push({
       start: round2(current.start),
       end: round2(Math.max(current.end, current.start + 0.4)),
-      text: current.words.join(' '),
+      text: current.words.map((w) => w.text.trim()).join(' '),
+      words: current.words.map((w) => ({
+        start: round2(w.start),
+        end: round2(w.end),
+        text: w.text.trim(),
+      })),
     })
     current = null
   }
@@ -213,7 +231,7 @@ export function mergeWordsIntoSegments(words: WordTimestamp[]): CaptionSegment[]
     const text = word.text.trim()
     if (!text) continue
     if (!current) {
-      current = { start: word.start, end: word.end, words: [text] }
+      current = { start: word.start, end: word.end, words: [{ ...word, text }] }
       continue
     }
     const span = word.end - current.start
@@ -224,9 +242,9 @@ export function mergeWordsIntoSegments(words: WordTimestamp[]): CaptionSegment[]
       gap > WORD_GAP_BREAK_SECONDS
     ) {
       flush()
-      current = { start: word.start, end: word.end, words: [text] }
+      current = { start: word.start, end: word.end, words: [{ ...word, text }] }
     } else {
-      current.words.push(text)
+      current.words.push({ ...word, text })
       current.end = word.end
     }
   }

@@ -312,6 +312,9 @@ Route::prefix('v1')->group(function () {
         // tts-options is registered before /voices/{voice} so the
         // literal 'tts-options' can never be captured as a voice id.
         Route::get('/voices/tts-options', [ClonedVoiceController::class, 'ttsOptions']);
+        // Round 4: Gemini text-to-speech for the Studio Editor.
+        Route::post('/voices/tts', [ClonedVoiceController::class, 'tts'])
+            ->middleware('throttle:10,1');
         Route::get('/voices', [ClonedVoiceController::class, 'index']);
         Route::post('/voices', [ClonedVoiceController::class, 'store'])
             ->middleware('throttle:6,1');

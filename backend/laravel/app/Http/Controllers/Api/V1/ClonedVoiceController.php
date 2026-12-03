@@ -91,7 +91,145 @@ class ClonedVoiceController extends Controller
             ];
         }
 
-        return response()->json(['voices' => $voices]);
+        return response()->json([
+            'voices' => $voices,
+            // Round 4: whether the Gemini key is set — a boolean only,
+            // the key value is never returned. The editor disables
+            // Generate up front when this is false instead of letting
+            // the user discover it after clicking.
+            'gemini_configured' => trim((string) env('GEMINI_API_KEY', '')) !== '',
+        ]);
+    }
+
+    /**
+     * Round 4 (Studio Editor §5): POST /api/v1/voices/tts — text to
+     * speech via Gemini, mirroring the worker's `_gemini_tts_audio`
+     * exactly: same model (gemini-2.5-flash-preview-tts), same request
+     * shape, WAV-or-PCM-wrap. Returns the WAV bytes (audio/wav, no
+     * JSON wrapper). No key → 422 gemini_not_configured; any other
+     * provider failure → 502 with the provider status in the message.
+     * The key value is never returned or logged.
+     */
+    public function tts(Request $request)
+    {
+        $validated = $request->validate([
+            'text' => ['required', 'string', 'min:1', 'max:500'],
+            'voice' => ['required', 'string', Rule::in(self::GEMINI_TTS_VOICES)],
+        ]);
+
+        $key = trim((string) env('GEMINI_API_KEY', ''));
+        if ($key === '') {
+            return response()->json([
+                'error' => 'gemini_not_configured',
+                'message' => 'Text-to-speech needs the Gemini key — add it in the server settings and try again.',
+            ], 422);
+        }
+
+        $body = [
+            'contents' => [['parts' => [['text' => $validated['text']]]]],
+            'generationConfig' => [
+                'responseModalities' => ['AUDIO'],
+                'speechConfig' => ['voiceConfig' => ['prebuiltVoiceConfig' => [
+                    'voiceName' => $validated['voice'],
+                ]]],
+            ],
+        ];
+        $url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key='.urlencode($key);
+
+        $response = null;
+        $lastStatus = null;
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            try {
+                $response = Http::timeout(60)->post($url, $body);
+                $lastStatus = $response->status();
+            } catch (\Throwable $e) {
+                $response = null;
+                $lastStatus = null;
+                if ($attempt === 0) {
+                    sleep(1);
+                    continue;
+                }
+
+                return response()->json([
+                    'error' => 'tts_failed',
+                    'message' => 'Could not reach the speech service.',
+                ], 502);
+            }
+            if ($response->successful()) {
+                break;
+            }
+            // One retry on 429/5xx, like the worker.
+            if ($attempt === 0 && ($lastStatus === 429 || $lastStatus >= 500)) {
+                sleep(1);
+                continue;
+            }
+            break;
+        }
+
+        if ($response === null || ! $response->successful()) {
+            return response()->json([
+                'error' => 'tts_failed',
+                'message' => $lastStatus !== null
+                    ? "The speech service returned HTTP {$lastStatus}."
+                    : 'Could not reach the speech service.',
+            ], 502);
+        }
+
+        $parts = $response->json('candidates.0.content.parts') ?? [];
+        $inline = null;
+        foreach ($parts as $part) {
+            if (is_array($part) && isset($part['inlineData'])) {
+                $inline = $part['inlineData'];
+                break;
+            }
+        }
+        if (! is_array($inline) || ! isset($inline['data']) || ! is_string($inline['data'])) {
+            return response()->json([
+                'error' => 'tts_failed',
+                'message' => 'The speech service returned an unusable response.',
+            ], 502);
+        }
+        $raw = base64_decode($inline['data'], true);
+        if ($raw === false || $raw === '') {
+            return response()->json([
+                'error' => 'tts_failed',
+                'message' => 'The speech service returned an unusable response.',
+            ], 502);
+        }
+        $mime = (string) ($inline['mimeType'] ?? '');
+        if (substr($raw, 0, 4) === 'RIFF' || str_contains(strtolower($mime), 'wav')) {
+            $wav = $raw;
+        } else {
+            // Raw 24 kHz mono s16le PCM — wrap it as a WAV, same as the
+            // worker's _wrap_pcm_as_wav.
+            $wav = self::wrapPcmAsWav($raw);
+        }
+
+        return response($wav, 200)->header('Content-Type', 'audio/wav');
+    }
+
+    /**
+     * Raw s16le mono PCM (24 kHz) -> a WAV byte string (44-byte RIFF
+     * header, same layout as the worker's _wrap_pcm_as_wav).
+     */
+    public static function wrapPcmAsWav(string $pcm, int $rate = 24000): string
+    {
+        $dataSize = strlen($pcm);
+        $header = 'RIFF'
+            .pack('V', 36 + $dataSize)
+            .'WAVE'
+            .'fmt '
+            .pack('V', 16)
+            .pack('v', 1) // PCM
+            .pack('v', 1) // mono
+            .pack('V', $rate)
+            .pack('V', $rate * 2) // byte rate (16-bit mono)
+            .pack('v', 2) // block align
+            .pack('v', 16) // bits per sample
+            .'data'
+            .pack('V', $dataSize);
+
+        return $header.$pcm;
     }
 
     public function store(Request $request)

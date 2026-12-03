@@ -15,6 +15,7 @@ import {
   listLaravelProjects,
   updateLaravelProject,
 } from '../lib/api'
+import { loadDraft, saveDraft } from '../lib/editor-model'
 import type { CaptionLanguage, CaptionTranslation, ClipLayout, OstLanguage } from '../lib/jobs'
 
 /**
@@ -260,6 +261,9 @@ export interface ProjectRecord {
   /** Trim saved by the Studio Editor (Save Draft), in seconds. */
   trimStartSeconds?: number | null
   trimEndSeconds?: number | null
+  /** Studio Editor picker thumbnail: ~160 px JPEG poster captured at
+   * import (round 4, §7). Null until one is captured. */
+  thumbnail?: string | null
   status: 'draft' | 'processing' | 'completed'
   createdAt: string
   updatedAt: string
@@ -328,6 +332,11 @@ interface ProjectsState {
   ) => ProjectRecord
   updateProject: (id: string, patch: Partial<ProjectRecord>) => void
   removeProject: (id: string) => void
+  /** Round 4 (§7): duplicate a project (new id, "<title> (copy)",
+   * same in-memory file reference, draft JSON copied under the new
+   * draft key) and rename one (empty titles are ignored). */
+  duplicateProject: (id: string) => ProjectRecord | null
+  renameProject: (id: string, title: string) => void
   getProject: (id: string) => ProjectRecord | undefined
 }
 
@@ -341,6 +350,8 @@ const ProjectsContext = createContext<ProjectsState>({
   },
   updateProject: () => undefined,
   removeProject: () => undefined,
+  duplicateProject: () => null,
+  renameProject: () => undefined,
   getProject: () => undefined,
 })
 
@@ -544,6 +555,44 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     [projects],
   )
 
+  /** Round 4 (§7): duplicate a project. The copy is local-only
+   * (laravelId null — it is a new browser record, not a server row):
+   * new id, "<title> (copy)", the same in-memory File object (the
+   * copy points at the same bytes), and the draft JSON copied under
+   * the new draft key. Returns null when the id is unknown. */
+  const duplicateProject = useCallback<ProjectsState['duplicateProject']>((id) => {
+    const target = projects.find((p) => p.id === id)
+    if (!target) return null
+    const now = new Date().toISOString()
+    const record: ProjectRecord = {
+      ...target,
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      laravelId: null,
+      title: `${target.title} (copy)`,
+      status: 'draft',
+      createdAt: now,
+      updatedAt: now,
+    }
+    const file = projectFiles.get(id)
+    if (file) projectFiles.set(record.id, file)
+    const draft = loadDraft(id)
+    if (draft) saveDraft(record.id, draft)
+    setProjects((current) => {
+      const next = [record, ...current]
+      persistProjects(next)
+      return next
+    })
+    return record
+  }, [projects])
+
+  /** Round 4 (§7): rename a project. Trims; an empty title is
+   * ignored and the old title stays. */
+  const renameProject = useCallback<ProjectsState['renameProject']>((id, title) => {
+    const trimmed = title.trim()
+    if (!trimmed) return
+    updateProject(id, { title: trimmed })
+  }, [updateProject])
+
   const value = useMemo<ProjectsState>(
     () => ({
       projects,
@@ -553,9 +602,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       addProject,
       updateProject,
       removeProject,
+      duplicateProject,
+      renameProject,
       getProject,
     }),
-    [projects, loading, error, source, addProject, updateProject, removeProject, getProject],
+    [projects, loading, error, source, addProject, updateProject, removeProject, duplicateProject, renameProject, getProject],
   )
 
   return <ProjectsContext.Provider value={value}>{children}</ProjectsContext.Provider>

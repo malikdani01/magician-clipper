@@ -125,14 +125,18 @@ export async function searchStockClips(
   }
 }
 
-/** GET /api/v1/library/music?q&page — Openverse audio, commercial + modification only. */
+/** GET /api/v1/library/music?q&page[&category=sound] — Openverse audio, commercial + modification only. */
 export async function searchMusicTracks(
   query: string,
   page = 1,
+  category?: string,
 ): Promise<MusicSearchResult> {
   if (!getToken()) return { ok: false, error: 'Sign in to search music.' }
   try {
     const params = new URLSearchParams({ q: query, page: String(page) })
+    // SFX (round 4, §6): category 'sound' asks Openverse for sound
+    // effects instead of music; absent = today's behaviour, unchanged.
+    if (category === 'sound') params.set('category', 'sound')
     const res = await fetch(`${API_URL}/library/music?${params}`, { headers: authHeaders() })
     const body: unknown = await res.json().catch(() => null)
     if (!res.ok) {

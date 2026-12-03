@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 /**
  * Batch 21 (2026-11-29): the Stock Library — properly licensed,
@@ -158,15 +159,22 @@ class MediaLibraryController extends Controller
         $validated = $request->validate([
             'q' => ['required', 'string', 'max:100'],
             'page' => ['sometimes', 'integer', 'min:1', 'max:10'],
+            // Round 4, §6 (SFX library): optional category, passed
+            // through to Openverse; absent = today's behaviour.
+            'category' => ['sometimes', 'string', Rule::in(['sound'])],
         ]);
 
         try {
-            $response = Http::timeout(15)->get(self::OPENVERSE_AUDIO_URL, [
+            $openverseParams = [
                 'q' => $validated['q'],
                 'page' => $validated['page'] ?? 1,
                 'page_size' => 12,
                 'license_type' => 'commercial,modification',
-            ]);
+            ];
+            if (isset($validated['category'])) {
+                $openverseParams['category'] = $validated['category'];
+            }
+            $response = Http::timeout(15)->get(self::OPENVERSE_AUDIO_URL, $openverseParams);
         } catch (\Throwable $e) {
             return response()->json([
                 'error' => 'openverse_unreachable',
