@@ -9,7 +9,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
 
 /**
  * Batch 21 (2026-11-29): the Stock Library — properly licensed,
@@ -153,15 +152,19 @@ class MediaLibraryController extends Controller
      * Search Openverse audio. Only licences that allow commercial
      * use and modification are requested — the user's videos earn
      * money and the track is mixed under speech.
+     *
+     * SFX search uses this same endpoint with no category param:
+     * Openverse rejects category=sound with HTTP 400, and
+     * category=sound_effect matches nothing (the indexed audio
+     * records carry no category), so the query terms themselves
+     * select sound effects ("whoosh", "pop", …). Do NOT re-add a
+     * category passthrough here — see the 2026-12-04 SFX fix.
      */
     public function music(Request $request)
     {
         $validated = $request->validate([
             'q' => ['required', 'string', 'max:100'],
             'page' => ['sometimes', 'integer', 'min:1', 'max:10'],
-            // Round 4, §6 (SFX library): optional category, passed
-            // through to Openverse; absent = today's behaviour.
-            'category' => ['sometimes', 'string', Rule::in(['sound'])],
         ]);
 
         try {
@@ -171,9 +174,6 @@ class MediaLibraryController extends Controller
                 'page_size' => 12,
                 'license_type' => 'commercial,modification',
             ];
-            if (isset($validated['category'])) {
-                $openverseParams['category'] = $validated['category'];
-            }
             $response = Http::timeout(15)->get(self::OPENVERSE_AUDIO_URL, $openverseParams);
         } catch (\Throwable $e) {
             return response()->json([

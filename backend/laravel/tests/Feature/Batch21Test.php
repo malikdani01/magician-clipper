@@ -400,6 +400,44 @@ class Batch21Test extends TestCase
         $response->assertStatus(502);
     }
 
+    public function test_sfx_search_sends_no_category_to_openverse(): void
+    {
+        // 2026-12-04 SFX fix: the Studio Editor's SFX search sent
+        // category=sound, which Openverse rejects with HTTP 400, and
+        // category=sound_effect matches nothing (indexed audio records
+        // carry no category). The SFX search is the same unfiltered
+        // audio search — the query terms select sound effects — so the
+        // backend must forward no category at all.
+        $user = User::factory()->create();
+        Http::fake([
+            'api.openverse.org/*' => Http::response([
+                'result_count' => 1,
+                'results' => [
+                    [
+                        'id' => 'sfx-1', 'title' => 'Deep Whoosh #1',
+                        'creator' => 'Someone', 'duration' => 3155,
+                        'url' => 'https://example.com/audio/whoosh.mp3',
+                        'foreign_landing_url' => 'https://example.com/track/sfx-1',
+                        'license' => 'cc0', 'license_version' => '1.0',
+                        'license_url' => 'https://creativecommons.org/publicdomain/zero/1.0/',
+                        'provider' => 'freesound',
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $response = $this->actingAs($user, 'sanctum')->getJson('/api/v1/library/music?q=whoosh');
+        $response->assertOk();
+        $items = $response->json('items');
+        $this->assertCount(1, $items);
+        $this->assertSame('Deep Whoosh #1', $items[0]['title']);
+        $this->assertSame('cc0', $items[0]['license']);
+        $this->assertEquals(3.2, $items[0]['duration_seconds']);
+        Http::assertSent(function ($request) {
+            return ! str_contains($request->url(), 'category=');
+        });
+    }
+
     // --- Stock Library: save / list / delete a track ---
 
     private function saveTrack(User $user, array $overrides = []): array

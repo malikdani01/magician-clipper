@@ -3363,14 +3363,16 @@ export function EditorPage() {
     patchEdit((prev) => ({ ...prev, splitScreen: mode }))
   }
 
-  /** Round 4 — sound effects library (item 5): Openverse SFX via the
-   * `category=sound` param. */
+  /** Round 4 — sound effects library (item 5): Openverse audio search
+   * with no category param — the query terms select sound effects.
+   * (2026-12-04 fix: category=sound made Openverse return HTTP 400,
+   * and category=sound_effect matches nothing.) */
   async function searchSfx() {
     const q = sfxQuery.trim()
     if (!q || sfxSearching) return
     setSfxSearching(true)
     setSfxError(null)
-    const res = await searchMusicTracks(q, 1, 'sound')
+    const res = await searchMusicTracks(q, 1)
     if (res.ok) {
       setSfxResults(res.items.slice(0, 8))
       if (res.items.length === 0) setSfxError('No sound effects found — try a different word.')
@@ -7033,7 +7035,7 @@ export function EditorPage() {
                 </div>
 
                 {/* Round 4 — sound effects library (item 5): Openverse
-                    SFX via the category=sound param. */}
+                    audio search, no category param (see searchSfx). */}
                 <div>
                   <span className="text-xs text-[var(--color-text-muted)]">
                     Sound effects — search free SFX and add one at the playhead
