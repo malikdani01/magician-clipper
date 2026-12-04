@@ -387,7 +387,14 @@ function buildProgram(
       void main() { v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }`
   const lutSample = isWebgl2
     ? `vec3 applyLut(vec3 rgb) {
-         return texture(u_lut, rgb).rgb;
+         // A 3D LUT texture's lattice points sit at texel centres:
+         // sample at (rgb * (n-1) + 0.5) / n so 0 maps to the first
+         // texel and 1 to the last. texture(u_lut, rgb) is wrong —
+         // it biases highlights brighter and shadows darker (the
+         // "faded/lifted" look the live check saw on real footage).
+         float n = u_lutSize;
+         vec3 coord = (rgb * (n - 1.0) + 0.5) / n;
+         return texture(u_lut, coord).rgb;
        }`
     : `vec3 applyLut(vec3 rgb) {
          float n = u_lutSize;
@@ -416,11 +423,14 @@ function buildProgram(
   const frag = isWebgl2
     ? `#version 300 es
       precision highp float;
+      precision lowp sampler2D;
+      precision lowp sampler3D;
       in vec2 v_uv;
       out vec4 outColor;
       uniform sampler2D u_image;
       uniform sampler2D u_curves;
       uniform sampler3D u_lut;
+      uniform float u_lutSize;
       uniform int u_useLut;
       uniform int u_useCurves;
       uniform int u_useHsl;
@@ -440,6 +450,7 @@ function buildProgram(
         outColor = vec4(rgb, 1.0);
       }`
     : `precision highp float;
+      precision lowp sampler2D;
       varying vec2 v_uv;
       uniform sampler2D u_image;
       uniform sampler2D u_curves;
@@ -685,6 +696,7 @@ export function applyColourGrade(
         }
         gl2.texImage3D(gl2.TEXTURE_3D, 0, gl2.RGBA, n, n, n, 0, gl2.RGBA, gl2.UNSIGNED_BYTE, rgba)
         gl2.uniform1i(gl2.getUniformLocation(program, 'u_lut'), 2)
+        gl2.uniform1f(gl2.getUniformLocation(program, 'u_lutSize'), n)
       } else {
         const n = lut.size
         const tiled = new Uint8Array(n * n * n * 4)

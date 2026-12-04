@@ -773,6 +773,11 @@ export function EditorPage() {
   // Round 5 — colour grade backend + scopes (items 17, 20).
   const gradeResultRef = useRef<ColourGradeResult | null>(null)
   const [gradeBackend, setGradeBackend] = useState<string | null>(null)
+  // LUT fix — last backend synced into state (drawPreview syncs it so
+  // the status line is right even with scopes off; the scopes interval
+  // was the only refresher before, so the line read "no grade applied
+  // yet" forever once a LUT was picked).
+  const gradeBackendRef = useRef<string | null>(null)
   const [histData, setHistData] = useState<HistogramData | null>(null)
   const [scopesOn, setScopesOn] = useState(false)
   const [waveData, setWaveData] = useState<number[] | null>(null)
@@ -1298,6 +1303,16 @@ export function EditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, fileTick])
 
+  // LUT fix — mirror the last grade run's backend into state (only
+  // when it changes, so the preview loop never re-renders every frame).
+  const syncGradeBackend = useCallback(() => {
+    const backend = gradeResultRef.current?.backend ?? null
+    if (backend !== gradeBackendRef.current) {
+      gradeBackendRef.current = backend
+      setGradeBackend(backend)
+    }
+  }, [])
+
   // Size the preview canvas to the chosen ratio (720p long edge) and
   // draw the current frame.
   const drawPreview = useCallback(() => {
@@ -1346,6 +1361,7 @@ export function EditorPage() {
         sv ? { secondVideo: sv } : undefined,
       )
       gradeResultRef.current = applyFrameGradeToCanvas(canvas, e, playheadRef.current)
+      syncGradeBackend()
       if (e.safeAreaPreset) {
         drawSafeAreaGuides(ctx, e.safeAreaPreset, canvas.width, canvas.height)
       }
@@ -1447,10 +1463,11 @@ export function EditorPage() {
     // preview frame through the same shared helpers the export uses
     // (items 4–5, 17–19, 56), so preview and export match.
     gradeResultRef.current = applyFrameGradeToCanvas(canvas, e, playheadRef.current)
+    syncGradeBackend()
     if (e.safeAreaPreset) {
       drawSafeAreaGuides(ctx, e.safeAreaPreset, canvas.width, canvas.height)
     }
-  }, [])
+  }, [syncGradeBackend])
 
   useEffect(() => {
     const canvas = previewCanvasRef.current
@@ -12208,7 +12225,22 @@ export function EditorPage() {
                   {scopesNote ? <p className="text-xs text-amber-200">{scopesNote}</p> : null}
                   <p className="text-xs text-[var(--color-text-muted)]">
                     Grade backend — available in this browser: <span className="text-white">{colourGradeBackendAvailable()}</span>
-                    {gradeBackend ? <> · last grade ran on <span className="text-white">{gradeBackend}</span></> : ' · no grade applied yet'}
+                    {edit.grade?.lutId ? (
+                      <>
+                        {' · '}
+                        <span className="text-white">
+                          {BUILTIN_LUTS.find((l) => l.id === edit.grade?.lutId)?.label ??
+                            (edit.customLuts ?? []).find((l) => l.id === edit.grade?.lutId)?.name ??
+                            edit.grade.lutId}
+                        </span>
+                        {' applied'}
+                        {gradeBackend ? <> — last grade ran on <span className="text-white">{gradeBackend}</span></> : ' — applying…'}
+                      </>
+                    ) : gradeBackend ? (
+                      <> · grade applied — last grade ran on <span className="text-white">{gradeBackend}</span></>
+                    ) : (
+                      ' · no grade applied yet'
+                    )}
                     {gradeBackend === 'cpu' && edit.grade?.lutId ? ' — CPU fallback: the LUT is skipped on this path, curves still apply.' : ''}
                   </p>
                 </div>
