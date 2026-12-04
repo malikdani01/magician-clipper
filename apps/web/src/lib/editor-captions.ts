@@ -370,3 +370,116 @@ function round2(n: number): number {
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
+
+// ---------------------------------------------------------------------------
+// Round 5, item 7 — word-level caption timing editor
+// ---------------------------------------------------------------------------
+
+/** Deep-copy caption segments (never mutates the caller's list). */
+export function cloneCaptionSegments(segments: CaptionSegment[]): CaptionSegment[] {
+  return JSON.parse(JSON.stringify(segments)) as CaptionSegment[]
+}
+
+/**
+ * Nudge one word's start/end by `deltaSeconds` (clamped so the word
+ * stays inside its segment and start < end). Returns new segments.
+ */
+export function nudgeCaptionWord(
+  segments: CaptionSegment[],
+  segIndex: number,
+  wordIndex: number,
+  deltaSeconds: number,
+): CaptionSegment[] {
+  const out = cloneCaptionSegments(segments)
+  const seg = out[segIndex]
+  const word = seg?.words?.[wordIndex]
+  if (!seg || !word) return out
+  const start = Math.max(seg.start, Math.min(seg.end - 0.05, word.start + deltaSeconds))
+  const end = Math.max(start + 0.05, Math.min(seg.end, word.end + deltaSeconds))
+  word.start = round2(start)
+  word.end = round2(end)
+  return out
+}
+
+/**
+ * Split one word into two at `atSeconds` (must lie strictly inside
+ * the word): the first half keeps the first half of the text, the
+ * second half the rest. Returns new segments.
+ */
+export function splitCaptionWord(
+  segments: CaptionSegment[],
+  segIndex: number,
+  wordIndex: number,
+  atSeconds: number,
+): CaptionSegment[] {
+  const out = cloneCaptionSegments(segments)
+  const seg = out[segIndex]
+  const words = seg?.words
+  const word = words?.[wordIndex]
+  if (!seg || !words || !word) return out
+  if (atSeconds <= word.start || atSeconds >= word.end) return out
+  const text = word.text
+  const mid = Math.max(1, Math.floor(text.length / 2))
+  const first = { ...word, text: text.slice(0, mid), end: round2(atSeconds) }
+  const second = { ...word, text: text.slice(mid), start: round2(atSeconds) }
+  words.splice(wordIndex, 1, first, second)
+  seg.text = words.map((w) => w.text).join(' ')
+  return out
+}
+
+/**
+ * Merge word `wordIndex` with the next word in the same segment
+ * (joined text, spanning both times). Returns new segments.
+ */
+export function mergeCaptionWords(
+  segments: CaptionSegment[],
+  segIndex: number,
+  wordIndex: number,
+): CaptionSegment[] {
+  const out = cloneCaptionSegments(segments)
+  const seg = out[segIndex]
+  const words = seg?.words
+  if (!seg || !words || wordIndex < 0 || wordIndex >= words.length - 1) return out
+  const a = words[wordIndex]
+  const b = words[wordIndex + 1]
+  words.splice(wordIndex, 2, {
+    start: a.start,
+    end: b.end,
+    text: `${a.text} ${b.text}`.trim(),
+  })
+  seg.text = words.map((w) => w.text).join(' ')
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Round 5, item 52 — subtitle export (.srt / .vtt)
+// ---------------------------------------------------------------------------
+
+function srtTimestamp(seconds: number): string {
+  const total = Math.max(0, seconds)
+  const ms = Math.floor((total % 1) * 1000)
+  const s = Math.floor(total) % 60
+  const m = Math.floor(total / 60) % 60
+  const h = Math.floor(total / 3600)
+  const pad = (n: number, len = 2): string => String(n).padStart(len, '0')
+  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`
+}
+
+function vttTimestamp(seconds: number): string {
+  return srtTimestamp(seconds).replace(',', '.')
+}
+
+/** Caption segments as an .srt file (empty string when no segments). */
+export function captionsToSrt(segments: CaptionSegment[]): string {
+  return segments
+    .map((seg, i) => `${i + 1}\n${srtTimestamp(seg.start)} --> ${srtTimestamp(seg.end)}\n${seg.text}\n`)
+    .join('\n')
+}
+
+/** Caption segments as a .vtt file (empty body when no segments). */
+export function captionsToVtt(segments: CaptionSegment[]): string {
+  const body = segments
+    .map((seg) => `${vttTimestamp(seg.start)} --> ${vttTimestamp(seg.end)}\n${seg.text}\n`)
+    .join('\n')
+  return `WEBVTT\n\n${body}`
+}

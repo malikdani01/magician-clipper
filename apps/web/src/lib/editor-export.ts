@@ -18,13 +18,19 @@ import {
   EXPORT_BITRATES,
   applyChromaKey,
   blendComposite,
+  camAngleAt,
   captureVideoFrame,
   composedCanvasFilter,
+  crossfadeFactor,
   duckFactorAt,
+  filterCanvasFilter,
+  flattenEdit,
   interpolateKeyframes,
   isFrozenSegment,
   musicVolumeAt,
   outputSize,
+  pipVisualState,
+  safeAreaFor,
   segmentAt,
   segmentPosFromSource,
   segmentSourceAt,
@@ -32,10 +38,12 @@ import {
   segmentTimelineLength,
   segmentTimelineStart,
   segmentVisualState,
+  sfxPlaybackRate,
   stickerVisualState,
   textFontFamily,
   textVisualState,
   voiceEffectRate,
+  type AdjustmentLayer,
   type CanvasBackground,
   type EditorEdit,
   type ExportFps,
@@ -43,12 +51,26 @@ import {
   type FrameTransition,
   type MaskId,
   type PipOverlay,
+  type SafeAreaPlatform,
   type ShapeOverlay,
+  type StickerOverlay,
   type TextOverlay,
   type VideoSegment,
 } from './editor-model'
 import { decodeFileToAudioBuffer, normalizeGainFactor } from './editor-beats'
 import { isSegmenterLoaded, loadSegmenter, segmentPersonFrame } from './editor-segmentation'
+import { applyAdvancedMask } from './editor-masks'
+import { applyColourGrade, type ColourGradeResult } from './editor-luts'
+import { gradeIsIdentity } from './editor-curves'
+import {
+  createMasteringChain,
+  estimateMixLoudness,
+  masteringGainDb,
+  measureFileLoudness,
+  type LoudnessMeasurement,
+  type MasteringChain,
+} from './editor-mastering'
+import { encodeGif } from './editor-gif'
 
 // Re-exported so the preview (Editor.tsx) can import the frame
 // snapshot helper and its type from this module too.
@@ -87,12 +109,16 @@ export interface EditorExportInputs {
   pipFiles: Map<string, File>
   /** Second overlay track: pips2 overlay id -> video file. */
   pip2Files?: Map<string, File>
+  /** Segment bgImageId -> image file (round 5, item 8). */
+  bgImageFiles?: Map<string, File>
+  /** Multi-cam angle B file id -> video file (round 5, item 12). */
+  camFiles?: Map<string, File>
   onProgress: (elapsedSeconds: number, totalSeconds: number) => void
   isCancelled: () => boolean
 }
 
 export type EditorExportOutcome =
-  | { ok: true; blob: Blob; mimeType: string; container: 'mp4' | 'webm'; seconds: number }
+  | { ok: true; blob: Blob; mimeType: string; container: 'mp4' | 'webm'; seconds: number; grade?: ColourGradeResult | null; flattenedNested?: boolean }
   | { ok: false; cancelled: true }
   | { ok: false; cancelled: false; error: string }
 
@@ -202,6 +228,9 @@ export interface DrawFrameOptions {
    * (round 4, §4). Applied with an extra 1.1x scale (10% crop margin).
    */
   stabilizeOffset?: { dx: number; dy: number }
+  /** Background-replacement image for the cutout path (round 5, item 8):
+   * drawn behind the cutout person instead of black. */
+  cutoutBgImage?: HTMLImageElement | HTMLCanvasElement | null
 }
 
 /**
@@ -669,100 +698,37 @@ export function drawVideoFrame(
     const px = trans.type === 'push' ? (width - pdw) / 2 - progress * width : (width - pdw) / 2
     ctx.drawImage(pf, px, (height - pdh) / 2, pdw, pdh)
   }
-  if (videoReady) {
-    const composed = composedCanvasFilter(seg.filter ?? 'none', seg.color)
-    // Background-removal path: mask supplied + effective mode not 'off'.
-    const segMode = seg.removeBackground ? (seg.bgMode ?? 'off') : 'off'
-    const effectiveMode = opts?.bgMode ?? segMode
-    const bgColor = opts?.bgColor ?? seg.bgColor ?? '#000000'
-    const drawMain = (): void => {
-      if (trans.type === 'wipe' && trans.prevFrame) {
-        // Wipe: current frame revealed left-to-right over the previous one.
-        ctx.save()
-        ctx.beginPath()
-        ctx.rect(0, 0, width * progress, height)
-        ctx.clip()
-        renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
-        ctx.restore()
-      } else if (trans.type === 'iris' && trans.prevFrame) {
-        // Iris: current frame revealed by a circle growing from the centre.
-        const diagonal = Math.sqrt(width * width + height * height)
-        ctx.save()
-        ctx.beginPath()
-        ctx.arc(width / 2, height / 2, (progress * diagonal) / 2, 0, Math.PI * 2)
-        ctx.clip()
-        renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
-        ctx.restore()
-      } else {
-        renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
-      }
-      // Flash: white overlay fading out over the current frame.
-      if (trans.type === 'flash') {
-        ctx.save()
-        ctx.globalAlpha = 1 - progress
-        ctx.fillStyle = '#ffffff'
-        ctx.fillRect(0, 0, width, height)
-        ctx.restore()
-      }
-    }
-    if (opts?.bgMask && effectiveMode !== 'off') {
-      const off = document.createElement('canvas')
-      off.width = width
-      off.height = height
-      const octx = off.getContext('2d')
-      if (octx) {
-        const vw = video.videoWidth
-        const vh = video.videoHeight
-        const scale = fit
-          ? Math.min(width / vw, height / vh)
-          : Math.max(width / vw, height / vh)
-        const dw = vw * scale
-        const dh = vh * scale
-        octx.filter = composed
-        octx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh)
-        octx.filter = 'none'
-        // destination-in reads alpha, so normalise the mask first.
-        const alphaMask = toAlphaMask(opts.bgMask, width, height)
-        if (effectiveMode === 'cutout') {
-          octx.globalCompositeOperation = 'destination-in'
-          octx.drawImage(alphaMask, 0, 0, width, height)
-          octx.globalCompositeOperation = 'source-over'
-        } else {
-          // 'color': keep the masked person, fill the rest with bgColor.
-          const person = document.createElement('canvas')
-          person.width = width
-          person.height = height
-          const pctx = person.getContext('2d')
-          if (pctx) {
-            pctx.drawImage(off, 0, 0)
-            pctx.globalCompositeOperation = 'destination-in'
-            pctx.drawImage(alphaMask, 0, 0, width, height)
-            octx.globalCompositeOperation = 'source-over'
-            octx.fillStyle = bgColor
-            octx.fillRect(0, 0, width, height)
-            octx.drawImage(person, 0, 0)
-          }
-        }
-        // Draw the masked frame with the segment's transforms; the
-        // filter is already baked into the offscreen canvas.
+  // Round 5, item 3: an advanced (polygon) mask wraps the whole
+  // video draw, so preview and export mask identically.
+  const drawVideoContent = (): void => {
+    if (videoReady) {
+      const composed = composedCanvasFilter(seg.filter ?? 'none', seg.color)
+      // Background-removal path: mask supplied + effective mode not 'off'.
+      const segMode = seg.removeBackground ? (seg.bgMode ?? 'off') : 'off'
+      const effectiveMode = opts?.bgMode ?? segMode
+      const bgColor = opts?.bgColor ?? seg.bgColor ?? '#000000'
+      const drawMain = (): void => {
         if (trans.type === 'wipe' && trans.prevFrame) {
+          // Wipe: current frame revealed left-to-right over the previous one.
           ctx.save()
           ctx.beginPath()
           ctx.rect(0, 0, width * progress, height)
           ctx.clip()
-          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+          renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
           ctx.restore()
         } else if (trans.type === 'iris' && trans.prevFrame) {
+          // Iris: current frame revealed by a circle growing from the centre.
           const diagonal = Math.sqrt(width * width + height * height)
           ctx.save()
           ctx.beginPath()
           ctx.arc(width / 2, height / 2, (progress * diagonal) / 2, 0, Math.PI * 2)
           ctx.clip()
-          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+          renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
           ctx.restore()
         } else {
-          renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+          renderTransformedSource(ctx, video, video.videoWidth, video.videoHeight, seg, posInSegSeconds, segLenSeconds, width, height, trans, composed, extra)
         }
+        // Flash: white overlay fading out over the current frame.
         if (trans.type === 'flash') {
           ctx.save()
           ctx.globalAlpha = 1 - progress
@@ -771,9 +737,112 @@ export function drawVideoFrame(
           ctx.restore()
         }
       }
-    } else {
-      drawMain()
+      if (opts?.bgMask && effectiveMode !== 'off') {
+        const off = document.createElement('canvas')
+        off.width = width
+        off.height = height
+        const octx = off.getContext('2d')
+        if (octx) {
+          const vw = video.videoWidth
+          const vh = video.videoHeight
+          const scale = fit
+            ? Math.min(width / vw, height / vh)
+            : Math.max(width / vw, height / vh)
+          const dw = vw * scale
+          const dh = vh * scale
+          octx.filter = composed
+          octx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh)
+          octx.filter = 'none'
+          // destination-in reads alpha, so normalise the mask first.
+          const alphaMask = toAlphaMask(opts.bgMask, width, height)
+          if (effectiveMode === 'cutout') {
+            octx.globalCompositeOperation = 'destination-in'
+            octx.drawImage(alphaMask, 0, 0, width, height)
+            octx.globalCompositeOperation = 'source-over'
+          } else {
+            // 'color': keep the masked person, fill the rest with bgColor.
+            const person = document.createElement('canvas')
+            person.width = width
+            person.height = height
+            const pctx = person.getContext('2d')
+            if (pctx) {
+              pctx.drawImage(off, 0, 0)
+              pctx.globalCompositeOperation = 'destination-in'
+              pctx.drawImage(alphaMask, 0, 0, width, height)
+              octx.globalCompositeOperation = 'source-over'
+              octx.fillStyle = bgColor
+              octx.fillRect(0, 0, width, height)
+              octx.drawImage(person, 0, 0)
+            }
+          }
+          // Background replacement image (round 5, item 8): when the
+          // mode is 'cutout' and an image was supplied, draw it
+          // behind the cutout person (cover-fit) instead of leaving
+          // the background transparent.
+          if (effectiveMode === 'cutout' && opts?.cutoutBgImage) {
+            const behind = document.createElement('canvas')
+            behind.width = width
+            behind.height = height
+            const bctx = behind.getContext('2d')
+            if (bctx) {
+              const img = opts.cutoutBgImage
+              const iw = img instanceof HTMLImageElement ? img.naturalWidth || img.width : img.width
+              const ih = img instanceof HTMLImageElement ? img.naturalHeight || img.height : img.height
+              if (iw > 0 && ih > 0) {
+                const iScale = Math.max(width / iw, height / ih)
+                const idw = iw * iScale
+                const idh = ih * iScale
+                bctx.drawImage(img, (width - idw) / 2, (height - idh) / 2, idw, idh)
+              }
+              bctx.drawImage(off, 0, 0)
+              octx.clearRect(0, 0, width, height)
+              octx.drawImage(behind, 0, 0)
+            }
+          }
+          // Draw the masked frame with the segment's transforms; the
+          // filter is already baked into the offscreen canvas.
+          if (trans.type === 'wipe' && trans.prevFrame) {
+            ctx.save()
+            ctx.beginPath()
+            ctx.rect(0, 0, width * progress, height)
+            ctx.clip()
+            renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+            ctx.restore()
+          } else if (trans.type === 'iris' && trans.prevFrame) {
+            const diagonal = Math.sqrt(width * width + height * height)
+            ctx.save()
+            ctx.beginPath()
+            ctx.arc(width / 2, height / 2, (progress * diagonal) / 2, 0, Math.PI * 2)
+            ctx.clip()
+            renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+            ctx.restore()
+          } else {
+            renderTransformedSource(ctx, off, width, height, seg, posInSegSeconds, segLenSeconds, width, height, trans, 'none', extra)
+          }
+          if (trans.type === 'flash') {
+            ctx.save()
+            ctx.globalAlpha = 1 - progress
+            ctx.fillStyle = '#ffffff'
+            ctx.fillRect(0, 0, width, height)
+            ctx.restore()
+          }
+        }
+      } else {
+        drawMain()
+      }
     }
+  }
+  if (seg.advancedMask) {
+    applyAdvancedMask(
+      ctx,
+      seg.advancedMask,
+      width,
+      height,
+      drawVideoContent,
+      posInSegSeconds / Math.max(0.1, segLenSeconds),
+    )
+  } else {
+    drawVideoContent()
   }
   applyVignetteGrain(ctx, seg, posInSegSeconds, width, height)
   ctx.restore()
@@ -1042,16 +1111,66 @@ export function drawTextOverlay(
         c.fillRect(bx, by, bw, bh)
       }
     }
+    const effect = text.textEffect ?? 'none'
+    const extrude = Math.max(0, Math.min(24, text.extrudeDepth ?? 4))
     const paint = (str: string, x: number, y: number): void => {
+      const top = y - fontPx / 2
+      const bottom = y + fontPx / 2
+      // Long shadow: repeated down-right offsets, fading out.
+      if (effect === 'long-shadow') {
+        const steps = 12
+        for (let i = steps; i >= 1; i--) {
+          c.save()
+          c.globalAlpha = vs.alpha * (0.05 + 0.25 * (1 - i / steps))
+          c.fillStyle = '#000000'
+          c.fillText(str, x + i * 2, y + i * 2)
+          c.restore()
+        }
+      }
+      // 3D extrusion: dark copies stacked down-right, then the face.
+      if (effect === '3d') {
+        c.save()
+        c.fillStyle = 'rgba(0,0,0,0.85)'
+        for (let i = extrude; i >= 1; i--) {
+          c.fillText(str, x + i, y + i)
+        }
+        c.restore()
+      }
+      // Neon glow: coloured shadow + double stroke in the text colour.
+      if (effect === 'neon') {
+        c.save()
+        c.shadowColor = text.color
+        c.shadowBlur = fontPx * 0.5
+        c.strokeStyle = text.color
+        c.lineWidth = Math.max(1, strokeW)
+        c.strokeText(str, x, y)
+        c.strokeText(str, x, y)
+        c.restore()
+      }
       if (text.style === 'outline') {
-        c.strokeStyle = badgeText ? '#111827' : text.color
+        // Outline gradient (round 5, item 9): gradient stroke when set.
+        if (text.outlineGradient) {
+          const grad = c.createLinearGradient(0, top, 0, bottom)
+          grad.addColorStop(0, text.outlineGradient.from)
+          grad.addColorStop(1, text.outlineGradient.to)
+          c.strokeStyle = grad
+        } else {
+          c.strokeStyle = badgeText ? '#111827' : text.color
+        }
         c.strokeText(str, x, y)
       } else {
         if (strokeW > 0) {
           c.strokeStyle = 'rgba(0,0,0,0.75)'
           c.strokeText(str, x, y)
         }
-        c.fillStyle = textFill
+        if (effect === 'gradient-fill') {
+          const grad = c.createLinearGradient(0, top, 0, bottom)
+          grad.addColorStop(0, text.color)
+          grad.addColorStop(1, text.outlineGradient?.to ?? '#ffffff')
+          c.fillStyle = grad
+        } else {
+          c.fillStyle = textFill
+        }
         c.fillText(str, x, y)
       }
     }
@@ -1128,6 +1247,345 @@ export function drawTextOverlay(
   ctx.restore()
 }
 
+/**
+ * Draw one sticker overlay (round 5, item 34 follow-text + item 3
+ * advanced mask), shared by export and the preview — the preview
+ * calls this instead of duplicating the math. `followTextId`: when
+ * set and the text is found in `texts`, the sticker sits at the
+ * text's live position + the sticker's own x/y offset.
+ */
+export function drawStickerOverlay(
+  ctx: CanvasRenderingContext2D,
+  sticker: StickerOverlay,
+  timelinePos: number,
+  width: number,
+  height: number,
+  texts?: TextOverlay[],
+): void {
+  if (timelinePos < sticker.start || timelinePos >= sticker.start + sticker.duration) return
+  const vs = stickerVisualState(sticker, timelinePos - sticker.start)
+  if (vs.opacity <= 0) return
+  let cx = vs.x * width
+  let cy = vs.y * height
+  if (sticker.followTextId && texts) {
+    const text = texts.find((t) => t.id === sticker.followTextId)
+    if (text && timelinePos >= text.start && timelinePos < text.start + text.duration) {
+      const tvs = textVisualState(text, timelinePos - text.start)
+      cx = tvs.x * width + vs.x * width - 0.5 * width
+      cy = tvs.y * height + vs.y * height - 0.5 * height
+    }
+  }
+  const fontPx = Math.max(12, 0.14 * height * vs.scale)
+  // Mask box: pad ~15% so a circle mask never clips a glyph that
+  // overhangs its em box.
+  const mPad = fontPx * 0.15
+  const drawGlyph = (c: CanvasRenderingContext2D): void => {
+    c.save()
+    c.globalAlpha = vs.opacity
+    c.globalCompositeOperation = blendComposite(sticker.blend ?? 'normal')
+    if (vs.rotation) {
+      c.translate(cx, cy)
+      c.rotate((vs.rotation * Math.PI) / 180)
+      c.translate(-cx, -cy)
+    }
+    c.font = `${fontPx}px system-ui, sans-serif`
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.fillText(sticker.glyph, cx, cy)
+    c.restore()
+  }
+  if (sticker.advancedMask) {
+    const local = timelinePos - sticker.start
+    const t01 = Math.max(0, Math.min(1, local / Math.max(0.1, sticker.duration)))
+    applyAdvancedMask(ctx, sticker.advancedMask, width, height, drawGlyph, t01)
+  } else {
+    withOverlayMask(ctx, sticker.mask ?? 'none', cx - fontPx / 2 - mPad, cy - fontPx / 2 - mPad, fontPx + mPad * 2, fontPx + mPad * 2, drawGlyph)
+  }
+}
+
+/**
+ * Draw one PIP overlay from an already-loaded video element
+ * (round 5, items 3 + 55), shared by export and the preview. Handles
+ * chroma key, masks, borders and shadows. The caller owns seeking /
+ * play-pause of `el` (the export loop does it per frame).
+ */
+export function drawPipOverlay(
+  ctx: CanvasRenderingContext2D,
+  el: HTMLVideoElement,
+  pip: PipOverlay,
+  timelinePos: number,
+  width: number,
+  height: number,
+): void {
+  if (timelinePos < pip.start || timelinePos >= pip.start + pip.duration) return
+  if (el.readyState < 2 || el.videoWidth < 1) return
+  // Round 5, item 1: motion-tracking keyframes move the PIP; keyframed
+  // positions are centres (the tracked point), the base x/y is the
+  // top-left corner — same rule as the preview (pipVisualState).
+  const local = timelinePos - pip.start
+  const vs = pipVisualState(pip, local)
+  const pw = pip.w * width
+  const ph = (pw * el.videoHeight) / Math.max(1, el.videoWidth)
+  const px = vs.centered ? vs.x * width - pw / 2 : vs.x * width
+  const py = vs.centered ? vs.y * height - ph / 2 : vs.y * height
+  let source: HTMLVideoElement | HTMLCanvasElement = el
+  if (pip.chroma?.enabled && el.videoWidth > 0) {
+    const off = document.createElement('canvas')
+    off.width = el.videoWidth
+    off.height = el.videoHeight
+    const octx = off.getContext('2d')
+    if (octx) {
+      octx.drawImage(el, 0, 0)
+      source = applyChromaKey(off, pip.chroma)
+    }
+  }
+  const drawPip = (c: CanvasRenderingContext2D): void => {
+    c.save()
+    c.globalAlpha = vs.opacity
+    c.globalCompositeOperation = blendComposite(pip.blend ?? 'normal')
+    const shadow = pip.shadow ?? 0
+    if (shadow > 0) {
+      c.shadowColor = 'rgba(0,0,0,0.6)'
+      c.shadowBlur = 24 * shadow
+      c.shadowOffsetY = 8 * shadow
+    }
+    c.drawImage(source, px, py, pw, ph)
+    const borderWidth = pip.borderWidth ?? 0
+    if (borderWidth > 0) {
+      c.shadowColor = 'transparent'
+      c.shadowBlur = 0
+      c.shadowOffsetY = 0
+      c.strokeStyle = pip.borderColor ?? '#ffffff'
+      c.lineWidth = borderWidth
+      c.strokeRect(px, py, pw, ph)
+    }
+    c.restore()
+  }
+  if (pip.advancedMask) {
+    const local = timelinePos - pip.start
+    const t01 = Math.max(0, Math.min(1, local / Math.max(0.1, pip.duration)))
+    applyAdvancedMask(ctx, pip.advancedMask, width, height, drawPip, t01)
+  } else {
+    withOverlayMask(ctx, pip.mask ?? 'none', px, py, pw, ph, drawPip)
+  }
+}
+
+/**
+ * Draw safe-area guides for a platform (round 5, item 56) — preview
+ * only, never part of the export. The UI calls this after drawing the
+ * frame.
+ */
+export function drawSafeAreaGuides(
+  ctx: CanvasRenderingContext2D,
+  platform: SafeAreaPlatform,
+  width: number,
+  height: number,
+): void {
+  const area = safeAreaFor(platform)
+  const x = area.left * width
+  const y = area.top * height
+  const w = width * (1 - area.left - area.right)
+  const h = height * (1 - area.top - area.bottom)
+  ctx.save()
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'
+  ctx.lineWidth = 1
+  ctx.setLineDash([6, 4])
+  ctx.strokeRect(x, y, w, h)
+  ctx.restore()
+}
+
+/**
+ * Colour grade + adjustment-layer pass for one composed frame
+ * (round 5, items 4–5, 18–19). Call AFTER drawing the frame and all
+ * overlays, on the canvas itself: the project grade (LUT + curves +
+ * HSL, one WebGL pass) first, then the active adjustment layer's
+ * filter (+ its LUT). Returns the grade result (or null when the
+ * grade is identity and no layer is active) so the caller can report
+ * the backend / LUT-skipped flag.
+ */
+export function applyFrameGradeToCanvas(
+  canvas: HTMLCanvasElement,
+  edit: EditorEdit,
+  timelinePos: number,
+): ColourGradeResult | null {
+  let result: ColourGradeResult | null = null
+  if (!gradeIsIdentity(edit.grade)) {
+    result = applyColourGrade(canvas, edit.grade, edit.customLuts ?? [])
+  }
+  const layer: AdjustmentLayer | undefined = (edit.adjustmentLayers ?? []).find(
+    (l) => timelinePos >= l.start && timelinePos < l.end,
+  )
+  if (layer) {
+    // Adjustment-layer LUT: a second grade pass with only the layer's LUT.
+    if (layer.lutId) {
+      const layerResult = applyColourGrade(canvas, { lutId: layer.lutId }, edit.customLuts ?? [])
+      result = layerResult.applied ? layerResult : result
+    }
+    if (layer.filter && layer.filter !== 'none') {
+      const filterStr = filterCanvasFilter(layer.filter)
+      if (filterStr !== 'none') {
+        const temp = document.createElement('canvas')
+        temp.width = canvas.width
+        temp.height = canvas.height
+        const tctx = temp.getContext('2d')
+        const ctx = canvas.getContext('2d')
+        if (tctx && ctx) {
+          tctx.drawImage(canvas, 0, 0)
+          ctx.save()
+          ctx.filter = filterStr
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+          ctx.drawImage(temp, 0, 0)
+          ctx.restore()
+          if (!result) {
+            result = { applied: true, backend: 'cpu', lutSkipped: false, curvesApplied: false }
+          } else {
+            result = { ...result, applied: true }
+          }
+        }
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Snapshot the preview/export canvas as a PNG blob (round 5,
+ * item 49). Null when the canvas cannot be read.
+ */
+export function canvasSnapshotBlob(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png')
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+/** Download the canvas as a PNG file (round 5, item 49). */
+export async function downloadCanvasSnapshot(
+  canvas: HTMLCanvasElement,
+  filename = 'snapshot.png',
+): Promise<boolean> {
+  const blob = await canvasSnapshotBlob(canvas)
+  if (!blob) return false
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return true
+}
+
+/** Video probe result (round 5, item 46). */
+export interface VideoProbe {
+  width: number
+  height: number
+  /** Seconds, or null when unreadable. */
+  durationSeconds: number | null
+  /** e.g. 'video/mp4' from the file type, or null when unknown. */
+  codec: string | null
+  /** Frames per second, measured by counting frames over ~1 s of
+   * muted playback; null when it could not be measured. The browser
+   * cannot read fps from the container, so this is a real measurement,
+   * not metadata. */
+  fps: number | null
+  fileSizeBytes: number
+  fileName: string
+}
+
+/**
+ * Probe a video file: resolution, duration, codec (from the file
+ * type), file size, and fps measured by counting
+ * requestVideoFrameCallback frames during up to 1.5 s of muted
+ * playback. Never throws — an unreadable file returns zeros/nulls.
+ */
+export async function probeVideo(file: File): Promise<VideoProbe> {
+  const base: VideoProbe = {
+    width: 0,
+    height: 0,
+    durationSeconds: null,
+    codec: file.type || null,
+    fps: null,
+    fileSizeBytes: file.size,
+    fileName: file.name,
+  }
+  const url = URL.createObjectURL(file)
+  try {
+    const video = document.createElement('video')
+    video.preload = 'auto'
+    video.muted = true
+    video.playsInline = true
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        video.removeEventListener('loadedmetadata', finish)
+        video.removeEventListener('error', finish)
+        resolve()
+      }
+      video.addEventListener('loadedmetadata', finish)
+      video.addEventListener('error', finish)
+      video.src = url
+      setTimeout(finish, 5000)
+    })
+    if (video.videoWidth < 1) return base
+    base.width = video.videoWidth
+    base.height = video.videoHeight
+    base.durationSeconds = Number.isFinite(video.duration) ? Math.round(video.duration * 100) / 100 : null
+    // Measure fps: count requestVideoFrameCallback frames while the
+    // muted video plays for up to 1.5 s.
+    const rVFC = (
+      video as unknown as {
+        requestVideoFrameCallback?: (cb: (now: number) => void) => number
+      }
+    ).requestVideoFrameCallback
+    if (typeof rVFC === 'function') {
+      const fps = await new Promise<number | null>((resolve) => {
+        let frames = 0
+        let start: number | null = null
+        let settled = false
+        const finish = (value: number | null) => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        const tick = (now: number): void => {
+          if (start === null) start = now
+          frames++
+          if (now - start >= 1000) {
+            void video.pause()
+            finish(Math.round((frames / (now - start)) * 1000))
+            return
+          }
+          rVFC.call(video, tick)
+        }
+        rVFC.call(video, tick)
+        setTimeout(() => {
+          void video.pause()
+          if (start !== null && frames > 5) {
+            finish(Math.round((frames / (performance.now() - start)) * 1000))
+          } else {
+            finish(null)
+          }
+        }, 1500)
+        video.currentTime = 0
+        void video.play().catch(() => finish(null))
+      })
+      base.fps = fps
+    }
+    return base
+  } catch {
+    return base
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 function pickAudioMimeType(): string {
   const candidates = [
     'audio/webm;codecs=opus',
@@ -1195,8 +1653,13 @@ export async function renderEditorExport(
   inputs: EditorExportInputs,
 ): Promise<EditorExportOutcome> {
   const {
-    sourceFile, edit, quality, musicFiles, pipFiles, pip2Files, onProgress, isCancelled,
+    sourceFile, quality, musicFiles, pipFiles, pip2Files, onProgress, isCancelled,
   } = inputs
+  // Round 5, item 11: nested sequences flatten before the render
+  // (max depth 1); the outcome reports whether anything flattened.
+  const flat = flattenEdit(inputs.edit)
+  const edit = flat.edit
+  let lastGradeResult: ColourGradeResult | null = null
   const total = edit.segments.reduce((sum, s) => sum + segmentTimelineLength(s), 0)
   if (total <= 0) return { ok: false, cancelled: false, error: 'Nothing to export — the timeline is empty.' }
   if (typeof MediaRecorder === 'undefined') {
@@ -1285,11 +1748,48 @@ export async function renderEditorExport(
       if (withoutAudio) throw new Error('without-audio export — skip the audio graph')
       audioCtx = new AudioContext()
       streamDest = audioCtx.createMediaStreamDestination()
+      // Round 5, item 6 — mastering: measure the mix (best-effort)
+      // and build the gain + limiter chain. Sources connect to the
+      // chain input; the chain output feeds the recorder + speakers.
+      // When mastering is off (or unmeasurable) sources connect
+      // directly, exactly as before.
+      let masterChain: MasteringChain | null = null
+      if (edit.mastering?.enabled) {
+        try {
+          const measurements: LoudnessMeasurement[] = []
+          measurements.push(await measureFileLoudness(sourceFile))
+          for (const track of edit.music) {
+            const f = track.kind === 'detached' ? sourceFile : musicFiles.get(track.id)
+            if (f) {
+              try {
+                measurements.push(await measureFileLoudness(f))
+              } catch {
+                // One undecodable track must not block the export.
+              }
+            }
+          }
+          const mixLufs = estimateMixLoudness(measurements)
+          const gainDb = masteringGainDb(mixLufs, edit.mastering.targetLufs ?? -14)
+          masterChain = createMasteringChain(audioCtx, gainDb)
+          masterChain.output.connect(streamDest)
+          masterChain.output.connect(audioCtx.destination)
+        } catch {
+          masterChain = null
+        }
+      }
+      /** Route one source node to the recorder + speakers (via the mastering chain when on). */
+      const routeToOutput = (node: AudioNode): void => {
+        if (masterChain) {
+          node.connect(masterChain.input)
+        } else if (streamDest && audioCtx) {
+          node.connect(streamDest)
+          node.connect(audioCtx.destination)
+        }
+      }
       const videoSource = audioCtx.createMediaElementSource(video)
       videoGain = audioCtx.createGain()
       videoSource.connect(videoGain)
-      videoGain.connect(streamDest)
-      videoGain.connect(audioCtx.destination)
+      routeToOutput(videoGain)
       for (const track of edit.music) {
         let url: string | null = null
         let trackFile: File | null = null
@@ -1306,10 +1806,14 @@ export async function renderEditorExport(
           ownedUrls.push(url)
         }
         const el = (await loadMedia(url, 'audio')) as HTMLAudioElement
-        // Voice effect (§12) + audio speed (round 4, item 42):
-        // playbackRate is the combined rate; the sync math seeks to
-        // sourceOffset + elapsed * combinedRate.
-        const rate = (track.speed ?? 1) * voiceEffectRate(track.voiceEffect)
+        // Voice effect (§12) + audio speed (round 4, item 42) + SFX
+        // pitch/speed (round 5, item 41): playbackRate is the
+        // combined rate; the sync math seeks to sourceOffset +
+        // elapsed * combinedRate.
+        const rate =
+          track.kind === 'sfx'
+            ? sfxPlaybackRate(track)
+            : (track.speed ?? 1) * voiceEffectRate(track.voiceEffect)
         el.playbackRate = rate
         el.preservesPitch = false
         const source = audioCtx.createMediaElementSource(el)
@@ -1328,8 +1832,7 @@ export async function renderEditorExport(
         } else {
           source.connect(gain)
         }
-        gain.connect(streamDest)
-        gain.connect(audioCtx.destination)
+        routeToOutput(gain)
         // Normalization (round 4, item 41): measure the peak once at
         // load and scale by 1/peak (max boost 6 dB, factor <= 2).
         // Best-effort — a decode failure leaves the factor at 1.
@@ -1419,6 +1922,51 @@ export async function renderEditorExport(
       }
     }
 
+    // --- multi-cam angle B (round 5, item 12): a second video
+    // element for the B file. The picture switches at the switch
+    // times; the AUDIO always comes from angle A (the main source),
+    // and the timeline clock stays on A. B is seek-driven (paused).
+    let camVideoB: HTMLVideoElement | null = null
+    const camBFile = edit.camAngles?.bFileId ? inputs.camFiles?.get(edit.camAngles.bFileId) : undefined
+    if (camBFile) {
+      try {
+        const camUrl = URL.createObjectURL(camBFile)
+        ownedUrls.push(camUrl)
+        camVideoB = (await loadMedia(camUrl, 'video')) as HTMLVideoElement
+        camVideoB.muted = true
+        camVideoB.playsInline = true
+      } catch {
+        camVideoB = null
+      }
+    }
+
+    // --- background-replacement images (round 5, item 8): one image
+    // element per segment id. A segment whose image cannot load fails
+    // honestly rather than exporting with a black background.
+    const bgImageElements = new Map<string, HTMLImageElement>()
+    for (const seg of edit.segments) {
+      const id = seg.bgImageId
+      const file = id ? inputs.bgImageFiles?.get(id) : undefined
+      if (!file) continue
+      const imgUrl = URL.createObjectURL(file)
+      ownedUrls.push(imgUrl)
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const im = new Image()
+          im.onload = () => resolve(im)
+          im.onerror = () => reject(new Error('Could not load the background replacement image.'))
+          im.src = imgUrl
+        })
+        bgImageElements.set(seg.id, img)
+      } catch {
+        return {
+          ok: false,
+          cancelled: false,
+          error: 'Could not load a background replacement image for one of the pieces.',
+        }
+      }
+    }
+
     /** Stabilization counter-translate for a segment at a timeline position (round 4, §4). */
     const stabilizationOffsetFor = (
       s: VideoSegment,
@@ -1451,7 +1999,11 @@ export async function renderEditorExport(
         node.currentDuck += (targetDuck - node.currentDuck) * 0.2
         const soloGain = anySolo && !track.solo ? 0 : 1
         node.gain.gain.value =
-          musicVolumeAt(track, local) * node.currentDuck * node.normalizeFactor * soloGain
+          musicVolumeAt(track, local) *
+          crossfadeFactor(track, edit, local) *
+          node.currentDuck *
+          node.normalizeFactor *
+          soloGain
         const inside = timelinePos >= track.start && timelinePos < track.start + track.duration
         if (inside && soloGain > 0) {
           // Combined rate (audio speed × voice effect): the element
@@ -1551,7 +2103,7 @@ export async function renderEditorExport(
       if (audioBlob.size === 0) {
         return { ok: false, cancelled: false, error: 'Export finished but the recording was empty.' }
       }
-      return { ok: true, blob: audioBlob, mimeType: audioBlob.type, container, seconds: total }
+      return { ok: true, blob: audioBlob, mimeType: audioBlob.type, container, seconds: total, grade: null, flattenedNested: flat.flattened }
     }
 
     const canvasStream = canvas.captureStream(exportFps)
@@ -1870,47 +2422,33 @@ export async function renderEditorExport(
           // the first frames of a segment draw unmasked until the first
           // mask resolves, then every frame uses the latest mask).
           // Canvas background + stabilization ride the same options.
+          // Round 5, item 12: when the B angle is active the B element
+          // is the picture (seek-driven, paused); the clock stays on A.
+          let drawVideo = video
+          if (camVideoB && camAngleAt(edit, timelinePos) === 'b') {
+            drawVideo = camVideoB
+            const wantSrc = segmentSourceAt(seg, posInSeg)
+            if (!drawVideo.seeking && Math.abs(drawVideo.currentTime - wantSrc) > 0.08) {
+              drawVideo.currentTime = wantSrc
+            }
+          }
           const frameOpts: DrawFrameOptions = {
-            ...(updateBgMask(seg, video) ?? {}),
+            ...(updateBgMask(seg, drawVideo) ?? {}),
             canvasBg: edit.canvasBg ?? { mode: 'black', color: '#000000' },
             bgImage: bgImage ?? null,
             stabilizeOffset: stabilizationOffsetFor(seg, posInSeg),
+            cutoutBgImage: bgImageElements.get(seg.id) ?? null,
           }
-          drawVideoFrame(ctx, video, seg, posInSeg, segLen, size.width, size.height, frameTransition, frameOpts)
+          drawVideoFrame(ctx, drawVideo, seg, posInSeg, segLen, size.width, size.height, frameTransition, frameOpts)
         }
 
         // --- text overlays (shared helper — same math as the preview)
         for (const text of edit.texts) {
           drawTextOverlay(ctx, text, timelinePos, size.width, size.height)
         }
-        // --- stickers
+        // --- stickers (shared helper — same math as the preview)
         for (const sticker of edit.stickers) {
-          if (timelinePos < sticker.start || timelinePos >= sticker.start + sticker.duration) continue
-          const vs = stickerVisualState(sticker, timelinePos - sticker.start)
-          if (vs.opacity <= 0) continue
-          const fontPx = Math.max(12, 0.14 * size.height * vs.scale)
-          const cx = vs.x * size.width
-          const cy = vs.y * size.height
-          // Mask box: pad ~15% so a circle mask never clips a glyph
-          // that overhangs its em box.
-          const mPad = fontPx * 0.15
-          withOverlayMask(ctx, sticker.mask ?? 'none', cx - fontPx / 2 - mPad, cy - fontPx / 2 - mPad, fontPx + mPad * 2, fontPx + mPad * 2, (c) => {
-            c.save()
-            c.globalAlpha = vs.opacity
-            c.globalCompositeOperation = blendComposite(sticker.blend ?? 'normal')
-            // Sticker loop animation (round 4, item 50): spin rotates
-            // around the sticker centre; pulse/bounce are in vs already.
-            if (vs.rotation) {
-              c.translate(cx, cy)
-              c.rotate((vs.rotation * Math.PI) / 180)
-              c.translate(-cx, -cy)
-            }
-            c.font = `${fontPx}px system-ui, sans-serif`
-            c.textAlign = 'center'
-            c.textBaseline = 'middle'
-            c.fillText(sticker.glyph, cx, cy)
-            c.restore()
-          })
+          drawStickerOverlay(ctx, sticker, timelinePos, size.width, size.height, edit.texts)
         }
         // --- shape overlays (round 4, item 49)
         for (const shape of edit.shapes ?? []) {
@@ -1927,33 +2465,15 @@ export async function renderEditorExport(
             const want = timelinePos - pip.start
             if (el.paused) void el.play().catch(() => undefined)
             else if (Math.abs(el.currentTime - want) > 0.4) el.currentTime = want
-            const pw = pip.w * size.width
-            const ph = (pw * el.videoHeight) / Math.max(1, el.videoWidth)
-            const px = pip.x * size.width
-            const py = pip.y * size.height
-            // Chroma key (§3): key the frame on an offscreen canvas first.
-            let source: HTMLVideoElement | HTMLCanvasElement = el
-            if (pip.chroma?.enabled && el.videoWidth > 0) {
-              const off = document.createElement('canvas')
-              off.width = el.videoWidth
-              off.height = el.videoHeight
-              const octx = off.getContext('2d')
-              if (octx) {
-                octx.drawImage(el, 0, 0)
-                source = applyChromaKey(off, pip.chroma)
-              }
-            }
-            withOverlayMask(ctx, pip.mask ?? 'none', px, py, pw, ph, (c) => {
-              c.save()
-              c.globalAlpha = pip.opacity ?? 1
-              c.globalCompositeOperation = blendComposite(pip.blend ?? 'normal')
-              c.drawImage(source, px, py, pw, ph)
-              c.restore()
-            })
+            drawPipOverlay(ctx, el, pip, timelinePos, size.width, size.height)
           }
         }
         drawPipTrack(edit.pips)
         drawPipTrack(edit.pips2 ?? [])
+        // --- round 5: colour grade + adjustment layers on the composed
+        // frame (LUT + curves + HSL in one pass, then the layer).
+        const gradeResult = applyFrameGradeToCanvas(canvas, edit, timelinePos)
+        if (gradeResult) lastGradeResult = gradeResult
         // Snapshot the composed frame (video + overlays) so a reversed
         // seek can re-draw it while the video element settles — see
         // the reversed branch above.
@@ -1987,9 +2507,10 @@ export async function renderEditorExport(
         if (ended) {
           void video.pause()
           if (splitVideo) void splitVideo.pause()
+          if (camVideoB) void camVideoB.pause()
           for (const node of musicNodes) node.el.pause()
           for (const node of pipNodes) node.el.pause()
-          resolve(finish({ ok: true, blob: new Blob([], { type: mimeType }), mimeType, container, seconds: total }))
+          resolve(finish({ ok: true, blob: new Blob([], { type: mimeType }), mimeType, container, seconds: total, grade: lastGradeResult, flattenedNested: flat.flattened }))
           return
         }
         // Reversed step-seek (AFTER the draw): step the video
@@ -2027,7 +2548,7 @@ export async function renderEditorExport(
     if (blob.size === 0) {
       return { ok: false, cancelled: false, error: 'Export finished but the recording was empty.' }
     }
-    return { ok: true, blob, mimeType: blob.type, container, seconds: total }
+    return { ok: true, blob, mimeType: blob.type, container, seconds: total, grade: lastGradeResult, flattenedNested: flat.flattened }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Export failed.'
     return { ok: false, cancelled: false, error: message }
@@ -2042,6 +2563,155 @@ export async function renderEditorExport(
     }
     for (const url of ownedUrls) URL.revokeObjectURL(url)
     if (audioCtx) void audioCtx.close().catch(() => undefined)
+  }
+}
+
+
+
+/**
+ * Batch export (round 5, item 51): export every piece as a separate
+ * file by running the normal export loop once per segment. Sequential
+ * (one render at a time). A failed piece is reported, not fatal —
+ * the rest still export.
+ */
+export interface BatchExportPieceResult {
+  index: number
+  ok: boolean
+  blob?: Blob
+  mimeType?: string
+  error?: string
+}
+
+export async function batchExportPieces(
+  inputs: EditorExportInputs,
+  onPiece?: (index: number, total: number) => void,
+): Promise<BatchExportPieceResult[]> {
+  const results: BatchExportPieceResult[] = []
+  const count = inputs.edit.segments.length
+  for (let i = 0; i < count; i++) {
+    onPiece?.(i, count)
+    const pieceEdit: EditorEdit = {
+      ...inputs.edit,
+      segments: [inputs.edit.segments[i]],
+    }
+    const result = await renderEditorExport({ ...inputs, edit: pieceEdit })
+    if (result.ok) {
+      results.push({ index: i, ok: true, blob: result.blob, mimeType: result.mimeType })
+    } else if (result.cancelled) {
+      results.push({ index: i, ok: false, error: 'Cancelled.' })
+    } else {
+      results.push({ index: i, ok: false, error: result.error })
+    }
+  }
+  return results
+}
+
+export interface GifExportOptions {
+  /** Frames per second (default 10 — the GIF honest limit). */
+  fps?: number
+  /** Max output width in px (default 320). */
+  maxWidth?: number
+  /** Max total duration in seconds (default 10). */
+  maxSeconds?: number
+}
+
+export type GifExportOutcome =
+  | { ok: true; blob: Blob }
+  | { ok: false; error: string }
+
+/**
+ * GIF export (round 5, item 50): a seek-driven frame loop over one
+ * segment that reuses the shared draw helpers (drawVideoFrame +
+ * text/sticker/shape overlays + the grade pass), so the GIF shows the
+ * same frame as the preview. No audio. Honest limits: low fps, small
+ * size, short clips (see `gifEncodeLimits`).
+ */
+export async function exportSegmentAsGif(
+  inputs: EditorExportInputs,
+  segmentIndex: number,
+  options?: GifExportOptions,
+): Promise<GifExportOutcome> {
+  const flat = flattenEdit(inputs.edit)
+  const edit = flat.edit
+  const seg = edit.segments[segmentIndex]
+  if (!seg) return { ok: false, error: 'No such piece.' }
+  const fps = Math.max(1, Math.min(10, options?.fps ?? 10))
+  const maxSeconds = options?.maxSeconds ?? 10
+  const segLen = segmentTimelineLength(seg)
+  if (segLen <= 0) return { ok: false, error: 'That piece is empty.' }
+  if (segLen > maxSeconds) {
+    return { ok: false, error: `GIF export is limited to ${maxSeconds}s — this piece is ${segLen.toFixed(1)}s.` }
+  }
+  const sourceUrl = URL.createObjectURL(inputs.sourceFile)
+  try {
+    const video = (await loadMedia(sourceUrl, 'video')) as HTMLVideoElement
+    video.playsInline = true
+    const size = outputSize(
+      edit.ratio,
+      inputs.resolution ?? (typeof inputs.quality === 'number' ? inputs.quality : 720),
+      video.videoWidth,
+      video.videoHeight,
+    )
+    const canvas = document.createElement('canvas')
+    canvas.width = size.width
+    canvas.height = size.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return { ok: false, error: 'Could not create the GIF canvas.' }
+    const frameCount = Math.max(1, Math.floor(segLen * fps))
+    const frames: { canvas: HTMLCanvasElement; delayMs: number }[] = []
+    const seekTo = (t: number): Promise<void> =>
+      new Promise((resolve) => {
+        let done = false
+        const finish = () => {
+          if (done) return
+          done = true
+          video.removeEventListener('seeked', finish)
+          resolve()
+        }
+        video.addEventListener('seeked', finish)
+        video.currentTime = Math.max(0, Math.min((video.duration || 1) - 0.05, t))
+        setTimeout(finish, 2000)
+      })
+    for (let f = 0; f < frameCount; f++) {
+      if (inputs.isCancelled()) return { ok: false, error: 'Cancelled.' }
+      const posInSeg = f / fps
+      const timelinePos = segmentTimelineStart(edit, segmentIndex) + posInSeg
+      await seekTo(segmentSourceAt(seg, posInSeg))
+      if (video.readyState < 2) continue
+      drawVideoFrame(ctx, video, seg, posInSeg, segLen, size.width, size.height, undefined, {
+        canvasBg: edit.canvasBg ?? { mode: 'black', color: '#000000' },
+      })
+      for (const text of edit.texts) {
+        drawTextOverlay(ctx, text, timelinePos, size.width, size.height)
+      }
+      for (const sticker of edit.stickers) {
+        drawStickerOverlay(ctx, sticker, timelinePos, size.width, size.height, edit.texts)
+      }
+      for (const shape of edit.shapes ?? []) {
+        if (timelinePos < shape.start || timelinePos >= shape.start + shape.duration) continue
+        drawShapeOverlay(ctx, shape, size.width, size.height, timelinePos - shape.start)
+      }
+      applyFrameGradeToCanvas(canvas, edit, timelinePos)
+      const snap = document.createElement('canvas')
+      snap.width = size.width
+      snap.height = size.height
+      const sctx = snap.getContext('2d')
+      if (!sctx) return { ok: false, error: 'Could not capture a GIF frame.' }
+      sctx.drawImage(canvas, 0, 0)
+      frames.push({ canvas: snap, delayMs: 1000 / fps })
+      inputs.onProgress(posInSeg, segLen)
+    }
+    if (frames.length === 0) return { ok: false, error: 'No frames could be rendered for the GIF.' }
+    const blob = encodeGif(frames, {
+      maxWidth: options?.maxWidth,
+      maxFps: fps,
+      maxSeconds,
+    })
+    return { ok: true, blob }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'GIF export failed.' }
+  } finally {
+    URL.revokeObjectURL(sourceUrl)
   }
 }
 

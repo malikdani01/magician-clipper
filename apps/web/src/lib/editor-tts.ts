@@ -103,3 +103,18 @@ export async function synthesizeSpeech(text: string, voice: string): Promise<Tts
     error: serverMessage(body, `Text-to-speech failed (HTTP ${res.status})`),
   }
 }
+
+/** Short sample text for voice previews (round 5, item 35). */
+export const VOICE_PREVIEW_TEXT = 'Hello! This is a preview of this voice.'
+
+/**
+ * Preview one voice (round 5, item 35): synthesises the short sample
+ * text through the SAME Gemini TTS endpoint as `synthesizeSpeech`.
+ * When the key is not configured the endpoint answers 422 and this
+ * returns `{ok: false, notConfigured: true}` — the UI disables the
+ * preview button with the honest note. NEVER faked: no browser
+ * `speechSynthesis` fallback, no canned audio.
+ */
+export async function previewVoice(voice: string): Promise<TtsResult> {
+  return synthesizeSpeech(VOICE_PREVIEW_TEXT, voice)
+}

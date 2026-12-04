@@ -280,6 +280,22 @@ export function snapToNearestBeat(time: number, beats: number[]): number {
   return best
 }
 
+/**
+ * Silence highlight for the timeline (round 5, item 39): the same
+ * `findSilences` detection, returned as display ranges with a label.
+ * `[]` when there is no silence — never invented ranges.
+ */
+export async function silenceHighlights(
+  file: File,
+  minDurationSeconds = 0.5,
+): Promise<{ start: number; end: number; label: string }[]> {
+  const regions = await findSilences(file, minDurationSeconds)
+  return regions.map((r) => ({
+    start: r.start,
+    end: r.end,
+    label: `Silence ${(r.end - r.start).toFixed(1)}s`,
+  }))
+}
 // ---------------------------------------------------------------------------
 // Scene detection (round 4, item 18): histogram difference between
 // frames sampled at ~4 fps. A cut is a luminance-histogram jump above

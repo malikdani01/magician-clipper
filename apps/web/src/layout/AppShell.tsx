@@ -4,16 +4,21 @@ import {
   CalendarDays,
   CreditCard,
   Crown,
+  Download,
   HelpCircle,
   History,
+  Keyboard,
   LayoutDashboard,
+  LayoutTemplate,
   Link2,
   ListVideo,
   LogOut,
   Menu,
   Moon,
+  Music,
   Scissors,
   Settings,
+  Sparkles,
   Sun,
   Video,
   Wand2,
@@ -25,7 +30,17 @@ import { useAuth } from '../state/auth'
 import { usePreferences } from '../state/preferences'
 import type { TranslationKey } from '../lib/i18n'
 
-const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDashboard; end?: boolean }[] = [
+// Round 5 (2026-12-04, §17 items 21–25): the five Studio Editor
+// pages carry a plain `label` instead of a `labelKey` — no i18n
+// keys exist for them (lib files are not edited in this round),
+// so the sidebar renders the label as-is.
+const NAV_ITEMS: {
+  to: string
+  labelKey?: TranslationKey
+  label?: string
+  icon: typeof LayoutDashboard
+  end?: boolean
+}[] = [
   { to: '/', labelKey: 'navDashboard', icon: LayoutDashboard, end: true },
   // Batch 9 (2026-11-25): the wizard is the only creation flow and
   // /jobs — labelled "My Projects" — is the only list. The old
@@ -50,6 +65,12 @@ const NAV_ITEMS: { to: string; labelKey: TranslationKey; icon: typeof LayoutDash
   // timeline, split, text, stickers, PIP, effects, ratio, real
   // export). It was hidden 2026-12-03 because it did not work yet.
   { to: '/editor', labelKey: 'navStudioEditor', icon: Scissors },
+  // Round 5 (2026-12-04): Studio Editor pages, next to the editor.
+  { to: '/editor/templates', label: 'Editor Templates', icon: LayoutTemplate },
+  { to: '/editor/effects', label: 'Effects Store', icon: Sparkles },
+  { to: '/editor/audio-library', label: 'Audio Library', icon: Music },
+  { to: '/editor/export-presets', label: 'Export Presets', icon: Download },
+  { to: '/editor/shortcuts', label: 'Editor Shortcuts', icon: Keyboard },
   { to: '/library', labelKey: 'navVideoLibrary', icon: Video },
   // Batch 21: templates library + stock library (licensed music +
   // stock clips) — next to the Video Library, same section.
@@ -160,7 +181,7 @@ function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => 
             }
           >
             <item.icon className="h-4 w-4 shrink-0" />
-            {t(item.labelKey)}
+            {item.label ?? (item.labelKey ? t(item.labelKey) : '')}
           </NavLink>
         ))}
       </nav>

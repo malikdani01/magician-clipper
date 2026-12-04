@@ -20,6 +20,8 @@ import {
   Lock,
   Mic,
   Music,
+  Crosshair,
+  Palette,
   Pause,
   PictureInPicture2,
   Play,
@@ -53,23 +55,32 @@ import { PageHeader } from '../components/PageHeader'
 import { formatBytes, formatDuration } from '../lib/format'
 import {
   applyChromaKey,
+  applyPipPreset,
   applyTemplate,
   blankEdit,
+  buildAutoEdit,
   BLEND_MODES,
   CAPTION_STYLE_PRESETS,
   captionSegmentsToOverlays,
+  camAngleAt,
   DEFAULT_CANVAS_BG,
   DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR_ADJUST,
   deleteUserTemplate,
+  deleteTimeRange,
   draftKey,
+  DUCKING_PROFILES,
   EDIT_TEMPLATES,
   editDuration,
   EFFECTS,
   EXPORT_BITRATES,
   EXPORT_RESOLUTIONS,
   FILTERS,
+  flattenEdit,
+  formatTimecode,
+  frameStepTime,
   interpolateKeyframes,
+  invertSelectionIds,
   isFrozenSegment,
   loadDraft,
   loadUserTemplates,
@@ -78,12 +89,18 @@ import {
   duckFactorAt,
   newId,
   outputSize,
+  pipVisualState,
+  PIP_PRESETS,
+  placeTransitionsOnBeats,
   segmentAverageSpeed,
   pruneZeroLengthSegments,
+  PREVIEW_SPEEDS,
   RATIOS,
   registerCustomFont,
   saveDraft,
   saveUserTemplate,
+  SAFE_AREA_PRESETS,
+  selectAllSegmentIds,
   segmentAt,
   segmentPosFromSource,
   segmentSourceAt,
@@ -92,6 +109,7 @@ import {
   segmentTimelineStart,
   segmentVisualState,
   splitAtTimes,
+  switchCamAngle,
   SPEED_CURVES,
   SPEEDS,
   STICKER_ANIMATIONS,
@@ -100,16 +118,20 @@ import {
   TEMPLATE_CATEGORIES,
   TEXT_ANIMATIONS,
   TEXT_CARDS,
+  TEXT_EFFECTS,
   textCardToOverlay,
   TEXT_FONTS,
   TEXT_STYLES,
+  TIMELINE_ZOOM_PRESETS,
   textFontFamily,
   textVisualState,
   TRANSITIONS,
   VOICE_EFFECTS,
   type CanvasBgMode,
   type CaptionStylePreset,
+  type AdjustmentLayer,
   type ColorAdjust,
+  type DuckingProfileId,
   type EditorEdit,
   type FilterId,
   type ExportFps,
@@ -124,13 +146,27 @@ import {
   type ShapeOverlay,
   type StickerOverlay,
   type TextOverlay,
+  type TransitionType,
   type UserTemplate,
   type VideoKeyframe,
   type VideoSegment,
 } from '../lib/editor-model'
 import { isAutoCaptionsAvailable, transcribeVideoFile, type CaptionSegment } from '../lib/editor-captions'
 import { isSegmenterLoaded, loadSegmenter, segmentPersonFrame } from '../lib/editor-segmentation'
-import { captureVideoFrame, drawSplitScreen, drawVideoFrame, renderEditorExport } from '../lib/editor-export'
+import {
+  applyFrameGradeToCanvas,
+  batchExportPieces,
+  captureVideoFrame,
+  downloadCanvasSnapshot,
+  drawSafeAreaGuides,
+  drawSplitScreen,
+  drawVideoFrame,
+  exportSegmentAsGif,
+  probeVideo,
+  renderEditorExport,
+  type EditorExportInputs,
+  type VideoProbe,
+} from '../lib/editor-export'
 import { searchMusicTracks, type MusicTrackItem } from '../lib/mediaLibrary'
 import {
   createHistory,
@@ -146,12 +182,15 @@ import {
   detectBeats,
   detectSceneCuts,
   findSilences,
+  silenceHighlights,
   normalizeGainFactor,
   snapToNearestBeat,
   type SilenceRegion,
 } from '../lib/editor-beats'
 import {
   centerReframeWindow,
+  computeFacePanKeyframes,
+  computeSpeakerZoomKeyframes,
   computeStabilization,
   detectFaceWindows,
   facePunchInWindow,
@@ -160,7 +199,102 @@ import {
   type FaceBox,
   type StabilizationData,
 } from '../lib/editor-reframe'
-import { listTtsVoices, synthesizeSpeech } from '../lib/editor-tts'
+import { listTtsVoices, previewVoice, synthesizeSpeech } from '../lib/editor-tts'
+import {
+  captionsToSrt,
+  captionsToVtt,
+  mergeCaptionWords,
+  nudgeCaptionWord,
+  splitCaptionWord,
+} from '../lib/editor-captions'
+import {
+  cutsFromTranscript,
+  deleteWordsFromSegments,
+  findFillerWords,
+  transcriptWords,
+} from '../lib/editor-transcript'
+import {
+  DEFAULT_ADVANCED_MASK,
+  normaliseAdvancedMask,
+  type AdvancedMask,
+} from '../lib/editor-masks'
+import {
+  BUILTIN_LUTS,
+  colourGradeBackendAvailable,
+  parseCube,
+  type ColourGradeResult,
+  type CustomLut,
+} from '../lib/editor-luts'
+import {
+  DEFAULT_HSL_ADJUST,
+  DEFAULT_RGB_CURVES,
+  HSL_BANDS,
+  normaliseCurvePoints,
+  type HslAdjust,
+  type HslBandId,
+} from '../lib/editor-curves'
+import {
+  estimateMixLoudness,
+  masteringGainDb,
+  measureFileLoudness,
+  type LoudnessMeasurement,
+} from '../lib/editor-mastering'
+import {
+  computeHistogram,
+  computeWaveform,
+  createPeakMeter,
+  type HistogramData,
+  type PeakMeter,
+} from '../lib/editor-scopes'
+import {
+  applyEffectPresetToEdit,
+  applyPendingEffectToEdit,
+  deleteEffectPreset,
+  deleteSpeedRampPreset,
+  loadEffectPresets,
+  loadSpeedRampPresets,
+  readPendingEffect,
+  saveEffectPreset,
+  saveSpeedRampPreset,
+  type EffectPreset,
+  type SpeedRampPreset,
+} from '../lib/editor-presets'
+import {
+  autosaveProject,
+  createProjectFromStarter,
+  downloadProjectFile,
+  downloadTextFile,
+  formatProjectTimestamp,
+  importVideoFromLink,
+  lastAutosaveAt,
+  listProjectVersions,
+  markersExportText,
+  parseProjectFile,
+  projectSummaryText,
+  PROJECT_STARTERS,
+  restoreProjectVersion,
+  type ProjectVersion,
+} from '../lib/editor-projectfile'
+import {
+  cancelRenderJob,
+  clearFinishedJobs,
+  createRenderQueue,
+  enqueueRenderJob,
+  renderQueueProgress,
+  runRenderQueue,
+  type RenderQueue,
+} from '../lib/editor-queue'
+import { gifEncodeLimits } from '../lib/editor-gif'
+import {
+  TRACKING_HONEST_NOTE,
+  trackingToOverlayKeyframes,
+  trackPointInVideo,
+} from '../lib/editor-tracking'
+import {
+  DEFAULT_VELOCITY_CURVE,
+  normaliseVelocityCurve,
+  type BezierVelocityCurve,
+} from '../lib/editor-velocity'
 import {
   getProject,
   getProjectFile,
@@ -173,6 +307,7 @@ import {
 type ToolTab =
   | 'templates' | 'edit' | 'audio' | 'text' | 'stickers' | 'pip'
   | 'effects' | 'ratio' | 'transitions' | 'filters' | 'captions' | 'canvas'
+  | 'ai' | 'mask' | 'audiomix' | 'colour'
 
 /** Timeline track ids for lock / mute / solo (round 4, item 22). */
 type TrackId = 'video' | 'audio' | 'text' | 'stickers' | 'pip' | 'pip2' | 'shapes'
@@ -298,6 +433,91 @@ function MaskPicker({ value, onChange }: { value: MaskId; onChange: (m: MaskId) 
   )
 }
 
+/** Round 5 — draggable-points curve editor, shared by the velocity
+ * curve (item 2) and the colour curves (item 18). Points are {x, y}
+ * in 0..1; the caller maps y to its own range. Drag a point to move
+ * it; double-click a point to delete it (at least 2 must remain). */
+function PointsCurveEditor({
+  points,
+  onChange,
+  ariaLabel,
+}: {
+  points: { x: number; y: number }[]
+  onChange: (points: { x: number; y: number }[]) => void
+  ariaLabel: string
+}) {
+  const dragRef = useRef<number | null>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const sorted = [...points].sort((a, b) => a.x - b.x)
+  const pointFromEvent = (e: React.PointerEvent): { x: number; y: number } | null => {
+    const el = boxRef.current
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    }
+  }
+  const movePoint = (e: React.PointerEvent) => {
+    if (dragRef.current === null) return
+    const p = pointFromEvent(e)
+    if (!p) return
+    const idx = dragRef.current
+    const next = sorted.map((pt, i) => (i === idx ? p : pt))
+    onChange(next)
+  }
+  return (
+    <div
+      ref={boxRef}
+      role="group"
+      aria-label={ariaLabel}
+      className="relative h-40 w-full touch-none overflow-hidden rounded-xl border border-ink-border bg-ink-panel2"
+      onPointerMove={movePoint}
+      onPointerUp={() => {
+        dragRef.current = null
+      }}
+      onPointerLeave={() => {
+        dragRef.current = null
+      }}
+    >
+      <svg aria-hidden="true" className="absolute inset-0 h-full w-full" preserveAspectRatio="none" viewBox="0 0 100 100">
+        <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(255,255,255,0.12)" strokeWidth="0.5" />
+        <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(255,255,255,0.12)" strokeWidth="0.5" />
+        <polyline
+          points={sorted.map((p) => `${(p.x * 100).toFixed(1)},${(p.y * 100).toFixed(1)}`).join(' ')}
+          fill="none"
+          stroke="#7C3AED"
+          strokeWidth="1.5"
+        />
+      </svg>
+      {sorted.map((p, i) => (
+        <button
+          key={i}
+          type="button"
+          aria-label={`Curve point ${i + 1}`}
+          title="Drag to move — double-click to delete"
+          onPointerDown={(e) => {
+            dragRef.current = i
+            ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+            e.preventDefault()
+          }}
+          onPointerMove={movePoint}
+          onPointerUp={() => {
+            dragRef.current = null
+          }}
+          onDoubleClick={() => {
+            if (sorted.length <= 2) return
+            onChange(sorted.filter((_, j) => j !== i))
+          }}
+          className="absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-2 border-white bg-brand active:cursor-grabbing"
+          style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
+        />
+      ))}
+    </div>
+  )
+}
+
 function ColorSlider(props: {
   label: string
   value: number
@@ -343,6 +563,10 @@ const TOOLS: { id: ToolTab; label: string; icon: typeof Type }[] = [
   { id: 'filters', label: 'Filters', icon: SlidersHorizontal },
   { id: 'captions', label: 'Captions', icon: Captions },
   { id: 'canvas', label: 'Canvas', icon: Frame },
+  { id: 'ai', label: 'AI', icon: Wand2 },
+  { id: 'mask', label: 'Mask', icon: Shapes },
+  { id: 'audiomix', label: 'Audio Mix', icon: AudioLines },
+  { id: 'colour', label: 'Colour', icon: Palette },
 ]
 
 /** Detail line under a project in the picker: duration/resolution,
@@ -521,6 +745,99 @@ export function EditorPage() {
   const [posterBusy, setPosterBusy] = useState(false)
   const [posterNote, setPosterNote] = useState<string | null>(null)
   const [posterCandidates, setPosterCandidates] = useState<PosterCandidate[] | null>(null)
+  // Round 5 — preview playback speed (item 43) + clip info (46).
+  const [previewSpeed, setPreviewSpeed] = useState(1)
+  const previewSpeedRef = useRef(1)
+  const [clipProbe, setClipProbe] = useState<VideoProbe | null>(null)
+  const [probeBusy, setProbeBusy] = useState(false)
+  const [probeNote, setProbeNote] = useState<string | null>(null)
+  // Round 5 — background-replacement images (item 8): segment
+  // bgImageId -> File, plus loaded <img> elements for the preview.
+  const [bgImageFiles, setBgImageFiles] = useState<Map<string, File>>(new Map())
+  const segBgImageElsRef = useRef(new Map<string, HTMLImageElement>())
+  const bgSegInputRef = useRef<HTMLInputElement>(null)
+  const bgSegTargetRef = useRef<string | null>(null)
+  // Round 5 — multi-cam angle B (item 12): file id -> File + URL.
+  const [camFiles, setCamFiles] = useState<Map<string, File>>(new Map())
+  const [camUrls, setCamUrls] = useState<Map<string, string>>(new Map())
+  const camVideoRef = useRef<HTMLVideoElement>(null)
+  const camInputRef = useRef<HTMLInputElement>(null)
+  // Round 5 — nested sequences (item 11): the segment being edited in place.
+  const [nestedViewId, setNestedViewId] = useState<string | null>(null)
+  // Round 5 — motion tracking (item 1) + mask picking (item 3).
+  const [trackingBusy, setTrackingBusy] = useState(false)
+  const [trackingNote, setTrackingNote] = useState<string | null>(null)
+  const [trackPickMode, setTrackPickMode] = useState(false)
+  const [maskPickMode, setMaskPickMode] = useState(false)
+  const [maskTarget, setMaskTarget] = useState<'segment' | 'text' | 'sticker' | 'pip'>('segment')
+  // Round 5 — colour grade backend + scopes (items 17, 20).
+  const gradeResultRef = useRef<ColourGradeResult | null>(null)
+  const [gradeBackend, setGradeBackend] = useState<string | null>(null)
+  const [histData, setHistData] = useState<HistogramData | null>(null)
+  const [scopesOn, setScopesOn] = useState(false)
+  const [waveData, setWaveData] = useState<number[] | null>(null)
+  const [scopesNote, setScopesNote] = useState<string | null>(null)
+  const videoAnalyserRef = useRef<AnalyserNode | null>(null)
+  const videoAudioCtxRef = useRef<AudioContext | null>(null)
+  // Round 5 — mastering (item 6) + peak meters (item 40).
+  const [masteringMeasured, setMasteringMeasured] = useState<LoudnessMeasurement | null>(null)
+  const [masteringBusy, setMasteringBusy] = useState(false)
+  const [masteringNote, setMasteringNote] = useState<string | null>(null)
+  const [mixLufs, setMixLufs] = useState<number | null>(null)
+  const metersRef = useRef(new Map<string, PeakMeter>())
+  const [meterLevels, setMeterLevels] = useState<Map<string, number>>(new Map())
+  const [metersOn, setMetersOn] = useState(false)
+  const [metersNote, setMetersNote] = useState<string | null>(null)
+  // Round 5 — presets store (items 13, 59).
+  const [effectPresets, setEffectPresets] = useState<EffectPreset[]>([])
+  const [presetName, setPresetName] = useState('')
+  const [rampPresets, setRampPresets] = useState<SpeedRampPreset[]>([])
+  const [rampName, setRampName] = useState('')
+  // Round 5 — beat-synced transitions (item 38): transition type used
+  // when placing transitions on detected beats.
+  const [beatTransitionType, setBeatTransitionType] = useState<TransitionType>('dissolve')
+  // Round 5 — project file / sharing / versions / autosave (26–30).
+  const [projectVersions, setProjectVersions] = useState<ProjectVersion[]>([])
+  const [autosaveAt, setAutosaveAt] = useState<string | null>(null)
+  const [shareNote, setShareNote] = useState<string | null>(null)
+  const [versionsOpen, setVersionsOpen] = useState(false)
+  const projectImportRef = useRef<HTMLInputElement>(null)
+  const pendingAppliedRef = useRef(false)
+  const [pendingNote, setPendingNote] = useState<string | null>(null)
+  // Round 5 — render queue / GIF / batch / snapshot (49–54).
+  const [renderQueue, setRenderQueue] = useState<RenderQueue>(() => createRenderQueue())
+  const [queueRunning, setQueueRunning] = useState(false)
+  const [gifBusy, setGifBusy] = useState(false)
+  const [gifNote, setGifNote] = useState<string | null>(null)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchNote, setBatchNote] = useState<string | null>(null)
+  const [snapshotNote, setSnapshotNote] = useState<string | null>(null)
+  // Round 5 — import from link (58) + silence highlights (39).
+  const [linkUrl, setLinkUrl] = useState('')
+  const [linkBusy, setLinkBusy] = useState(false)
+  const [linkNote, setLinkNote] = useState<string | null>(null)
+  const [silenceHl, setSilenceHl] = useState<{ start: number; end: number; label: string }[] | null>(null)
+  const [silenceHlBusy, setSilenceHlBusy] = useState(false)
+  // Round 5 — word-level captions (7) + transcript (31) + auto edit (14).
+  const [capWordSel, setCapWordSel] = useState<{ overlayId: string; wordIndex: number } | null>(null)
+  const [transcriptSel, setTranscriptSel] = useState<Set<string>>(new Set())
+  const [autoEditBusy, setAutoEditBusy] = useState(false)
+  const [autoEditNote, setAutoEditNote] = useState<string | null>(null)
+  // Round 5 — per-face reframe (10) + speaker zoom (60) + TTS preview (35).
+  const [facePanBusy, setFacePanBusy] = useState(false)
+  const [facePanNote, setFacePanNote] = useState<string | null>(null)
+  const [speakerZoomBusy, setSpeakerZoomBusy] = useState(false)
+  const [speakerZoomNote, setSpeakerZoomNote] = useState<string | null>(null)
+  const [ttsPreviewBusy, setTtsPreviewBusy] = useState<string | null>(null)
+  const [ttsPreviewNote, setTtsPreviewNote] = useState<string | null>(null)
+  // Round 5 — adjustment layers (4) + LUT import (5) + curves/HSL (18–19).
+  const [adjStart, setAdjStart] = useState(0)
+  const [adjEnd, setAdjEnd] = useState(2)
+  const [adjFilter, setAdjFilter] = useState<FilterId>('none')
+  const [adjLut, setAdjLut] = useState('')
+  const [lutFileNote, setLutFileNote] = useState<string | null>(null)
+  const [curveChannel, setCurveChannel] = useState<'r' | 'g' | 'b'>('r')
+  const [hslBand, setHslBand] = useState<HslBandId>('red')
   // Round 4 — project picker.
   const [pickerQuery, setPickerQuery] = useState('')
   const [pickerSort, setPickerSort] = useState<'newest' | 'oldest' | 'title' | 'duration'>('newest')
@@ -667,6 +984,16 @@ export function EditorPage() {
     setSilenceRegions(null)
     setSceneCandidates(null)
     setCaptionIds(new Set())
+    // Round 5 — fresh per-project state.
+    pendingAppliedRef.current = false
+    setNestedViewId(null)
+    setClipProbe(null)
+    setSilenceHl(null)
+    setBgImageFiles(new Map())
+    setCamFiles(new Map())
+    setRenderQueue(createRenderQueue())
+    setProjectVersions([])
+    setAutosaveAt(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId])
 
@@ -706,6 +1033,204 @@ export function EditorPage() {
     }
     setEdit(blankEdit(duration))
   }, [project, edit, duration])
+
+  // Round 5 — pending handoffs from the new pages (items 21–25):
+  // the Templates / Effects / Audio Library / Export Presets pages
+  // store a key and open the editor; the editor reads + clears it
+  // once the edit exists and applies it, with a note either way.
+  // Keys are only read when an edit is loaded, so they survive
+  // the project picker when no project is open yet.
+  useEffect(() => {
+    if (!edit || !project || pendingAppliedRef.current) return
+    pendingAppliedRef.current = true
+    const notes: string[] = []
+    // Pending template: a plain string id (Templates page stores
+    // the id itself). Built-in first, then the user's saved ones.
+    try {
+      const raw = window.localStorage.getItem('magician-clipper.pending-template')
+      if (raw) {
+        window.localStorage.removeItem('magician-clipper.pending-template')
+        let id = raw
+        try {
+          const parsed: unknown = JSON.parse(raw)
+          if (parsed && typeof parsed === 'object' && typeof (parsed as { templateId?: unknown }).templateId === 'string') {
+            id = (parsed as { templateId: string }).templateId
+          }
+        } catch {
+          // Plain id string, not JSON.
+        }
+        const builtin = EDIT_TEMPLATES.find((t) => t.id === id)
+        const user = !builtin ? loadUserTemplates().find((t) => t.id === id) : undefined
+        if (builtin) {
+          patchEdit((prev) => applyTemplate(prev, id))
+          notes.push(`Template “${builtin.label}” applied.`)
+        } else if (user) {
+          applyUserTemplate(user)
+          notes.push(`Your template “${user.name}” applied.`)
+        } else {
+          notes.push(`Template “${id}” was not found — nothing applied.`)
+        }
+      }
+    } catch {
+      // Storage unavailable — the key simply stays unread.
+    }
+    // Pending effect: JSON {kind, id} (Effects store page).
+    try {
+      const pending = readPendingEffect()
+      if (pending) {
+        const before = editRef.current
+        if (before) {
+          const next = applyPendingEffectToEdit(before, pending)
+          if (next !== before) {
+            patchEdit(() => next)
+            notes.push(`Effect “${pending.id}” (${pending.kind}) applied to the pieces.`)
+          } else {
+            notes.push(`Effect “${pending.id}” is not recognised — nothing applied.`)
+          }
+        }
+      }
+    } catch {
+      // Ignore a malformed pending effect.
+    }
+    // Pending audio: JSON {kind, track} (Audio Library page);
+    // the track carries the direct audio_url to fetch.
+    // The key is removed only once the download settles (success or
+    // failure) — a tab closed mid-download retries on the next mount
+    // instead of losing the track (smoke finding, round 5).
+    try {
+      const rawAudio = window.localStorage.getItem('magician-clipper.pending-audio')
+      if (rawAudio) {
+        const parsed = JSON.parse(rawAudio) as { kind?: string; track?: MusicTrackItem }
+        const track = parsed?.track
+        if (track?.audio_url) {
+          void fetch(track.audio_url)
+            .then((res) => {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`)
+              return res.blob()
+            })
+            .then((blob) => {
+              const file = new File([blob], `${track.title || 'library-track'}.mp3`, { type: blob.type || 'audio/mpeg' })
+              addMusicTrackFile(file, {
+                kind: parsed.kind === 'sfx' ? 'sfx' : 'music',
+                name: track.title,
+                category: parsed.kind === 'sfx' ? 'other' : undefined,
+              })
+              setPendingNote((prev) => (prev ? `${prev} ` : '') + `Added “${track.title}” from the audio library.`)
+            })
+            .catch(() => {
+              setPendingNote((prev) => (prev ? `${prev} ` : '') + `Could not download “${track.title ?? 'the library track'}” — its server did not allow the download.`)
+            })
+            .finally(() => {
+              window.localStorage.removeItem('magician-clipper.pending-audio')
+            })
+        } else {
+          window.localStorage.removeItem('magician-clipper.pending-audio')
+          notes.push('The pending audio track had no audio file — nothing added.')
+        }
+      }
+    } catch {
+      // Malformed pending audio: drop it so it does not retry forever.
+      window.localStorage.removeItem('magician-clipper.pending-audio')
+    }
+    // Pending export preset: JSON {fps, resolution, quality, withAudio}.
+    try {
+      const rawPreset = window.localStorage.getItem('magician-clipper.pending-export-preset')
+      if (rawPreset) {
+        window.localStorage.removeItem('magician-clipper.pending-export-preset')
+        const preset = JSON.parse(rawPreset) as {
+          name?: string
+          fps?: number
+          resolution?: number
+          quality?: string
+          withAudio?: boolean
+        }
+        if (preset.fps === 24 || preset.fps === 30) setExportFps(preset.fps)
+        if (preset.resolution === 360 || preset.resolution === 480 || preset.resolution === 720 || preset.resolution === 1080) {
+          setExportRes(preset.resolution)
+        }
+        if (preset.quality === 'lower' || preset.quality === 'recommended' || preset.quality === 'higher') {
+          setExportQuality(preset.quality)
+        }
+        if (preset.withAudio === false) setExportNoAudio(true)
+        notes.push(`Export preset “${preset.name ?? 'custom'}” loaded into the export dialog.`)
+        setShowExport(true)
+      }
+    } catch {
+      // Ignore a malformed pending export preset.
+    }
+    if (notes.length > 0) setPendingNote(notes.join(' '))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edit, project])
+
+  // Round 5 — autosave (item 29): 3 s after the last edit change,
+  // save the draft + a version snapshot; "Save now" does the same
+  // at once. Snapshots de-duplicate identical edits.
+  useEffect(() => {
+    if (!edit || !projectId) return
+    const timer = window.setTimeout(() => {
+      const cur = editRef.current ?? edit
+      const { savedAt } = autosaveProject(projectId, cur)
+      setAutosaveAt(savedAt)
+      setProjectVersions(listProjectVersions(projectId))
+    }, 3000)
+    return () => window.clearTimeout(timer)
+  }, [edit, projectId])
+
+  // Round 5 — autosave flush on tab close/hide (smoke finding): the
+  // 3 s debounce above loses any edit made just before the tab closes,
+  // so save the current edit synchronously when the page hides.
+  useEffect(() => {
+    if (!projectId) return
+    const flush = () => {
+      const cur = editRef.current
+      if (!cur) return
+      try {
+        autosaveProject(projectId, cur)
+      } catch {
+        // Ignore storage errors on unload.
+      }
+    }
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [projectId])
+
+  // Round 5 — last autosave time + version list for this project.
+  useEffect(() => {
+    if (!projectId) return
+    setAutosaveAt(lastAutosaveAt(projectId))
+    setProjectVersions(listProjectVersions(projectId))
+  }, [projectId])
+
+  // Round 5 — Colour tab scopes (item 20): refresh the histogram /
+  // waveform + grade backend while the tab is open and scopes are on.
+  useEffect(() => {
+    if (tool !== 'colour' || !scopesOn) return
+    const id = window.setInterval(() => {
+      const canvas = previewCanvasRef.current
+      if (canvas) {
+        try {
+          setHistData(computeHistogram(canvas))
+        } catch {
+          // Canvas unreadable — keep the last histogram.
+        }
+        const analyser = videoAnalyserRef.current
+        if (analyser) {
+          try {
+            setWaveData(computeWaveform(analyser))
+          } catch {
+            // Keep the last waveform.
+          }
+        }
+      }
+      setGradeBackend(gradeResultRef.current?.backend ?? null)
+    }, 500)
+    return () => window.clearInterval(id)
+  }, [tool, scopesOn])
+
+  // Round 5 — keep the preview-speed mirror in step.
+  useEffect(() => {
+    previewSpeedRef.current = previewSpeed
+  }, [previewSpeed])
 
   // Measure the preview box (overlay font sizes are fractions of it).
   useEffect(() => {
@@ -777,9 +1302,16 @@ export function EditorPage() {
   // draw the current frame.
   const drawPreview = useCallback(() => {
     const canvas = previewCanvasRef.current
-    const v = hiddenVideoRef.current
+    const hiddenV = hiddenVideoRef.current
     const e = editRef.current
-    if (!canvas || !v || !e) return
+    if (!canvas || !hiddenV || !e) return
+    // Round 5 — multi-cam (item 12): angle B previews from its own
+    // video element when one is loaded; audio always stays on angle A.
+    const camAngle = camAngleAt(e, playheadRef.current)
+    const v =
+      camAngle === 'b' && camVideoRef.current && camVideoRef.current.readyState >= 2
+        ? camVideoRef.current
+        : hiddenV
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     const totalDur = editDuration(e)
@@ -813,6 +1345,10 @@ export function EditorPage() {
         { width: canvas.width, height: canvas.height },
         sv ? { secondVideo: sv } : undefined,
       )
+      gradeResultRef.current = applyFrameGradeToCanvas(canvas, e, playheadRef.current)
+      if (e.safeAreaPreset) {
+        drawSafeAreaGuides(ctx, e.safeAreaPreset, canvas.width, canvas.height)
+      }
       return
     }
     const active = segmentAt(e, Math.min(playheadRef.current, Math.max(0, totalDur - 0.001)))
@@ -867,6 +1403,11 @@ export function EditorPage() {
       canvasBg: e.canvasBg ?? DEFAULT_CANVAS_BG,
       bgImage: bgImageEl,
       stabilizeOffset: stabOffsetAt(active.segment.id, posInSeg),
+      // Round 5 — background-replacement image (item 8), drawn
+      // behind the cutout person instead of black.
+      cutoutBgImage: segForBg.bgImageId
+        ? (segBgImageElsRef.current.get(segForBg.bgImageId) ?? null)
+        : null,
     }
     // Round 4 — while the crop box is open, draw the full source
     // frame so the box shows where the crop sits (item 4).
@@ -902,6 +1443,13 @@ export function EditorPage() {
         : undefined,
       bgOpts,
     )
+    // Round 5 — colour grade + safe-area guides run on the composed
+    // preview frame through the same shared helpers the export uses
+    // (items 4–5, 17–19, 56), so preview and export match.
+    gradeResultRef.current = applyFrameGradeToCanvas(canvas, e, playheadRef.current)
+    if (e.safeAreaPreset) {
+      drawSafeAreaGuides(ctx, e.safeAreaPreset, canvas.width, canvas.height)
+    }
   }, [])
 
   useEffect(() => {
@@ -1055,6 +1603,8 @@ export function EditorPage() {
   // user templates whenever the Templates tab opens.
   useEffect(() => {
     if (tool === 'templates') refreshUserTemplates()
+    // Round 5 — preset stores (items 13, 59) refresh when opened.
+    if (tool === 'transitions' || tool === 'filters' || tool === 'edit') refreshPresets()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool])
 
@@ -1377,7 +1927,7 @@ export function EditorPage() {
         return
       }
       reverseRef.current = null
-      const rate = segmentSpeedAt(seg, posInSeg)
+      const rate = segmentSpeedAt(seg, posInSeg) * previewSpeedRef.current
       const mapped = segmentSourceAt(seg, posInSeg)
       if (v.paused) {
         v.playbackRate = rate
@@ -1416,6 +1966,21 @@ export function EditorPage() {
       if (next >= totalDur - 0.02) {
         finish(v, totalDur)
         return
+      }
+      // Round 5 — multi-cam (item 12): the angle B element follows
+      // the same clock; the hidden (angle A) element still drives
+      // the playhead and the audio, which always comes from angle A.
+      const camV = camVideoRef.current
+      if (camV && e.camAngles?.bFileId) {
+        if (camAngleAt(e, next) === 'b') {
+          const camPos = Math.max(0, next - segStart)
+          const wantCam = segmentSourceAt(seg, camPos)
+          if (Math.abs(camV.currentTime - wantCam) > 0.35) camV.currentTime = wantCam
+          camV.volume = 0
+          if (camV.paused) void camV.play().catch(() => undefined)
+        } else if (!camV.paused) {
+          camV.pause()
+        }
       }
       if (Math.abs(next - playheadRef.current) >= 0.04) setPlayhead(next)
       drawPreview()
@@ -1551,7 +2116,7 @@ export function EditorPage() {
       if (active) {
         const posInSeg = Math.max(0, clamped - segmentTimelineStart(e, active.index))
         const mapped = segmentSourceAt(active.segment, posInSeg)
-        const rate = segmentSpeedAt(active.segment, posInSeg)
+        const rate = segmentSpeedAt(active.segment, posInSeg) * previewSpeedRef.current
         if (rate > 0) v.playbackRate = rate
         v.volume = active.segment.reversed ? 0 : active.segment.volume
         if (Math.abs(v.currentTime - mapped) > 0.05) v.currentTime = mapped
@@ -1583,7 +2148,7 @@ export function EditorPage() {
     if (!active) return
     const segStart = segmentTimelineStart(e, active.index)
     const posInSeg = Math.max(0, playheadRef.current - segStart)
-    const rate = segmentSpeedAt(active.segment, posInSeg)
+    const rate = segmentSpeedAt(active.segment, posInSeg) * previewSpeedRef.current
     v.currentTime = segmentSourceAt(active.segment, posInSeg)
     if (rate > 0) v.playbackRate = rate
     v.volume = active.segment.reversed ? 0 : active.segment.volume
@@ -2779,6 +3344,32 @@ export function EditorPage() {
     }
     patchEdit((prev) => pruneZeroLengthSegments({ ...prev, segments }))
     setBeatNote(`Cut the video at ${cutCount} beat${cutCount === 1 ? '' : 's'}.`)
+  }
+
+  /** Round 5 — Beat-synced transitions (item 38): split the video at
+   * every detected beat (all music tracks, timeline-relative) and put
+   * the chosen transition on each new piece, with undo. */
+  function placeBeatTransitions(): void {
+    const e = editRef.current
+    if (!e) return
+    const beats: number[] = []
+    for (const m of e.music) {
+      for (const b of m.beats ?? []) beats.push(m.start + b)
+    }
+    const inside = beats
+      .filter((t) => t > 0.2 && t < editDuration(e) - 0.2)
+      .sort((a, b) => a - b)
+    if (inside.length === 0) {
+      setBeatNote('No beats to place transitions on — detect beats on a music track first.')
+      return
+    }
+    const before = e.segments.length
+    const next = placeTransitionsOnBeats(e, inside, beatTransitionType, 0.5)
+    const placed = next.segments.filter((s) => s.transition && s.transition.type !== 'none').length
+    patchEdit(() => next)
+    setBeatNote(
+      `Placed ${TRANSITIONS.find((t) => t.id === beatTransitionType)?.label ?? beatTransitionType} transitions on ${inside.length} beat${inside.length === 1 ? '' : 's'} (${before} → ${next.segments.length} pieces, ${placed} with a transition).`,
+    )
   }
 
   /** Round 4 — snap a music track's start to the nearest beat of
@@ -4040,6 +4631,1229 @@ export function EditorPage() {
     )
   }
 
+
+  // ================= Round 5 helpers =================
+
+  /** Round 5 — shared export inputs for the full export, GIF, batch
+   * and queued exports (items 49–54). */
+  function buildExportInputs(editOverride?: EditorEdit): EditorExportInputs | null {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    const e = editOverride ?? editRef.current
+    if (!project || !sourceFile || !e) return null
+    const stabilization = new Map<string, { dx: number[]; dy: number[]; times: number[] }>()
+    for (const [id, data] of stabDataRef.current) {
+      if (data) stabilization.set(id, data)
+    }
+    return {
+      sourceFile,
+      edit: e,
+      quality: exportQuality,
+      resolution: exportRes,
+      fps: exportFps,
+      audioOnly: exportAudioOnly,
+      withoutAudio: exportNoAudio,
+      bgImageFile,
+      bgImageFiles,
+      camFiles,
+      stabilization,
+      musicFiles,
+      pipFiles,
+      pip2Files,
+      onProgress: (elapsed, totalSeconds) =>
+        setExportProgress(totalSeconds > 0 ? elapsed / totalSeconds : 0),
+      isCancelled: () => exportCancelRef.current,
+    }
+  }
+
+  function downloadBlob(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  /** Round 5 — Save now (item 29): draft + version snapshot at once. */
+  function saveNow(): void {
+    if (!project || !edit) return
+    saveDraftEdit()
+    const { savedAt } = autosaveProject(project.id, editRef.current ?? edit)
+    setAutosaveAt(savedAt)
+    setProjectVersions(listProjectVersions(project.id))
+    setShareNote(`Saved now — version snapshot kept (${formatProjectTimestamp(savedAt)}).`)
+  }
+
+  // ---- Captions as whisper segments (items 7, 31–32) ----
+  // Caption overlays keep their words relative to the overlay start;
+  // these helpers convert to/from absolute-time caption segments.
+
+  function captionOverlaysSorted(): TextOverlay[] {
+    if (!edit) return []
+    return edit.texts
+      .filter((t) => captionIds.has(t.id))
+      .sort((a, b) => a.start - b.start)
+  }
+
+  function captionSegmentsFromOverlays(): CaptionSegment[] {
+    return captionOverlaysSorted().map((t) => ({
+      start: t.start,
+      end: t.start + t.duration,
+      text: t.text,
+      words: (t.words ?? []).map((w) => ({
+        start: t.start + w.start,
+        end: t.start + w.end,
+        text: w.text,
+      })),
+    }))
+  }
+
+  function captionSegmentsAppliedToEdit(e: EditorEdit, segments: CaptionSegment[]): EditorEdit {
+    const sorted = [...segments].sort((a, b) => a.start - b.start)
+    const caps = e.texts
+      .filter((t) => captionIds.has(t.id))
+      .sort((a, b) => a.start - b.start)
+    const nextTexts: TextOverlay[] = []
+    for (const t of e.texts) {
+      const idx = caps.findIndex((c) => c.id === t.id)
+      if (idx < 0) {
+        nextTexts.push(t)
+        continue
+      }
+      const seg = sorted[idx]
+      if (!seg) continue // whole caption deleted — drop the overlay
+      nextTexts.push({
+        ...t,
+        text: seg.text,
+        start: seg.start,
+        duration: Math.max(0.1, seg.end - seg.start),
+        words: (seg.words ?? []).map((w) => ({
+          start: Math.max(0, w.start - seg.start),
+          end: Math.max(0, w.end - seg.start),
+          text: w.text,
+        })),
+      })
+    }
+    return { ...e, texts: nextTexts }
+  }
+
+  function applyCaptionSegments(segments: CaptionSegment[]): void {
+    patchEdit((prev) => captionSegmentsAppliedToEdit(prev, segments))
+  }
+
+  function nudgeSelectedCaptionWord(delta: number): void {
+    if (!capWordSel) return
+    const caps = captionOverlaysSorted()
+    const segIndex = caps.findIndex((t) => t.id === capWordSel.overlayId)
+    if (segIndex < 0) return
+    applyCaptionSegments(
+      nudgeCaptionWord(captionSegmentsFromOverlays(), segIndex, capWordSel.wordIndex, delta),
+    )
+  }
+
+  function splitSelectedCaptionWord(): void {
+    if (!capWordSel) return
+    const caps = captionOverlaysSorted()
+    const segIndex = caps.findIndex((t) => t.id === capWordSel.overlayId)
+    if (segIndex < 0) return
+    const segs = captionSegmentsFromOverlays()
+    const word = segs[segIndex]?.words?.[capWordSel.wordIndex]
+    if (!word) return
+    applyCaptionSegments(
+      splitCaptionWord(segs, segIndex, capWordSel.wordIndex, (word.start + word.end) / 2),
+    )
+  }
+
+  function mergeSelectedCaptionWord(): void {
+    if (!capWordSel) return
+    const caps = captionOverlaysSorted()
+    const segIndex = caps.findIndex((t) => t.id === capWordSel.overlayId)
+    if (segIndex < 0) return
+    applyCaptionSegments(
+      mergeCaptionWords(captionSegmentsFromOverlays(), segIndex, capWordSel.wordIndex),
+    )
+  }
+
+  /** Shift caption segments earlier by the cuts before them, so the
+   * captions stay in sync after video ranges are cut out. */
+  function shiftSegmentsAfterCuts(
+    segments: CaptionSegment[],
+    ranges: { start: number; end: number }[],
+  ): CaptionSegment[] {
+    const sorted = [...ranges].sort((a, b) => a.start - b.start)
+    return segments
+      .map((seg) => {
+        const shift = sorted.reduce(
+          (acc, r) => acc + (seg.start >= r.end ? r.end - r.start : 0),
+          0,
+        )
+        return {
+          ...seg,
+          start: seg.start - shift,
+          end: seg.end - shift,
+          words: (seg.words ?? []).map((w) => ({
+            ...w,
+            start: w.start - shift,
+            end: w.end - shift,
+          })),
+        }
+      })
+      .filter((seg) => seg.end > seg.start)
+  }
+
+  /** Round 5 — cut the given transcript words out of the video
+   * (item 31): video ranges cut via deleteTimeRange, caption words
+   * removed, surviving captions shifted so they stay in sync. */
+  function cutTranscriptWords(keys: Set<string>): void {
+    const segs = captionSegmentsFromOverlays()
+    if (segs.length === 0 || keys.size === 0) return
+    const ranges = cutsFromTranscript(segs, keys)
+    if (ranges.length === 0) return
+    let out = editRef.current
+    if (!out) return
+    for (const r of [...ranges].sort((a, b) => b.start - a.start)) {
+      out = deleteTimeRange(out, r.start, r.end)
+    }
+    const kept = shiftSegmentsAfterCuts(deleteWordsFromSegments(segs, keys), ranges)
+    patchEdit(() => captionSegmentsAppliedToEdit(out, kept))
+    setTranscriptSel(new Set())
+  }
+
+  /** Round 5 — filler-word removal (item 32): one tap cuts every
+   * um/uh/er/like/… in the captions out of the video. */
+  function removeFillerWords(): void {
+    const segs = captionSegmentsFromOverlays()
+    if (segs.length === 0) {
+      setAutoEditNote('No captions yet — run Auto captions first, then filler removal can find um/uh.')
+      return
+    }
+    const fillers = findFillerWords(segs)
+    if (fillers.length === 0) {
+      setAutoEditNote('No filler words (um / uh / er / like…) found in the captions.')
+      return
+    }
+    const distinct = [...new Set(fillers.map((w) => w.text.toLowerCase()))].join(', ')
+    cutTranscriptWords(new Set(fillers.map((w) => w.key)))
+    setAutoEditNote(
+      `Removed ${fillers.length} filler word${fillers.length === 1 ? '' : 's'} (${distinct}) — the video was cut at those times.`,
+    )
+  }
+
+  /** Round 5 — one-tap Auto Edit (item 14): silences out, transitions
+   * on the beats, captions re-added, centre reframe — each step only
+   * runs when its input exists, and the note says which steps ran. */
+  async function runAutoEdit(): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    const cur = editRef.current
+    if (!sourceFile || !cur || autoEditBusy) return
+    setAutoEditBusy(true)
+    setAutoEditNote('Auto Edit: listening for silences…')
+    try {
+      const regions = await findSilences(sourceFile)
+      const silenceRanges = regions.map((r) => ({ start: r.start, end: r.end }))
+      const beats = cur.music.find((m) => (m.beats ?? []).length > 0)?.beats ?? []
+      const caps = captionSegmentsFromOverlays()
+      const shiftedCaps = shiftSegmentsAfterCuts(caps, silenceRanges)
+      let reframeCrop: { x: number; y: number; w: number; h: number } | undefined
+      const v = hiddenVideoRef.current
+      if (cur.ratio !== 'original' && v && v.videoWidth > 0 && v.videoHeight > 0) {
+        const size = outputSize(cur.ratio, 720, v.videoWidth, v.videoHeight)
+        reframeCrop = centerReframeWindow(v.videoWidth, v.videoHeight, size.width / size.height)
+      }
+      const withoutCaps: EditorEdit = {
+        ...cur,
+        texts: cur.texts.filter((t) => !captionIds.has(t.id)),
+      }
+      const next = buildAutoEdit(withoutCaps, {
+        silenceRanges,
+        beats: beats.length > 0 ? beats : undefined,
+        captions: shiftedCaps.length > 0 ? shiftedCaps : undefined,
+        captionPreset,
+        reframeCrop,
+      })
+      const added = next.texts.slice(withoutCaps.texts.length)
+      patchEdit(() => next)
+      setCaptionIds(new Set(added.map((o) => o.id)))
+      const parts: string[] = []
+      parts.push(
+        silenceRanges.length > 0
+          ? `cut ${silenceRanges.length} silence${silenceRanges.length === 1 ? '' : 's'}`
+          : 'no silences found',
+      )
+      parts.push(
+        beats.length > 0
+          ? `placed transitions on ${beats.length} beats`
+          : 'no beats yet — run beat detection on a music track first',
+      )
+      parts.push(
+        shiftedCaps.length > 0
+          ? `re-added ${shiftedCaps.length} caption${shiftedCaps.length === 1 ? '' : 's'}`
+          : 'no captions yet — run Auto captions first',
+      )
+      parts.push(reframeCrop ? 'reframed every piece (centre)' : 'reframe skipped (Original ratio)')
+      setAutoEditNote(`Auto Edit done — ${parts.join('; ')}.`)
+    } catch (err) {
+      setAutoEditNote(
+        `Auto Edit failed: ${err instanceof Error ? err.message : 'could not read the audio.'}`,
+      )
+    } finally {
+      setAutoEditBusy(false)
+    }
+  }
+
+  /** Round 5 — clip info (item 46): real probe; fps is shown only
+   * when measured, otherwise "unknown". */
+  async function probeClip(): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    if (!sourceFile || probeBusy) return
+    setProbeBusy(true)
+    setProbeNote(null)
+    try {
+      const res = await probeVideo(sourceFile)
+      setClipProbe(res)
+      if (res.fps == null) {
+        setProbeNote('Frame rate could not be measured from this file — shown as unknown, never guessed.')
+      }
+    } finally {
+      setProbeBusy(false)
+    }
+  }
+
+  // ---- Background-replacement image (item 8) ----
+
+  function loadSegBgImage(file: File, id: string): void {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      segBgImageElsRef.current.set(id, img)
+      drawPreview()
+    }
+    img.onerror = () => {
+      segBgImageElsRef.current.delete(id)
+    }
+    img.src = url
+  }
+
+  function pickSegBgImage(segId: string): void {
+    bgSegTargetRef.current = segId
+    bgSegInputRef.current?.click()
+  }
+
+  function handleSegBgFile(file: File | undefined): void {
+    const segId = bgSegTargetRef.current
+    if (!file || !segId) return
+    const id = `bgimg-${newId()}`
+    setBgImageFiles((prev) => new Map(prev).set(id, file))
+    loadSegBgImage(file, id)
+    if (selectedSegment && selectedSegment.id === segId) {
+      patchSelectedSegment({ bgImageId: id })
+    }
+  }
+
+  function clearSegBgImage(): void {
+    if (!selectedSegment?.bgImageId) return
+    const id = selectedSegment.bgImageId
+    setBgImageFiles((prev) => {
+      const next = new Map(prev)
+      next.delete(id)
+      return next
+    })
+    segBgImageElsRef.current.delete(id)
+    patchSelectedSegment({ bgImageId: null })
+  }
+
+  // ---- Multi-cam (item 12) ----
+
+  function handleCamBFile(file: File | undefined): void {
+    if (!file || !edit) return
+    const id = `cam-b-${newId()}`
+    setCamFiles((prev) => new Map(prev).set(id, file))
+    const url = URL.createObjectURL(file)
+    setCamUrls((prev) => new Map(prev).set(id, url))
+    patchEdit((prev) => ({
+      ...prev,
+      camAngles: { ...(prev.camAngles ?? { switches: [] }), bFileId: id },
+    }))
+  }
+
+  function switchAngle(angle: 'a' | 'b'): void {
+    if (!edit) return
+    if (angle === 'b' && !edit.camAngles?.bFileId) {
+      setNotice('Add an angle B file first — angle A is the main source video.')
+      return
+    }
+    patchEdit((prev) => switchCamAngle(prev, playheadRef.current, angle))
+    drawPreview()
+  }
+
+  // ---- Nested sequences (item 11) ----
+
+  function makeNested(): void {
+    const e = editRef.current
+    if (!e) return
+    const ids =
+      multiIdsRef.current.length > 0
+        ? multiIdsRef.current
+        : selectionRef.current?.kind === 'segment'
+          ? [selectionRef.current.id]
+          : []
+    if (ids.length === 0) {
+      setNotice('Select one or more pieces to make a nested sequence.')
+      return
+    }
+    const picked = e.segments.filter((s) => ids.includes(s.id))
+    if (picked.length === 0) return
+    if (picked.some((s) => s.nested)) {
+      setNotice('A nested piece cannot be nested again — the editor supports one level.')
+      return
+    }
+    const nestedTotal = picked.reduce((sum, s) => sum + segmentTimelineLength(s), 0)
+    const nestedEdit: EditorEdit = {
+      ...blankEdit(Math.max(0.5, nestedTotal)),
+      segments: picked.map((s) => ({ ...s, nested: null })),
+      texts: [],
+      music: [],
+    }
+    const first = picked[0]
+    const wrapper: VideoSegment = {
+      ...first,
+      id: newId(),
+      sourceEnd: picked[picked.length - 1].sourceEnd,
+      speed: 1,
+      speedCurve: 'constant',
+      velocityCurve: null,
+      filter: 'none',
+      effect: 'none',
+      transition: first.transition,
+      nested: nestedEdit,
+    }
+    patchEdit((prev) => {
+      const kept = prev.segments.filter((s) => !ids.includes(s.id))
+      const at = prev.segments.findIndex((s) => s.id === ids[0])
+      const insertAt = at >= 0 ? at : kept.length
+      return {
+        ...prev,
+        segments: [...kept.slice(0, insertAt), wrapper, ...kept.slice(insertAt)],
+      }
+    })
+    setSelection({ kind: 'segment', id: wrapper.id })
+    setMultiIds([])
+    setNotice(
+      'Nested sequence created — use “Edit nested” to edit it in place. The export flattens it; the preview shows the plain footage for a nested piece.',
+    )
+  }
+
+  /** Un-nest one piece: its inner pieces come back to the main timeline. */
+  function unnestSegment(segId: string): void {
+    const e = editRef.current
+    if (!e) return
+    const seg = e.segments.find((s) => s.id === segId)
+    if (!seg?.nested) return
+    const flat = flattenEdit({ ...e, segments: [seg] })
+    patchEdit((prev) => {
+      const idx = prev.segments.findIndex((s) => s.id === segId)
+      if (idx < 0) return prev
+      const segStart = segmentTimelineStart(prev, idx)
+      const inner = flat.edit.segments
+      const nestedTexts = flat.edit.texts
+        .slice(prev.texts.length)
+        .map((t) => ({ ...t, start: t.start + segStart }))
+      const nestedMusic = flat.edit.music
+        .slice(prev.music.length)
+        .map((m) => ({ ...m, start: m.start + segStart }))
+      return {
+        ...prev,
+        segments: [...prev.segments.slice(0, idx), ...inner, ...prev.segments.slice(idx + 1)],
+        texts: [...prev.texts, ...nestedTexts],
+        music: [...prev.music, ...nestedMusic],
+      }
+    })
+    setNestedViewId(null)
+  }
+
+  function deleteNestedPiece(innerId: string): void {
+    if (!nestedViewId) return
+    patchEdit((prev) => ({
+      ...prev,
+      segments: prev.segments.map((s) =>
+        s.id === nestedViewId && s.nested
+          ? {
+              ...s,
+              nested: { ...s.nested, segments: s.nested.segments.filter((inner) => inner.id !== innerId) },
+            }
+          : s,
+      ),
+    }))
+  }
+
+  // ---- Motion tracking (item 1) ----
+  // Text, sticker and PIP overlays carry position keyframes. For text /
+  // stickers the keyframed x/y is the overlay centre (same as the base
+  // x/y); for PIP the keyframed x/y is the centre of the frame (the
+  // tracked point), while the base x/y stays the top-left corner —
+  // see pipVisualState in lib/editor-model.ts.
+
+  async function startTrackingAt(x: number, y: number): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    const cur = editRef.current
+    if (!sourceFile || !cur || trackingBusy) return
+    const sel = selectionRef.current
+    if (!sel || (sel.kind !== 'text' && sel.kind !== 'sticker' && sel.kind !== 'pip' && sel.kind !== 'pip2')) {
+      setTrackingNote('Select a text, sticker or picture-in-picture overlay first, then pick the point to track.')
+      return
+    }
+    const active = segmentAt(cur, Math.min(playheadRef.current, Math.max(0, editDuration(cur) - 0.001)))
+    const seg = selectedSegment ?? active?.segment
+    if (!seg) return
+    const segIndex = cur.segments.findIndex((s) => s.id === seg.id)
+    const segStart = segIndex >= 0 ? segmentTimelineStart(cur, segIndex) : 0
+    setTrackingBusy(true)
+    setTrackingNote('Tracking the point through this piece…')
+    try {
+      const result = await trackPointInVideo(sourceFile, seg, x, y)
+      const overlay =
+        sel.kind === 'text'
+          ? cur.texts.find((t) => t.id === sel.id)
+          : sel.kind === 'sticker'
+            ? cur.stickers.find((s) => s.id === sel.id)
+            : sel.kind === 'pip'
+              ? cur.pips.find((p) => p.id === sel.id)
+              : cur.pips2.find((p) => p.id === sel.id)
+      if (!overlay) {
+        setTrackingNote('That overlay is gone — select it again and retry.')
+        return
+      }
+      const overlayStartInSeg = Math.max(0, overlay.start - segStart)
+      const keyframes = trackingToOverlayKeyframes(result.keyframes, overlay.duration, overlayStartInSeg)
+      if (sel.kind === 'text') {
+        patchEdit((prev) => ({
+          ...prev,
+          texts: prev.texts.map((t) => (t.id === sel.id ? { ...t, keyframes } : t)),
+        }))
+      } else if (sel.kind === 'sticker') {
+        patchEdit((prev) => ({
+          ...prev,
+          stickers: prev.stickers.map((s) => (s.id === sel.id ? { ...s, keyframes } : s)),
+        }))
+      } else {
+        // PIP (either overlay track): the keyframed x/y is the centre
+        // of the frame — pipVisualState centres the PIP on it.
+        patchEdit((prev) => ({
+          ...prev,
+          pips: prev.pips.map((p) => (p.id === sel.id ? { ...p, keyframes } : p)),
+          pips2: prev.pips2.map((p) => (p.id === sel.id ? { ...p, keyframes } : p)),
+        }))
+      }
+      setTrackingNote(
+        `${result.trackingNote} (${result.quality}, ${result.keyframes.length} keyframes.)`,
+      )
+    } catch (err) {
+      setTrackingNote(
+        `Motion tracking failed: ${err instanceof Error ? err.message : 'could not read the video.'}`,
+      )
+    } finally {
+      setTrackingBusy(false)
+      setTrackPickMode(false)
+    }
+  }
+
+  /** Preview click while a pick mode is on: motion-track point or mask point. */
+  function handlePreviewClick(e: React.MouseEvent<HTMLDivElement>): void {
+    const el = previewBoxRef.current
+    if (!el) return
+    if ((e.target as HTMLElement).closest('button')) return
+    const rect = el.getBoundingClientRect()
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
+    if (trackPickMode) {
+      void startTrackingAt(x, y)
+      return
+    }
+    if (maskPickMode) {
+      addMaskPoint(x, y)
+    }
+  }
+
+  // ---- Velocity curves (item 2) ----
+  // Editor y is 0..1 top-to-bottom; speed maps log 0.1..10 so slow
+  // speeds stay adjustable.
+
+  function velocityEditorPoints(): { x: number; y: number }[] {
+    const curve = normaliseVelocityCurve(selectedSegment?.velocityCurve) ?? DEFAULT_VELOCITY_CURVE
+    return curve.points.map((p) => ({
+      x: p.t,
+      y: 1 - Math.log(p.speed / 0.1) / Math.log(100),
+    }))
+  }
+
+  function setVelocityPoints(points: { x: number; y: number }[]): void {
+    if (!selectedSegment) return
+    const curve: BezierVelocityCurve = {
+      points: points.map((p) => ({
+        t: Math.max(0, Math.min(1, p.x)),
+        speed: Math.max(0.1, Math.min(10, 0.1 * Math.pow(100, 1 - p.y))),
+      })),
+    }
+    patchSelectedSegment({ velocityCurve: normaliseVelocityCurve(curve) })
+  }
+
+  function addVelocityPoint(): void {
+    if (!selectedSegment) return
+    const pts = velocityEditorPoints()
+    const midX = pts.length > 0 ? pts[Math.floor(pts.length / 2)].x : 0.5
+    setVelocityPoints([...pts, { x: Math.min(0.95, Math.max(0.05, midX + 0.05)), y: 0.5 }])
+  }
+
+  // ---- Advanced masks (item 3) ----
+
+  function maskForTarget(): AdvancedMask | null {
+    if (maskTarget === 'segment') return selectedSegment?.advancedMask ?? null
+    if (maskTarget === 'text') return selectedText?.advancedMask ?? null
+    if (maskTarget === 'sticker') return selectedSticker?.advancedMask ?? null
+    return selectedPipAny?.advancedMask ?? null
+  }
+
+  function patchMask(next: AdvancedMask | null): void {
+    const value = next ? normaliseAdvancedMask(next) : null
+    if (maskTarget === 'segment') patchSelectedSegment({ advancedMask: value })
+    else if (maskTarget === 'text') patchSelectedText({ advancedMask: value })
+    else if (maskTarget === 'sticker') patchSelectedSticker({ advancedMask: value })
+    else patchSelectedPip({ advancedMask: value })
+  }
+
+  function addMaskPoint(x: number, y: number): void {
+    const cur = maskForTarget() ?? DEFAULT_ADVANCED_MASK
+    const points = [
+      ...(cur.points ?? []),
+      { x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 },
+    ]
+    patchMask({ ...cur, points })
+  }
+
+  function addMaskKeyframe(): void {
+    const cur = maskForTarget()
+    if (!cur || cur.points.length < 3) {
+      setNotice('Add at least 3 mask points first — a polygon needs 3 corners.')
+      return
+    }
+    const start =
+      maskTarget === 'segment'
+        ? selectedSegmentStart
+        : maskTarget === 'text'
+          ? (selectedText?.start ?? 0)
+          : maskTarget === 'sticker'
+            ? (selectedSticker?.start ?? 0)
+            : (selectedPipAny?.start ?? 0)
+    const dur =
+      maskTarget === 'segment'
+        ? selectedSegmentLength
+        : maskTarget === 'text'
+          ? (selectedText?.duration ?? 1)
+          : maskTarget === 'sticker'
+            ? (selectedSticker?.duration ?? 1)
+            : (selectedPipAny?.duration ?? 1)
+    const t = Math.max(0, Math.min(1, (playheadRef.current - start) / Math.max(0.1, dur)))
+    const keyframes = [
+      ...(cur.keyframes ?? []).filter((k) => Math.abs(k.t - t) > 0.01),
+      { t: Math.round(t * 1000) / 1000, points: cur.points },
+    ]
+    patchMask({ ...cur, keyframes })
+  }
+
+  // ---- LUTs / curves / HSL (items 5, 17–19) ----
+
+  function applyLut(lutId: string | null): void {
+    patchEdit((prev) => ({ ...prev, grade: { ...(prev.grade ?? {}), lutId } }))
+  }
+
+  async function importCubeFile(file: File | undefined): Promise<void> {
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = parseCube(text)
+      const lut: CustomLut = {
+        id: `custom-${newId()}`,
+        name: file.name.replace(/\.cube$/i, ''),
+        cubeText: text,
+      }
+      patchEdit((prev) => ({
+        ...prev,
+        customLuts: [...(prev.customLuts ?? []), lut],
+        grade: { ...(prev.grade ?? {}), lutId: lut.id },
+      }))
+      setLutFileNote(`Imported “${lut.name}” (.cube, ${parsed.size}³) and applied it.`)
+    } catch (err) {
+      setLutFileNote(
+        `Could not import that .cube file: ${err instanceof Error ? err.message : 'not a valid .cube file.'}`,
+      )
+    }
+  }
+
+  function setCurveChannelPoints(points: { x: number; y: number }[]): void {
+    const clean = normaliseCurvePoints(points)
+    patchEdit((prev) => ({
+      ...prev,
+      grade: {
+        ...(prev.grade ?? {}),
+        curves: {
+          ...(prev.grade?.curves ?? DEFAULT_RGB_CURVES),
+          [curveChannel]: clean,
+        },
+      },
+    }))
+  }
+
+  function setHslBandValue(band: HslBandId, field: 'hue' | 'saturation' | 'lightness', value: number): void {
+    patchEdit((prev) => {
+      const hsl: HslAdjust = {
+        ...(prev.grade?.hsl ?? DEFAULT_HSL_ADJUST),
+        [band]: { ...(prev.grade?.hsl?.[band] ?? { hue: 0, saturation: 0, lightness: 0 }), [field]: value },
+      }
+      return { ...prev, grade: { ...(prev.grade ?? {}), hsl } }
+    })
+  }
+
+  // ---- Mastering + peak meters (items 6, 40) ----
+
+  async function measureMastering(): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    if (!sourceFile || masteringBusy) return
+    setMasteringBusy(true)
+    setMasteringNote('Measuring loudness…')
+    try {
+      const main = await measureFileLoudness(sourceFile)
+      setMasteringMeasured(main)
+      const measurements: { lufsApprox: number; durationSeconds: number }[] = [
+        { lufsApprox: main.lufsApprox, durationSeconds: main.durationSeconds },
+      ]
+      for (const track of editRef.current?.music ?? []) {
+        const file = musicFiles.get(track.id)
+        if (!file) continue
+        try {
+          const m = await measureFileLoudness(file)
+          measurements.push({ lufsApprox: m.lufsApprox, durationSeconds: m.durationSeconds })
+        } catch {
+          // One undecodable track never blocks the mix estimate.
+        }
+      }
+      setMixLufs(estimateMixLoudness(measurements))
+      const target = editRef.current?.mastering?.targetLufs ?? -14
+      const gain = masteringGainDb(estimateMixLoudness(measurements), target)
+      setMasteringNote(
+        `Mix is about ${Number.isFinite(estimateMixLoudness(measurements)) ? `${estimateMixLoudness(measurements).toFixed(1)} LUFS` : 'unmeasurable'} — mastering to ${target} LUFS would apply ${gain >= 0 ? '+' : ''}${gain.toFixed(1)} dB (clamped ±12 dB) plus a −1 dB limiter.`,
+      )
+    } catch (err) {
+      setMasteringNote(
+        `Loudness could not be measured: ${err instanceof Error ? err.message : 'the audio could not be decoded.'} Mastering still applies its limiter, with 0 dB gain.`,
+      )
+    } finally {
+      setMasteringBusy(false)
+    }
+  }
+
+  /** Per-track peak meter (item 40). Reuses the noise-reduction
+   * graph's source node when one exists (a media element can only
+   * have one MediaElementSource); otherwise builds the same graph
+   * shape and stores it there, so noise reduction still works. */
+  function ensureMeter(trackId: string, el: HTMLAudioElement): void {
+    if (metersRef.current.has(trackId)) return
+    try {
+      let g = audioGraphRefs.current.get(trackId)
+      if (!g) {
+        const Ctx =
+          window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        if (!Ctx) return
+        const ctx = new Ctx()
+        const source = ctx.createMediaElementSource(el)
+        const hp = ctx.createBiquadFilter()
+        hp.type = 'highpass'
+        hp.frequency.value = 120
+        const comp = ctx.createDynamicsCompressor()
+        source.connect(ctx.destination)
+        g = { ctx, source, hp, comp, nrOn: false }
+        audioGraphRefs.current.set(trackId, g)
+      }
+      metersRef.current.set(trackId, createPeakMeter(g.ctx, g.source))
+      if (g.ctx.state === 'suspended') void g.ctx.resume().catch(() => undefined)
+    } catch {
+      setMetersNote('A peak meter could not be attached to one track — its volume fader still works.')
+    }
+  }
+
+  function enableMeters(): void {
+    const e = editRef.current
+    if (!e) return
+    let attached = 0
+    for (const track of e.music) {
+      const el = musicAudioRefs.current.get(track.id)
+      if (!el) continue
+      ensureMeter(track.id, el)
+      if (metersRef.current.has(track.id)) attached += 1
+    }
+    setMetersOn(true)
+    setMetersNote(
+      attached > 0
+        ? `Live meters on for ${attached} track${attached === 1 ? '' : 's'} — they read while the audio plays.`
+        : 'No audio elements are loaded yet — add a music track first.',
+    )
+  }
+
+  // Round 5 — read the live meters a few times a second while on.
+  useEffect(() => {
+    if (!metersOn) return
+    const id = window.setInterval(() => {
+      const next = new Map<string, number>()
+      for (const [trackId, meter] of metersRef.current) {
+        try {
+          next.set(trackId, meter.read())
+        } catch {
+          // A dead meter reads nothing — skip it.
+        }
+      }
+      setMeterLevels(next)
+    }, 150)
+    return () => window.clearInterval(id)
+  }, [metersOn])
+
+  /** Waveform analyser for the Colour scopes (item 20): taps the
+   * hidden preview video once; the source stays connected to the
+   * speakers so the video keeps its sound. */
+  function ensureVideoAnalyser(): void {
+    if (videoAnalyserRef.current) return
+    const v = hiddenVideoRef.current
+    if (!v) return
+    try {
+      const Ctx =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!Ctx) throw new Error('No AudioContext')
+      const ctx = videoAudioCtxRef.current ?? new Ctx()
+      videoAudioCtxRef.current = ctx
+      const source = ctx.createMediaElementSource(v)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 512
+      analyser.smoothingTimeConstant = 0.3
+      source.connect(analyser)
+      source.connect(ctx.destination)
+      videoAnalyserRef.current = analyser
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
+    } catch {
+      setScopesNote('The live waveform could not be attached to the preview video — the histogram still works.')
+    }
+  }
+
+  // ---- Presets store (items 13, 59) ----
+
+  function refreshPresets(): void {
+    setEffectPresets(loadEffectPresets())
+    setRampPresets(loadSpeedRampPresets())
+  }
+
+  function saveCurrentAsEffectPreset(): void {
+    if (!selectedSegment) {
+      setNotice('Select a piece first — the preset saves its transition, filter and text style.')
+      return
+    }
+    const name = presetName.trim()
+    if (!name) {
+      setNotice('Name the preset first.')
+      return
+    }
+    const textStyle = edit?.texts.find((t) => t.start <= playheadRef.current && playheadRef.current < t.start + t.duration)
+    saveEffectPreset({
+      name,
+      transition: selectedSegment.transition,
+      filter: selectedSegment.filter,
+      effect: selectedSegment.effect,
+      textStyle: textStyle?.style ?? 'plain',
+    })
+    setPresetName('')
+    refreshPresets()
+    setNotice(`Preset “${name}” saved.`)
+  }
+
+  function applyEffectPreset(id: string): void {
+    const preset = effectPresets.find((p) => p.id === id)
+    if (!preset) return
+    patchEdit((prev) => applyEffectPresetToEdit(prev, preset))
+    setNotice(`Preset “${preset.name}” applied to every piece.`)
+  }
+
+  function deleteEffectPresetById(id: string): void {
+    deleteEffectPreset(id)
+    refreshPresets()
+  }
+
+  function saveCurrentRampPreset(): void {
+    if (!selectedSegment) {
+      setNotice('Select a piece with a velocity curve first.')
+      return
+    }
+    const name = rampName.trim()
+    if (!name) {
+      setNotice('Name the speed-ramp preset first.')
+      return
+    }
+    const curve = normaliseVelocityCurve(selectedSegment.velocityCurve)
+    if (!curve) {
+      setNotice('This piece has no custom velocity curve yet — drag the curve points first.')
+      return
+    }
+    saveSpeedRampPreset(name, curve)
+    setRampName('')
+    refreshPresets()
+    setNotice(`Speed-ramp preset “${name}” saved.`)
+  }
+
+  function applyRampPreset(id: string): void {
+    const preset = rampPresets.find((p) => p.id === id)
+    if (!preset || !selectedSegment) return
+    patchSelectedSegment({ velocityCurve: normaliseVelocityCurve(preset.curve) })
+    setNotice(`Speed-ramp preset “${preset.name}” applied to this piece.`)
+  }
+
+  function deleteRampPresetById(id: string): void {
+    deleteSpeedRampPreset(id)
+    refreshPresets()
+  }
+
+  // ---- Project file / sharing / versions / starters (items 26–30) ----
+
+  function downloadProject(): void {
+    if (!edit || !project) return
+    downloadProjectFile(edit, {
+      name: project.title,
+      sourceFileName: project.fileName,
+      sourceDurationSeconds: project.durationSeconds ?? undefined,
+    })
+    setShareNote('Project file downloaded — the recipient imports it and re-selects the source video.')
+  }
+
+  async function importProjectFile(file: File | undefined): Promise<void> {
+    if (!file || !project) return
+    try {
+      const text = await file.text()
+      const parsed = parseProjectFile(text)
+      patchEdit(() => parsed.edit)
+      setSelection(null)
+      setMultiIds([])
+      setShareNote(
+        'Project file imported — re-select the source video if the preview is blank (project files never carry the video itself).',
+      )
+    } catch (err) {
+      setShareNote(
+        `Could not import that project file: ${err instanceof Error ? err.message : 'not a valid project file.'}`,
+      )
+    }
+  }
+
+  async function shareProject(): Promise<void> {
+    if (!edit || !project) return
+    const text = projectSummaryText(edit, {
+      name: project.title,
+      savedAt: new Date().toISOString(),
+      appVersion: 'studio-editor',
+    })
+    try {
+      await navigator.clipboard.writeText(text)
+      setShareNote('Project summary copied — send it with the downloaded .json project file. There is no server: the recipient imports the file.')
+    } catch {
+      setShareNote('Could not copy to the clipboard — download the project file and share it directly instead.')
+    }
+  }
+
+  function restoreVersion(versionId: string): void {
+    if (!projectId) return
+    const restored = restoreProjectVersion(projectId, versionId)
+    if (!restored) {
+      setShareNote('That version could not be restored — it may have been cleared.')
+      return
+    }
+    patchEdit(() => restored)
+    setSelection(null)
+    setMultiIds([])
+    setShareNote(`Restored the version from ${formatProjectTimestamp(projectVersions.find((v) => v.id === versionId)?.savedAt ?? null)}.`)
+  }
+
+  function newFromStarter(starterId: string): void {
+    const dur = duration ?? total
+    if (!dur || dur <= 0) return
+    patchEdit(() => createProjectFromStarter(starterId, dur))
+    setSelection(null)
+    setMultiIds([])
+    const starter = PROJECT_STARTERS.find((s) => s.id === starterId)
+    setShareNote(`Started fresh from the “${starter?.label ?? starterId}” starter — the video stays, the edit is new.`)
+  }
+
+  // ---- Export, advanced (items 49–54) ----
+
+  async function snapshotPng(): Promise<void> {
+    const canvas = previewCanvasRef.current
+    if (!canvas) return
+    const ok = await downloadCanvasSnapshot(canvas, 'preview-snapshot.png')
+    setSnapshotNote(
+      ok
+        ? 'Snapshot saved — this is the video frame only; text, stickers and PIP are HTML overlays in the preview, not pixels in the PNG.'
+        : 'The preview frame could not be read as a PNG.',
+    )
+  }
+
+  async function exportGif(): Promise<void> {
+    const inputs = buildExportInputs()
+    if (!inputs || gifBusy) return
+    const idx = selectedSegmentIndex >= 0 ? selectedSegmentIndex : 0
+    const limits = gifEncodeLimits()
+    setGifBusy(true)
+    setGifNote('Rendering GIF…')
+    try {
+      const result = await exportSegmentAsGif(inputs, idx, { fps: 10, maxWidth: limits.maxWidth, maxSeconds: limits.maxSeconds })
+      if (result.ok) {
+        downloadBlob(result.blob, `clip-piece-${idx + 1}.gif`)
+        setGifNote(`GIF saved — honest limits: ${limits.maxFps} fps, ${limits.maxWidth} px wide, up to ${limits.maxSeconds}s per piece.`)
+      } else {
+        setGifNote(`GIF export failed: ${result.error}`)
+      }
+    } finally {
+      setGifBusy(false)
+    }
+  }
+
+  async function batchExport(): Promise<void> {
+    const inputs = buildExportInputs()
+    if (!inputs || batchBusy) return
+    setBatchBusy(true)
+    setBatchNote('Batch export running — each piece downloads as it finishes…')
+    try {
+      const results = await batchExportPieces(inputs, (i, totalCount) =>
+        setBatchNote(`Batch export: piece ${i + 1} of ${totalCount}…`),
+      )
+      let okCount = 0
+      results.forEach((r, i) => {
+        if (r.ok && r.blob) {
+          okCount += 1
+          downloadBlob(r.blob, `clip-piece-${i + 1}.${(r.mimeType ?? '').includes('mp4') ? 'mp4' : 'webm'}`)
+        }
+      })
+      setBatchNote(
+        okCount === results.length
+          ? `Batch export done — ${okCount} piece${okCount === 1 ? '' : 's'} downloaded.`
+          : `Batch export finished with ${results.length - okCount} failed piece${results.length - okCount === 1 ? '' : 's'} — ${okCount} downloaded.`,
+      )
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  function downloadCaptions(kind: 'srt' | 'vtt'): void {
+    const segs = captionSegmentsFromOverlays()
+    if (segs.length === 0) {
+      setGifNote('No captions yet — run Auto captions first, then download the subtitles.')
+      return
+    }
+    const text = kind === 'srt' ? captionsToSrt(segs) : captionsToVtt(segs)
+    downloadTextFile(`captions.${kind}`, text, kind === 'srt' ? 'text/plain' : 'text/vtt')
+  }
+
+  function downloadMarkers(): void {
+    if (!edit) return
+    downloadTextFile('markers.txt', markersExportText(edit), 'text/plain')
+  }
+
+  function enqueueFullExport(): void {
+    const inputs = buildExportInputs()
+    if (!inputs) return
+    const name = `Full export (${exportRes}p ${exportFps}fps)`
+    setRenderQueue((prev) =>
+      enqueueRenderJob(prev, {
+        name,
+        run: async () => {
+          const result = await renderEditorExport({ ...inputs, isCancelled: () => exportCancelRef.current })
+          if (!result.ok) throw new Error(result.cancelled ? 'Cancelled.' : result.error)
+          downloadBlob(result.blob, `magician-clipper-edit.${result.container === 'mp4' ? 'mp4' : 'webm'}`)
+          return { name, seconds: result.seconds }
+        },
+      }),
+    )
+  }
+
+  function enqueuePieceExport(index: number): void {
+    const inputs = buildExportInputs()
+    if (!inputs || !edit) return
+    const seg = edit.segments[index]
+    if (!seg) return
+    const name = `Piece ${index + 1} (${formatDuration(segmentTimelineLength(seg))})`
+    setRenderQueue((prev) =>
+      enqueueRenderJob(prev, {
+        name,
+        run: async () => {
+          const pieceEdit: EditorEdit = { ...inputs.edit, segments: [inputs.edit.segments[index]] }
+          const result = await renderEditorExport({ ...inputs, edit: pieceEdit, isCancelled: () => exportCancelRef.current })
+          if (!result.ok) throw new Error(result.cancelled ? 'Cancelled.' : result.error)
+          downloadBlob(result.blob, `clip-piece-${index + 1}.${result.container === 'mp4' ? 'mp4' : 'webm'}`)
+          return { name, seconds: result.seconds }
+        },
+      }),
+    )
+  }
+
+  async function runQueue(): Promise<void> {
+    if (queueRunning) return
+    setQueueRunning(true)
+    try {
+      const finalQueue = await runRenderQueue(renderQueue, (q) => setRenderQueue(q))
+      setRenderQueue(finalQueue)
+    } finally {
+      setQueueRunning(false)
+    }
+  }
+
+  // ---- Import from link (item 58) + silence highlights (item 39) ----
+
+  async function importFromLink(): Promise<void> {
+    if (!project || linkBusy) return
+    const url = linkUrl.trim()
+    if (!url) {
+      setLinkNote('Paste a direct MP4 link first.')
+      return
+    }
+    setLinkBusy(true)
+    setLinkNote('Fetching the link…')
+    try {
+      const file = await importVideoFromLink(url)
+      setProjectFile(project.id, file)
+      setFileTick((t) => t + 1)
+      setLinkNote(`Imported “${file.name}” as this project's source video.`)
+    } catch (err) {
+      setLinkNote(err instanceof Error ? err.message : 'That link could not be imported.')
+    } finally {
+      setLinkBusy(false)
+    }
+  }
+
+  async function loadSilenceHighlights(): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    if (!sourceFile || silenceHlBusy) return
+    setSilenceHlBusy(true)
+    try {
+      const highlights = await silenceHighlights(sourceFile)
+      setSilenceHl(highlights)
+    } catch {
+      setSilenceHl(null)
+    } finally {
+      setSilenceHlBusy(false)
+    }
+  }
+
+  // ---- Per-face reframe (item 10) + speaker zoom (item 60) ----
+
+  async function runFacePan(): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    const seg = selectedSegment
+    const cur = editRef.current
+    if (!sourceFile || !seg || facePanBusy || !cur) return
+    const v = hiddenVideoRef.current
+    if (!v || v.videoWidth <= 0 || v.videoHeight <= 0) {
+      setFacePanNote('The source video size is not known yet — wait for the preview to load, then retry.')
+      return
+    }
+    if (cur.ratio === 'original') {
+      setFacePanNote('Per-face reframe needs a target ratio — pick 9:16, 1:1 or another ratio first.')
+      return
+    }
+    setFacePanBusy(true)
+    setFacePanNote('Detecting faces across this piece…')
+    try {
+      const size = outputSize(cur.ratio, 720, v.videoWidth, v.videoHeight)
+      const result = await computeFacePanKeyframes(sourceFile, seg, size.width / size.height)
+      const crop = centerReframeWindow(v.videoWidth, v.videoHeight, size.width / size.height)
+      patchSelectedSegment({ crop, keyframes: result.keyframes })
+      setFacePanNote(result.note)
+    } catch (err) {
+      setFacePanNote(
+        `Face-tracked reframe failed: ${err instanceof Error ? err.message : 'face detection could not run here.'}`,
+      )
+    } finally {
+      setFacePanBusy(false)
+    }
+  }
+
+  async function runSpeakerZoom(): Promise<void> {
+    const sourceFile = project ? getProjectFile(project.id) : undefined
+    const seg = selectedSegment
+    if (!sourceFile || !seg || speakerZoomBusy) return
+    setSpeakerZoomBusy(true)
+    setSpeakerZoomNote('Measuring loud moments…')
+    try {
+      const result = await computeSpeakerZoomKeyframes(sourceFile, seg)
+      if (result.keyframes.length === 0) {
+        setSpeakerZoomNote(`${result.note} (Energy-based punch-in on loud moments — no face detection involved.)`)
+        return
+      }
+      patchSelectedSegment({ keyframes: result.keyframes })
+      setSpeakerZoomNote(
+        `${result.note} Energy-based punch-in on loud moments — no face detection involved.`,
+      )
+    } catch (err) {
+      setSpeakerZoomNote(
+        `Auto-zoom failed: ${err instanceof Error ? err.message : 'could not read the audio.'}`,
+      )
+    } finally {
+      setSpeakerZoomBusy(false)
+    }
+  }
+
+  // ---- TTS voice preview (item 35) ----
+
+  async function previewTtsVoice(voice: string): Promise<void> {
+    if (ttsPreviewBusy || ttsNotConfigured) return
+    setTtsPreviewBusy(voice)
+    setTtsPreviewNote(null)
+    try {
+      const result = await previewVoice(voice)
+      if (!result.ok) {
+        setTtsPreviewNote(result.error ?? 'Voice preview failed.')
+        return
+      }
+      const url = URL.createObjectURL(result.blob)
+      const audio = new Audio(url)
+      audio.onended = () => URL.revokeObjectURL(url)
+      await audio.play()
+    } catch (err) {
+      setTtsPreviewNote(
+        `Voice preview failed: ${err instanceof Error ? err.message : 'the server could not be reached.'}`,
+      )
+    } finally {
+      setTtsPreviewBusy(null)
+    }
+  }
+
+  // ---- Timeline & playback helpers (items 42–48) ----
+
+  function frameStep(dir: 1 | -1): void {
+    seekTo(frameStepTime(playheadRef.current, exportFps, dir))
+  }
+
+  function selectAllPieces(): void {
+    if (!edit) return
+    setMultiIds(selectAllSegmentIds(edit))
+  }
+
+  function invertPieceSelection(): void {
+    if (!edit) return
+    setMultiIds(invertSelectionIds(edit, multiIdsRef.current))
+  }
+
+  /** Round 5 — cut one highlighted silence range (item 39). */
+  function cutSilenceHighlight(start: number, end: number): void {
+    const cur = editRef.current
+    if (!cur) return
+    patchEdit(() => deleteTimeRange(cur, start, end))
+    setSilenceHl((prev) => (prev ?? []).filter((r) => !(r.start === start && r.end === end)))
+  }
+
   async function exportEdit() {
     const sourceFile = project ? getProjectFile(project.id) : undefined
     if (!project || !sourceFile || !edit || exporting) return
@@ -4063,6 +5877,8 @@ export function EditorPage() {
       audioOnly: exportAudioOnly,
       withoutAudio: exportNoAudio,
       bgImageFile,
+      bgImageFiles,
+      camFiles,
       stabilization,
       musicFiles,
       pipFiles,
@@ -4165,12 +5981,13 @@ export function EditorPage() {
     const origY = orig.y
     // Keyframes: dragging near a keyframe's time moves that keyframe,
     // otherwise the overlay's base position moves.
+    // Round 5, item 1: PIP overlays carry motion-tracking keyframes too.
     const origKeyframes =
-      kind === 'text' || kind === 'sticker'
-        ? ((orig as TextOverlay | StickerOverlay).keyframes ?? [])
+      kind === 'text' || kind === 'sticker' || kind === 'pip' || kind === 'pip2'
+        ? ((orig as TextOverlay | StickerOverlay | PipOverlay).keyframes ?? [])
         : []
     const t01 =
-      kind === 'text' || kind === 'sticker'
+      kind === 'text' || kind === 'sticker' || kind === 'pip' || kind === 'pip2'
         ? Math.min(
             1,
             Math.max(0, (playheadRef.current - orig.start) / Math.max(0.1, orig.duration)),
@@ -4259,11 +6076,23 @@ export function EditorPage() {
         const list = kind === 'pip' ? prev.pips : (prev.pips2 ?? [])
         const pip = list.find((p) => p.id === id)
         const w = pip?.w ?? 0.32
-        const moved = list.map((p) =>
-          p.id === id
-            ? { ...p, x: Math.min(1 - w, Math.max(0, nx)), y: Math.min(0.95, Math.max(0, ny)) }
-            : p,
-        )
+        const moved = list.map((p) => {
+          if (p.id !== id) return p
+          if (dragKfIndex >= 0) {
+            // Round 5, item 1: dragging a tracked PIP moves the nearest
+            // keyframe (a centre position) by the drag delta.
+            const kfs = [...(p.keyframes ?? [])]
+            const kf = kfs[dragKfIndex]
+            if (!kf) return p
+            kfs[dragKfIndex] = {
+              ...kf,
+              x: Math.min(0.95, Math.max(0.05, kf.x + dx)),
+              y: Math.min(0.95, Math.max(0.05, kf.y + dy)),
+            }
+            return { ...p, keyframes: kfs }
+          }
+          return { ...p, x: Math.min(1 - w, Math.max(0, nx)), y: Math.min(0.95, Math.max(0, ny)) }
+        })
         return kind === 'pip' ? { ...prev, pips: moved } : { ...prev, pips2: moved }
       })
     }
@@ -4382,6 +6211,10 @@ export function EditorPage() {
     const active = playhead >= p.start && playhead < p.start + p.duration
     const url = urls.get(p.id)
     const chromaOn = (p.chroma ?? DEFAULT_CHROMA_KEY).enabled
+    // Round 5, item 1: motion-tracking keyframes move the PIP in the
+    // preview exactly as in the export (pipVisualState); keyframed
+    // positions are the centre of the frame (the tracked point).
+    const vs = pipVisualState(p, Math.max(0, playhead - p.start))
     return (
       <div
         key={p.id}
@@ -4395,13 +6228,14 @@ export function EditorPage() {
             : 'ring-1 ring-white/40'
         }`}
         style={{
-          left: `${p.x * 100}%`,
-          top: `${p.y * 100}%`,
+          left: `${vs.x * 100}%`,
+          top: `${vs.y * 100}%`,
           width: `${p.w * 100}%`,
-          opacity: p.opacity ?? 1,
+          opacity: vs.opacity,
           mixBlendMode: p.blend ?? 'normal',
           visibility: active ? 'visible' : 'hidden',
           touchAction: 'none',
+          transform: vs.centered ? 'translate(-50%, -50%)' : undefined,
           ...maskStyle(p.mask),
         }}
       >
@@ -4494,6 +6328,22 @@ export function EditorPage() {
       lines.length === 1 &&
       t.animation !== 'typewriter'
     const isArc = t.curve === 'arc' && lines.length === 1 && !useWords
+    // Round 5 — text effects (item 33) + 3D/outline gradient (item 9),
+    // mirrored in the HTML preview with CSS so it matches the canvas
+    // export (neon glow, long shadow, 3D extrusion, gradient fill).
+    const effect = t.textEffect ?? 'none'
+    const extrude = Math.max(0, Math.min(24, t.extrudeDepth ?? 4))
+    const gradientFill = effect === 'gradient-fill' && !useWords && !isArc
+    const effectShadow =
+      effect === 'neon'
+        ? `0 0 ${(fontPx * 0.5).toFixed(1)}px ${t.color}, 0 0 ${fontPx.toFixed(1)}px ${t.color}`
+        : effect === 'long-shadow'
+          ? Array.from({ length: 12 }, (_, i) => `${(i + 1) * 2}px ${(i + 1) * 2}px 0 rgba(0,0,0,${(0.05 + 0.25 * (1 - (i + 1) / 12)).toFixed(2)})`).join(', ')
+          : effect === '3d'
+            ? Array.from({ length: Math.max(1, extrude) }, (_, i) => `${i + 1}px ${i + 1}px 0 rgba(0,0,0,0.85)`).join(', ')
+            : shadow > 0
+              ? `0 ${fontPx * 0.05 * shadow}px ${fontPx * 0.2 * shadow}px rgba(0,0,0,0.6)`
+              : 'none'
     // First line's middle, relative to the overlay box top (the box
     // is centred on cy, so the box top sits at cy - bh/2).
     const firstLineTopRel = hasBg
@@ -4543,7 +6393,12 @@ export function EditorPage() {
           fontFamily,
           fontWeight: t.bold ? 700 : 400,
           textAlign: align,
-          color: isOutline ? 'transparent' : textFill,
+          color: gradientFill ? 'transparent' : isOutline ? 'transparent' : textFill,
+          backgroundImage: gradientFill
+            ? `linear-gradient(${t.color}, ${t.outlineGradient?.to ?? '#ffffff'})`
+            : undefined,
+          WebkitBackgroundClip: gradientFill ? 'text' : undefined,
+          backgroundClip: gradientFill ? 'text' : undefined,
           backgroundColor: hasBg ? bgFill : undefined,
           borderRadius: hasBg
             ? bgShape === 'badge'
@@ -4551,14 +6406,13 @@ export function EditorPage() {
               : `${fontPx * 0.25}px`
             : undefined,
           WebkitTextStroke: isOutline
-            ? `${strokeW}px ${badgeText ? '#111827' : t.color}`
-            : strokeW > 0
-              ? `${strokeW}px rgba(0,0,0,0.75)`
-              : undefined,
-          textShadow:
-            shadow > 0
-              ? `0 ${fontPx * 0.05 * shadow}px ${fontPx * 0.2 * shadow}px rgba(0,0,0,0.6)`
-              : 'none',
+            ? `${strokeW}px ${t.outlineGradient?.from ?? (badgeText ? '#111827' : t.color)}`
+            : effect === 'neon'
+              ? `${Math.max(1, strokeW)}px ${t.color}`
+              : strokeW > 0
+                ? `${strokeW}px rgba(0,0,0,0.75)`
+                : undefined,
+          textShadow: effectShadow,
           opacity: vs.alpha,
           mixBlendMode: t.blend ?? 'normal',
           visibility: active ? 'visible' : 'hidden',
@@ -4831,6 +6685,17 @@ export function EditorPage() {
               <button type="button" onClick={saveDraftEdit} className="btn-ghost">
                 <Save className="h-4 w-4" /> Save Draft
               </button>
+              {/* Round 5 — autosave status (item 29) + Save now. */}
+              <span
+                className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]"
+                title={autosaveAt ? `Last autosaved ${formatProjectTimestamp(autosaveAt)}` : 'Autosave runs a few seconds after each change'}
+              >
+                <span className={`h-2 w-2 rounded-full ${autosaveAt ? 'bg-emerald-400' : 'bg-amber-300'}`} />
+                {autosaveAt ? `Autosaved ${formatProjectTimestamp(autosaveAt)}` : 'Autosave on'}
+              </span>
+              <button type="button" onClick={saveNow} className="btn-ghost" title="Save the draft and a version snapshot now">
+                <Save className="h-4 w-4" /> Save now
+              </button>
               {exporting ? (
                 <button
                   type="button"
@@ -4873,6 +6738,16 @@ export function EditorPage() {
       {notice ? (
         <p className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
           {notice}
+        </p>
+      ) : null}
+      {pendingNote ? (
+        <p className="mb-4 rounded-xl border border-ink-border bg-ink-panel px-4 py-3 text-sm text-[var(--color-text-muted)]">
+          {pendingNote}
+        </p>
+      ) : null}
+      {shareNote ? (
+        <p className="mb-4 rounded-xl border border-ink-border bg-ink-panel px-4 py-3 text-sm text-[var(--color-text-muted)]">
+          {shareNote}
         </p>
       ) : null}
       {exporting ? (
@@ -5158,6 +7033,51 @@ export function EditorPage() {
             muted
             className="pointer-events-none absolute h-1 w-1 opacity-0"
           />
+          {/* Round 5 — multi-cam angle B element (item 12): same
+              timeline as angle A, driven by the playback tick;
+              muted — audio always comes from angle A. */}
+          <video
+            ref={camVideoRef}
+            src={edit?.camAngles?.bFileId ? camUrls.get(edit.camAngles.bFileId) : undefined}
+            preload="auto"
+            playsInline
+            muted
+            className="pointer-events-none absolute h-1 w-1 opacity-0"
+            onSeeked={() => drawPreview()}
+            onLoadedData={() => drawPreview()}
+          />
+          {/* Round 5 — hidden file pickers: background-replacement
+              image (item 8), angle B file (item 12), project file (26). */}
+          <input
+            ref={bgSegInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              handleSegBgFile(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
+          <input
+            ref={camInputRef}
+            type="file"
+            accept="video/*"
+            className="hidden"
+            onChange={(e) => {
+              handleCamBFile(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
+          <input
+            ref={projectImportRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              void importProjectFile(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
           {edit.music.map((track) => (
             <audio
               key={track.id}
@@ -5185,6 +7105,7 @@ export function EditorPage() {
             ref={previewBoxRef}
             className="relative mx-auto overflow-hidden rounded-xl bg-black"
             style={{ aspectRatio: previewAspect, maxWidth: previewMaxWidth }}
+            onClick={handlePreviewClick}
           >
             <canvas ref={previewCanvasRef} className="absolute inset-0 h-full w-full" />
             {/* Round 4 — text overlays mirror the export's text math
@@ -5194,6 +7115,18 @@ export function EditorPage() {
             {edit.stickers.map((s) => {
               const active = playhead >= s.start && playhead < s.start + s.duration
               const vs = stickerVisualState(s, Math.max(0, playhead - s.start))
+              // Round 5 — sticker follows text (item 34): same math
+              // as the export (text position + the sticker's offset).
+              let leftPct = vs.x * 100
+              let topPct = vs.y * 100
+              if (s.followTextId) {
+                const ft = edit.texts.find((t) => t.id === s.followTextId)
+                if (ft && playhead >= ft.start && playhead < ft.start + ft.duration) {
+                  const tvs = textVisualState(ft, Math.max(0, playhead - ft.start))
+                  leftPct = (tvs.x + vs.x - 0.5) * 100
+                  topPct = (tvs.y + vs.y - 0.5) * 100
+                }
+              }
               return (
                 <div
                   key={s.id}
@@ -5207,8 +7140,8 @@ export function EditorPage() {
                       : ''
                   }`}
                   style={{
-                    left: `${vs.x * 100}%`,
-                    top: `${vs.y * 100}%`,
+                    left: `${leftPct}%`,
+                    top: `${topPct}%`,
                     // Round 4 — spin animation rotates around the
                     // sticker centre, same as the export (item 50).
                     transform: `translate(-50%, -50%) scale(${vs.scale}) rotate(${vs.rotation}deg)`,
@@ -5280,8 +7213,46 @@ export function EditorPage() {
             >
               {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
             </button>
+            <span className="flex shrink-0 items-center gap-1" role="group" aria-label="Frame step">
+              <button
+                type="button"
+                onClick={() => frameStep(-1)}
+                title="Previous frame"
+                aria-label="Previous frame"
+                className="rounded-lg border border-ink-border px-2 py-1 text-xs font-semibold text-[var(--color-text-muted)] hover:text-white"
+              >
+                −1f
+              </button>
+              <button
+                type="button"
+                onClick={() => frameStep(1)}
+                title="Next frame"
+                aria-label="Next frame"
+                className="rounded-lg border border-ink-border px-2 py-1 text-xs font-semibold text-[var(--color-text-muted)] hover:text-white"
+              >
+                +1f
+              </button>
+            </span>
             <span className="shrink-0 text-xs text-white tabular-nums">
-              {formatDuration(playhead)} / {formatDuration(total)}
+              {formatTimecode(playhead, exportFps)} · {formatDuration(playhead)} / {formatDuration(total)}
+            </span>
+            <span className="flex shrink-0 items-center gap-1" role="group" aria-label="Preview playback speed">
+              {PREVIEW_SPEEDS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setPreviewSpeed(s)}
+                  aria-pressed={previewSpeed === s}
+                  title={`Preview at ${s}× speed`}
+                  className={`rounded-lg px-2 py-1 text-xs font-semibold ${
+                    previewSpeed === s
+                      ? 'bg-brand text-white'
+                      : 'border border-ink-border text-[var(--color-text-muted)] hover:text-white'
+                  }`}
+                >
+                  {s}×
+                </button>
+              ))}
             </span>
             <input
               type="range"
@@ -5348,9 +7319,34 @@ export function EditorPage() {
               >
                 Fit
               </button>
+              {TIMELINE_ZOOM_PRESETS.filter((p) => p.id !== 'fit').map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPxPerSecond(p.pxPerSecond ?? 0)}
+                  aria-pressed={pxPerSecond === p.pxPerSecond}
+                  title={`Timeline zoom ${p.label}`}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                    pxPerSecond === p.pxPerSecond
+                      ? 'bg-brand text-white'
+                      : 'text-[var(--color-text-muted)] hover:text-white'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
             </span>
             <span className="text-xs text-[var(--color-text-muted)] tabular-nums">
               {pxPerSecond > 0 ? `${Math.round(effPx)} px/s` : 'Fit to width'}
+            </span>
+            {/* Round 5 — select all / invert selection (item 48). */}
+            <span className="flex items-center gap-1" role="group" aria-label="Selection">
+              <button type="button" onClick={selectAllPieces} className="btn-ghost">
+                Select all
+              </button>
+              <button type="button" onClick={invertPieceSelection} className="btn-ghost">
+                Invert selection
+              </button>
             </span>
             {/* Bulk action bar — appears when more than one piece is selected. */}
             {multiIds.length > 1 ? (
@@ -5529,6 +7525,21 @@ export function EditorPage() {
               {videoMuted ? <span className="text-[11px] text-amber-200">Muted</span> : null}
             </div>
             <div className="relative mt-1 h-14 rounded-lg bg-ink-panel2">
+              {/* Round 5 — silence highlights (item 39): amber bands
+                  at the detected source times; after cuts they may
+                  sit a little off — the list in the AI tab is exact. */}
+              {(silenceHl ?? []).map((r, i) => (
+                <span
+                  key={`sil-${i}`}
+                  aria-hidden="true"
+                  title={r.label}
+                  className="pointer-events-none absolute bottom-1 top-1 rounded bg-amber-400/25"
+                  style={{
+                    left: `${total > 0 ? (r.start / total) * 100 : 0}%`,
+                    width: `${total > 0 ? ((r.end - r.start) / total) * 100 : 0}%`,
+                  }}
+                />
+              ))}
               {edit.segments.map((seg, i) => {
                 const start = segmentTimelineStart(edit, i)
                 const len = segmentTimelineLength(seg)
@@ -5551,6 +7562,10 @@ export function EditorPage() {
                     key={seg.id}
                     type="button"
                     onClick={(e) => onSegmentClick(seg, i, e)}
+                    onDoubleClick={() => {
+                      if (seg.nested) setNestedViewId(seg.id)
+                    }}
+                    title={seg.note ? `Note: ${seg.note}` : undefined}
                     aria-label={
                       frozen
                         ? `Freeze frame, ${seg.freezeSeconds} seconds`
@@ -5593,6 +7608,17 @@ export function EditorPage() {
                     {transitionLabel ? (
                       <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
                         {transitionLabel}
+                      </span>
+                    ) : null}
+                    {/* Round 5 — nested badge (item 11) + note marker (item 47). */}
+                    {seg.nested ? (
+                      <span className="absolute bottom-1 right-1 rounded bg-brand px-1 text-[10px] font-semibold text-white" title="Nested sequence — double-click to edit in place">
+                        Nested
+                      </span>
+                    ) : null}
+                    {seg.note ? (
+                      <span className="absolute bottom-1 left-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[10px] font-bold text-black" title={seg.note}>
+                        !
                       </span>
                     ) : null}
                     {!frozen && seg.filter !== 'none' ? (
@@ -5961,6 +7987,48 @@ export function EditorPage() {
             edges and beat markers within 8 px — the snap points are marked on the ruler.
             Click the ruler to seek.
           </p>
+
+          {/* Round 5 — nested sequence in-place view (item 11). */}
+          {nestedViewId && edit ? (() => {
+            const nestedSeg = edit.segments.find((s) => s.id === nestedViewId)
+            if (!nestedSeg?.nested) return null
+            const inner = nestedSeg.nested.segments
+            return (
+              <div className="mt-4 rounded-2xl border border-brand/50 bg-brand/10 p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-white">Nested sequence</span>
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    {inner.length} piece{inner.length === 1 ? '' : 's'} inside — the export flattens it (max depth 1).
+                  </span>
+                  <span className="ml-auto flex gap-2">
+                    <button type="button" onClick={() => unnestSegment(nestedSeg.id)} className="btn-ghost">
+                      Flatten into main timeline
+                    </button>
+                    <button type="button" onClick={() => setNestedViewId(null)} className="rounded-xl bg-brand px-4 py-2 text-sm font-medium text-white">
+                      Back to main timeline
+                    </button>
+                  </span>
+                </div>
+                <ul className="mt-3 space-y-1">
+                  {inner.map((s, i) => (
+                    <li key={s.id} className="flex items-center gap-2 rounded-lg border border-ink-border bg-ink-panel2 px-3 py-2 text-xs text-white">
+                      <span className="min-w-0 flex-1 truncate">
+                        Piece {i + 1} · {formatDuration(s.sourceStart)}–{formatDuration(s.sourceEnd)} · {formatDuration(segmentTimelineLength(s))}
+                      </span>
+                      <button type="button" onClick={() => deleteNestedPiece(s.id)} className="shrink-0 text-red-300 hover:text-red-200">
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-[var(--color-text-muted)]">
+                  Editing inside a nested sequence is limited to removing pieces here — change
+                  a piece's speed, filter or text by flattening it back first. The preview
+                  shows the nested piece as plain footage.
+                </p>
+              </div>
+            )
+          })() : null}
 
           {/* Bottom toolbar — Templates / Edit / Audio / Text / Stickers / PIP / Effects / Ratio */}
           <div className="mt-5 flex gap-1 overflow-x-auto rounded-2xl border border-ink-border bg-ink-panel p-2" role="tablist" aria-label="Editor tools">
@@ -6365,6 +8433,41 @@ export function EditorPage() {
                       />
                     </span>
                   </label>
+                  {/* Round 5 — Bezier velocity curve (item 2) + speed-ramp presets (59). */}
+                  <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                    <span className="text-xs font-medium text-white">Velocity curve — custom speed ramp</span>
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Drag the points: left is the start of the piece, right is the end; top
+                      is 10×, bottom is 0.1× (log scale). Overrides the named speed curve
+                      above while it is set. Double-click a point to delete it.
+                    </p>
+                    <PointsCurveEditor points={velocityEditorPoints()} onChange={setVelocityPoints} ariaLabel="Velocity curve for this piece" />
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={addVelocityPoint} className="btn-ghost">Add point</button>
+                      <button type="button" onClick={() => patchSelectedSegment({ velocityCurve: null })} disabled={!selectedSegment.velocityCurve} className="btn-ghost disabled:opacity-40">Clear curve</button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input type="text" value={rampName} onChange={(e) => setRampName(e.target.value)} placeholder="Ramp preset name" aria-label="Speed-ramp preset name" className="field w-40 py-1.5 text-xs" />
+                      <button type="button" onClick={saveCurrentRampPreset} className="btn-ghost">Save ramp as preset</button>
+                    </div>
+                    {rampPresets.length > 0 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {rampPresets.map((p) => (
+                          <span key={p.id} className="inline-flex items-center gap-1 rounded-lg border border-ink-border bg-ink-panel px-2 py-1 text-xs text-white">
+                            <button type="button" onClick={() => applyRampPreset(p.id)} className="hover:text-brand-light">{p.name}</button>
+                            <button type="button" onClick={() => deleteRampPresetById(p.id)} aria-label={`Delete ramp preset ${p.name}`} className="text-[var(--color-text-muted)] hover:text-red-300"><X className="h-3.5 w-3.5" /></button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2 border-t border-ink-border pt-2">
+                      <button type="button" onClick={() => void runSpeakerZoom()} disabled={speakerZoomBusy} className="btn-ghost disabled:opacity-40">
+                        {speakerZoomBusy ? 'Measuring…' : 'Auto-zoom on speaker change'}
+                      </button>
+                      <span className="text-xs text-[var(--color-text-muted)]">Energy-based punch-in on loud moments — not face detection.</span>
+                    </div>
+                    {speakerZoomNote ? <p className="text-xs text-[var(--color-text-muted)]">{speakerZoomNote}</p> : null}
+                  </div>
                   {/* Round 4 — manual crop + fine rotate (item 4). */}
                   {isFrozenSegment(selectedSegment) ? null : (
                     <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
@@ -6757,6 +8860,23 @@ export function EditorPage() {
                             ))}
                           </span>
                         </div>
+                        {/* Round 5 — background replacement image (item 8). */}
+                        {(selectedSegment.bgMode ?? 'cutout') === 'cutout' ? (
+                          <div className="space-y-2">
+                            <span className="text-xs text-[var(--color-text-muted)]">Background image (behind the cutout person)</span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button type="button" onClick={() => pickSegBgImage(selectedSegment.id)} className="btn-ghost">
+                                <ImageIcon className="h-4 w-4" /> {selectedSegment.bgImageId ? 'Change background image' : 'Choose background image'}
+                              </button>
+                              {selectedSegment.bgImageId ? (
+                                <button type="button" onClick={clearSegBgImage} className="text-xs text-red-300">Remove</button>
+                              ) : null}
+                            </div>
+                            <p className="text-xs text-[var(--color-text-muted)]">
+                              {selectedSegment.bgImageId ? 'Image set — it shows behind the person in preview and export.' : 'No image — the cutout background stays black.'}
+                            </p>
+                          </div>
+                        ) : null}
                         {(selectedSegment.bgMode ?? 'cutout') === 'color' ? (
                           <label className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
                             Background colour
@@ -6783,6 +8903,40 @@ export function EditorPage() {
                       {formatDuration(selectedSegment.sourceEnd)} of the source video.
                     </p>
                   )}
+                  {/* Round 5 — clip note (47), clip info (46), nested (11). */}
+                  <label className="block">
+                    <span className="text-xs text-[var(--color-text-muted)]">Clip note — shows as an amber marker on the timeline</span>
+                    <input type="text" value={selectedSegment.note ?? ''}
+                      onChange={(e) => patchSelectedSegment({ note: e.target.value })}
+                      placeholder="e.g. keep this take, fix the audio here…"
+                      aria-label="Clip note" className="mt-1 w-full field" />
+                  </label>
+                  <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-white">Clip info</span>
+                      <button type="button" onClick={() => void probeClip()} disabled={probeBusy} className="btn-ghost disabled:opacity-40">
+                        {probeBusy ? 'Probing…' : clipProbe ? 'Re-probe' : 'Probe source file'}
+                      </button>
+                      <button type="button" onClick={makeNested} className="btn-ghost">Make nested</button>
+                      {selectedSegment.nested ? (
+                        <>
+                          <button type="button" onClick={() => setNestedViewId(selectedSegment.id)} className="btn-ghost">Edit nested</button>
+                          <button type="button" onClick={() => unnestSegment(selectedSegment.id)} className="btn-ghost">Flatten</button>
+                        </>
+                      ) : null}
+                    </div>
+                    {clipProbe ? (
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        {clipProbe.width}×{clipProbe.height} · {clipProbe.durationSeconds != null ? formatDuration(clipProbe.durationSeconds) : 'unknown length'} · {clipProbe.codec ?? 'unknown codec'} · {formatBytes(clipProbe.fileSizeBytes)} · {clipProbe.fps != null ? `${clipProbe.fps} fps` : 'fps unknown'}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-[var(--color-text-muted)]">Source resolution, duration, codec, file size and measured frame rate. Frame rate is shown only when it can be measured — otherwise “unknown”.</p>
+                    )}
+                    {probeNote ? <p className="text-xs text-amber-200">{probeNote}</p> : null}
+                    {selectedSegment.nested ? (
+                      <p className="text-xs text-[var(--color-text-muted)]">This piece is a nested sequence ({selectedSegment.nested.segments.length} piece{selectedSegment.nested.segments.length === 1 ? '' : 's'} inside). Double-click it on the timeline, or use “Edit nested”.</p>
+                    ) : null}
+                  </div>
                 </div>
               ) : (
                 <p className="text-sm text-[var(--color-text-muted)]">
@@ -6790,6 +8944,68 @@ export function EditorPage() {
                   flip, duplicate or delete it.
                 </p>
                 )}
+                {/* Round 5 — import from link (item 58). */}
+                <div className="mt-4 space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Import from link</span>
+                  <div className="flex flex-wrap gap-2">
+                    <input type="url" value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)}
+                      placeholder="https://example.com/video.mp4" aria-label="Direct MP4 link"
+                      className="min-w-0 flex-1 field" />
+                    <button type="button" onClick={() => void importFromLink()} disabled={linkBusy || !linkUrl.trim()} className="rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40">
+                      {linkBusy ? 'Fetching…' : 'Import'}
+                    </button>
+                  </div>
+                  {linkNote ? <p className="text-xs text-[var(--color-text-muted)]">{linkNote}</p> : null}
+                  <p className="text-xs text-[var(--color-text-muted)]">Direct MP4 links only, and only when the server allows cross-origin downloads (CORS). No YouTube / TikTok / Instagram links — those are the Clipper worker's job.</p>
+                </div>
+                {/* Round 5 — project file, sharing, versions, starters (items 26–30). */}
+                <div className="mt-4 space-y-3 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Project file & sharing</span>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={downloadProject} className="btn-ghost"><Download className="h-4 w-4" /> Download project file</button>
+                    <button type="button" onClick={() => projectImportRef.current?.click()} className="btn-ghost"><Upload className="h-4 w-4" /> Import project file</button>
+                    <button type="button" onClick={() => void shareProject()} className="btn-ghost"><Copy className="h-4 w-4" /> Share (copy summary)</button>
+                  </div>
+                  <p className="text-xs text-[var(--color-text-muted)]">Sharing is file-based: download the .json project file and send it — the recipient imports it and re-selects the source video. There is no server, so nothing is uploaded.</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button"
+                      onClick={() => {
+                        const next = !versionsOpen
+                        setVersionsOpen(next)
+                        if (next && projectId) setProjectVersions(listProjectVersions(projectId))
+                      }}
+                      aria-pressed={versionsOpen} className="btn-ghost">
+                      Version history ({projectVersions.length})
+                    </button>
+                    {autosaveAt ? <span className="text-xs text-[var(--color-text-muted)]">Last autosave {formatProjectTimestamp(autosaveAt)}</span> : null}
+                  </div>
+                  {versionsOpen ? (
+                    projectVersions.length === 0 ? (
+                      <p className="text-xs text-[var(--color-text-muted)]">No versions yet — autosave keeps a snapshot a few seconds after each change.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {projectVersions.map((v) => (
+                          <li key={v.id} className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                            <span className="min-w-0 flex-1 truncate text-white">{v.label ?? 'Version'} · {formatProjectTimestamp(v.savedAt)}</span>
+                            <button type="button" onClick={() => restoreVersion(v.id)} className="shrink-0 text-brand-light hover:text-white">Restore</button>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : null}
+                  <div>
+                    <span className="text-xs text-[var(--color-text-muted)]">New from starter</span>
+                    <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Project starter">
+                      {PROJECT_STARTERS.map((s) => (
+                        <button key={s.id} type="button" onClick={() => newFromStarter(s.id)} title={s.blurb}
+                          className="rounded-lg border border-ink-border bg-ink-panel px-3 py-1.5 text-xs font-semibold text-white hover:border-brand/60">
+                          {s.label}
+                        </button>
+                      ))}
+                    </span>
+                    <p className="mt-1 text-xs text-[var(--color-text-muted)]">Starts a fresh edit from the starter (intro / outro / vlog / promo) on the same video.</p>
+                  </div>
+                </div>
                 {/* Round 4 — whole-video tools (items 18, 19, 20, 28, 65). */}
                 <div className="mt-4 space-y-4">
                   <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
@@ -7386,6 +9602,41 @@ export function EditorPage() {
                               Duck under voiceover — drop this track&apos;s volume while a
                               voiceover or detached-audio track is sounding
                             </label>
+                            {/* Round 5 — crossfade (item 16) + SFX pitch/speed (item 16). */}
+                            {m.kind !== 'sfx' ? (
+                              <label className="mt-2 block">
+                                <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                                  <span>Crossfade into next track</span>
+                                  <span className="text-white tabular-nums">{(m.crossfadeSeconds ?? 0).toFixed(1)}s</span>
+                                </span>
+                                <input type="range" min={0} max={5} step={0.1} value={m.crossfadeSeconds ?? 0}
+                                  onChange={(e) => patchMusicTrack(m.id, { crossfadeSeconds: Number(e.target.value) })}
+                                  aria-label={`Crossfade for ${m.name}`} className="mt-1 w-full accent-[#7C3AED]" />
+                              </label>
+                            ) : null}
+                            {m.kind === 'sfx' ? (
+                              <>
+                                <label className="mt-2 block">
+                                  <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                                    <span>SFX speed</span>
+                                    <span className="text-white tabular-nums">{(m.sfxRate ?? 1).toFixed(2)}×</span>
+                                  </span>
+                                  <input type="range" min={0.5} max={2} step={0.05} value={m.sfxRate ?? 1}
+                                    onChange={(e) => patchMusicTrack(m.id, { sfxRate: Number(e.target.value) })}
+                                    aria-label={`SFX speed for ${m.name}`} className="mt-1 w-full accent-[#7C3AED]" />
+                                </label>
+                                <label className="mt-2 block">
+                                  <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                                    <span>SFX pitch</span>
+                                    <span className="text-white tabular-nums">{m.sfxPitch ?? 0 > 0 ? '+' : ''}{m.sfxPitch ?? 0} semitones</span>
+                                  </span>
+                                  <input type="range" min={-12} max={12} step={1} value={m.sfxPitch ?? 0}
+                                    onChange={(e) => patchMusicTrack(m.id, { sfxPitch: Number(e.target.value) })}
+                                    aria-label={`SFX pitch for ${m.name}`} className="mt-1 w-full accent-[#7C3AED]" />
+                                </label>
+                                <p className="mt-1 text-xs text-[var(--color-text-muted)]">Pitch is folded into the playback rate, so the SFX stays in sync with the timeline.</p>
+                              </>
+                            ) : null}
                             <label className="mt-2 block">
                               <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
                                 <span>Speed</span>
@@ -7914,6 +10165,23 @@ export function EditorPage() {
                           {ttsBusy ? 'Generating…' : 'Generate speech'}
                         </button>
                       </div>
+                      {(ttsVoices ?? []).length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {ttsVoices!.map((v) => (
+                            <button
+                              key={v}
+                              type="button"
+                              onClick={() => void previewTtsVoice(v)}
+                              disabled={ttsPreviewBusy != null || ttsNotConfigured}
+                              title={ttsNotConfigured ? 'Voice preview needs the Gemini key' : `Preview voice ${v}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-ink-border bg-ink-panel px-2 py-1 text-xs text-white disabled:opacity-40"
+                            >
+                              <Play className="h-3.5 w-3.5" /> {ttsPreviewBusy === v ? 'Playing…' : v}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      {ttsPreviewNote ? <p className="text-xs text-[var(--color-text-muted)]">{ttsPreviewNote}</p> : null}
                       {ttsNotConfigured ? (
                         <p className="text-xs text-amber-200">
                           Text-to-speech needs the Gemini key — add it in the server settings
@@ -7937,6 +10205,76 @@ export function EditorPage() {
                       {ttsNote ? (
                         <p className="text-xs text-[var(--color-text-muted)]">{ttsNote}</p>
                       ) : null}
+                    </div>
+                    {/* Round 5 — text effects (items 9, 33): neon / long shadow / gradient fill / 3D. */}
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">Text effect</span>
+                      <span className="flex flex-wrap gap-1" role="group" aria-label="Text effect">
+                        {TEXT_EFFECTS.map((e) => (
+                          <button
+                            key={e.id}
+                            type="button"
+                            onClick={() => patchSelectedText({ textEffect: e.id })}
+                            aria-pressed={(selectedText.textEffect ?? 'none') === e.id}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                              (selectedText.textEffect ?? 'none') === e.id
+                                ? 'bg-brand text-white'
+                                : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                            }`}
+                          >
+                            {e.label}
+                          </button>
+                        ))}
+                      </span>
+                      {selectedText.textEffect === '3d' ? (
+                        <ColorSlider
+                          label="Extrusion depth"
+                          value={selectedText.extrudeDepth ?? 4}
+                          min={0}
+                          max={24}
+                          step={1}
+                          display={`${selectedText.extrudeDepth ?? 4}px`}
+                          onChange={(v) => patchSelectedText({ extrudeDepth: v })}
+                        />
+                      ) : null}
+                      {selectedText.style === 'outline' || selectedText.textEffect === 'gradient-fill' ? (
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                            Outline / gradient from
+                            <input type="color" value={selectedText.outlineGradient?.from ?? '#ffffff'}
+                              onChange={(e) => patchSelectedText({ outlineGradient: { from: e.target.value, to: selectedText.outlineGradient?.to ?? '#ffffff' } })}
+                              aria-label="Outline gradient from colour" className="h-8 w-10 cursor-pointer rounded border border-ink-border bg-transparent" />
+                          </label>
+                          <label className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                            to
+                            <input type="color" value={selectedText.outlineGradient?.to ?? '#ffffff'}
+                              onChange={(e) => patchSelectedText({ outlineGradient: { from: selectedText.outlineGradient?.from ?? '#ffffff', to: e.target.value } })}
+                              aria-label="Outline gradient to colour" className="h-8 w-10 cursor-pointer rounded border border-ink-border bg-transparent" />
+                          </label>
+                        </div>
+                      ) : null}
+                      <p className="text-xs text-[var(--color-text-muted)]">The preview mirrors the export: neon glows, the long shadow steps and the 3D stack render the same way. The gradient fill uses both colours; an outline stroke uses the first colour in the preview and the full gradient in the export.</p>
+                    </div>
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">Motion tracking</span>
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        Attach this overlay to a moving point: turn on picking, then click the
+                        point on the preview. Keyframes are pre-computed on a downscaled proxy.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setTrackPickMode((v) => !v)}
+                        disabled={trackingBusy}
+                        aria-pressed={trackPickMode}
+                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40 ${
+                          trackPickMode ? 'bg-brand' : 'border border-ink-border bg-ink-panel2'
+                        }`}
+                      >
+                        <Crosshair className="h-4 w-4" />
+                        {trackingBusy ? 'Tracking…' : trackPickMode ? 'Click a point on the preview…' : 'Track motion'}
+                      </button>
+                      <p className="text-xs text-[var(--color-text-muted)]">{TRACKING_HONEST_NOTE}</p>
+                      {trackingNote ? <p className="text-xs text-[var(--color-text-muted)]">{trackingNote}</p> : null}
                     </div>
                     <MaskPicker
                       value={selectedText.mask ?? 'none'}
@@ -8181,6 +10519,45 @@ export function EditorPage() {
                           </button>
                         ))}
                       </span>
+                    </div>
+                    {/* Round 5 — sticker follows text (item 34) + motion tracking (item 1). */}
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">Follow text</span>
+                      <select
+                        value={selectedSticker.followTextId ?? ''}
+                        onChange={(e) => patchSelectedSticker({ followTextId: e.target.value || null })}
+                        aria-label="Sticker follows text overlay"
+                        className="field w-full"
+                      >
+                        <option value="">Don&apos;t follow any text</option>
+                        {edit.texts.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.text.length > 40 ? `${t.text.slice(0, 40)}…` : t.text}
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-xs text-[var(--color-text-muted)]">The sticker rides on the chosen text overlay&apos;s position in preview and export.</p>
+                    </div>
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">Motion tracking</span>
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        Attach this overlay to a moving point: turn on picking, then click the
+                        point on the preview. Keyframes are pre-computed on a downscaled proxy.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setTrackPickMode((v) => !v)}
+                        disabled={trackingBusy}
+                        aria-pressed={trackPickMode}
+                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40 ${
+                          trackPickMode ? 'bg-brand' : 'border border-ink-border bg-ink-panel2'
+                        }`}
+                      >
+                        <Crosshair className="h-4 w-4" />
+                        {trackingBusy ? 'Tracking…' : trackPickMode ? 'Click a point on the preview…' : 'Track motion'}
+                      </button>
+                      <p className="text-xs text-[var(--color-text-muted)]">{TRACKING_HONEST_NOTE}</p>
+                      {trackingNote ? <p className="text-xs text-[var(--color-text-muted)]">{trackingNote}</p> : null}
                     </div>
                     <MaskPicker
                       value={selectedSticker.mask ?? 'none'}
@@ -8671,6 +11048,74 @@ export function EditorPage() {
                         </p>
                       )}
                     </div>
+                    {/* Round 5 — PIP presets + border/shadow (item 55). */}
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">PIP preset</span>
+                      <span className="flex flex-wrap gap-1" role="group" aria-label="PIP preset">
+                        {PIP_PRESETS.map((p) => (
+                          <button key={p.id} type="button" onClick={() => patchSelectedPip(applyPipPreset(selectedPipAny, p.id))}
+                            className="rounded-lg border border-ink-border bg-ink-panel px-3 py-1.5 text-xs font-semibold text-white hover:border-brand/60">
+                            {p.label}
+                          </button>
+                        ))}
+                      </span>
+                      <ColorSlider label="Border width" value={selectedPipAny.borderWidth ?? 0} min={0} max={12} step={1}
+                        display={`${selectedPipAny.borderWidth ?? 0}px`} onChange={(v) => patchSelectedPip({ borderWidth: v })} />
+                      <label className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                        Border colour
+                        <input type="color" value={selectedPipAny.borderColor ?? '#ffffff'}
+                          onChange={(e) => patchSelectedPip({ borderColor: e.target.value })}
+                          aria-label="PIP border colour" className="h-8 w-10 cursor-pointer rounded border border-ink-border bg-transparent" />
+                      </label>
+                      <ColorSlider label="Shadow" value={selectedPipAny.shadow ?? 0} min={0} max={1} step={0.05}
+                        display={`${Math.round((selectedPipAny.shadow ?? 0) * 100)}%`} onChange={(v) => patchSelectedPip({ shadow: v })} />
+                    </div>
+                    {/* Round 5 — multi-cam (item 12). */}
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">Multi-cam</span>
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        Angle A is the main source{project?.fileName ? ` (${project.fileName})` : ''}; angle B is a second camera file of the same timeline.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button type="button" onClick={() => camInputRef.current?.click()} className="btn-ghost">
+                          <Upload className="h-4 w-4" /> {edit.camAngles?.bFileId ? 'Change angle B file' : 'Add angle B file'}
+                        </button>
+                        {edit.camAngles?.bFileId ? (
+                          <button type="button" onClick={() => { const id = edit.camAngles?.bFileId; if (id) { setCamFiles((prev) => { const n = new Map(prev); n.delete(id); return n }); setCamUrls((prev) => { const n = new Map(prev); n.delete(id); return n }) } patchEdit((prev) => ({ ...prev, camAngles: { ...(prev.camAngles ?? { switches: [] }), bFileId: undefined } })) }} className="text-xs text-red-300">Remove B</button>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" onClick={() => switchAngle('a')} className="btn-ghost">Switch to A at playhead</button>
+                        <button type="button" onClick={() => switchAngle('b')} disabled={!edit.camAngles?.bFileId} className="btn-ghost disabled:opacity-40">Switch to B at playhead</button>
+                        <span className="text-xs text-[var(--color-text-muted)]">Current angle at playhead: {camAngleAt(edit, playhead).toUpperCase()}</span>
+                      </div>
+                      <p className="text-xs text-[var(--color-text-muted)]">Audio always comes from angle A, in preview and export.</p>
+                    </div>
+                    {/* Round 5 — motion tracking (item 1): PIP overlays carry
+                      position keyframes, so they track like text/stickers —
+                      the tracked point becomes the centre of the frame. */}
+                    <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                      <span className="text-xs font-medium text-white">Motion tracking</span>
+                      <p className="text-xs text-[var(--color-text-muted)]">
+                        Attach this overlay to a moving point: turn on picking, then click the
+                        point on the preview. The frame follows the point with its centre.
+                        Keyframes are pre-computed on a downscaled proxy.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setTrackPickMode((v) => !v)}
+                        disabled={trackingBusy}
+                        aria-pressed={trackPickMode}
+                        className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40 ${
+                          trackPickMode ? 'bg-brand' : 'border border-ink-border bg-ink-panel2'
+                        }`}
+                      >
+                        <Crosshair className="h-4 w-4" />
+                        {trackingBusy ? 'Tracking…' : trackPickMode ? 'Click a point on the preview…' : 'Track motion'}
+                      </button>
+                      <p className="text-xs text-[var(--color-text-muted)]">{TRACKING_HONEST_NOTE}</p>
+                      {trackingNote ? <p className="text-xs text-[var(--color-text-muted)]">{trackingNote}</p> : null}
+                    </div>
                     <MaskPicker
                       value={selectedPipAny.mask ?? 'none'}
                       onChange={(mask) => patchSelectedPip({ mask })}
@@ -8865,6 +11310,35 @@ export function EditorPage() {
                     </p>
                   )}
                 </div>
+                {/* Round 5 — per-face reframe (item 10) + safe-area presets (item 56). */}
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Reframe with face tracking</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={() => void runFacePan()} disabled={!selectedSegment || facePanBusy} className="btn-ghost disabled:opacity-40">
+                      {facePanBusy ? 'Scanning…' : 'Reframe selected piece on the face'}
+                    </button>
+                    <span className="text-xs text-[var(--color-text-muted)]">Needs a selected piece and a target ratio other than Original.</span>
+                  </div>
+                  {facePanNote ? <p className="text-xs text-[var(--color-text-muted)]">{facePanNote}</p> : null}
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Safe-area guides</span>
+                  <span className="flex flex-wrap gap-1" role="group" aria-label="Safe-area preset">
+                    {(['tiktok', 'instagram', 'youtube'] as const).map((p) => (
+                      <button key={p} type="button"
+                        onClick={() => patchEdit((prev) => ({ ...prev, safeAreaPreset: p }))}
+                        aria-pressed={(edit.safeAreaPreset ?? 'tiktok') === p}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                          (edit.safeAreaPreset ?? 'tiktok') === p
+                            ? 'bg-brand text-white'
+                            : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                        }`}>
+                        {SAFE_AREA_PRESETS[p].label}
+                      </button>
+                    ))}
+                  </span>
+                  <p className="text-xs text-[var(--color-text-muted)]">Guides show on the preview only — they are never exported.</p>
+                </div>
               </div>
             )}
 
@@ -8948,6 +11422,57 @@ export function EditorPage() {
                     Tap a video piece on the timeline first, then pick its incoming transition.
                   </p>
                 )}
+                {/* Round 5 — presets store (items 13, 59). */}
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Saved transition presets</span>
+                  {effectPresets.filter((p) => p.transition).length === 0 ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">No saved transition presets yet — set a transition on the selected piece and save it below.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {effectPresets.filter((p) => p.transition).map((p) => (
+                        <span key={p.id} className="inline-flex items-center gap-1 rounded-lg border border-ink-border bg-ink-panel px-2 py-1 text-xs text-white">
+                          <button type="button" onClick={() => applyEffectPreset(p.id)} className="hover:text-brand-light">{p.name}</button>
+                          <button type="button" onClick={() => deleteEffectPresetById(p.id)} aria-label={`Delete preset ${p.name}`} className="text-[var(--color-text-muted)] hover:text-red-300"><X className="h-3.5 w-3.5" /></button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-ink-border pt-2">
+                    <input type="text" value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name" aria-label="Preset name" className="field w-40 py-1.5 text-xs" />
+                    <button type="button" onClick={saveCurrentAsEffectPreset} disabled={!selectedSegment?.transition} className="btn-ghost disabled:opacity-40">Save current transition as preset</button>
+                  </div>
+                </div>
+                {/* Round 5 — beat-synced transitions (item 38). */}
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Beat-synced transitions</span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Split the video at every detected beat and put the chosen transition on each
+                    new piece. Detect beats on a music track first (Audio tab).
+                  </p>
+                  <span className="flex flex-wrap gap-1" role="group" aria-label="Beat transition type">
+                    {TRANSITIONS.filter((t) => t.id !== 'none').map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setBeatTransitionType(t.id)}
+                        aria-pressed={beatTransitionType === t.id}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                          beatTransitionType === t.id
+                            ? 'bg-brand text-white'
+                            : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </span>
+                  <div>
+                    <button type="button" onClick={placeBeatTransitions} className="btn-ghost">
+                      Place transitions on beats
+                    </button>
+                  </div>
+                  {beatNote ? <p className="text-xs text-[var(--color-text-muted)]">{beatNote}</p> : null}
+                </div>
               </div>
             )}
 
@@ -8996,6 +11521,26 @@ export function EditorPage() {
                     Tap a video piece on the timeline first, then pick a filter for it.
                   </p>
                 )}
+                {/* Round 5 — presets store (items 13, 59). */}
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Saved filter presets</span>
+                  {effectPresets.filter((p) => p.filter).length === 0 ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">No saved filter presets yet — set a filter on the selected piece and save it below.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {effectPresets.filter((p) => p.filter).map((p) => (
+                        <span key={p.id} className="inline-flex items-center gap-1 rounded-lg border border-ink-border bg-ink-panel px-2 py-1 text-xs text-white">
+                          <button type="button" onClick={() => applyEffectPreset(p.id)} className="hover:text-brand-light">{p.name}</button>
+                          <button type="button" onClick={() => deleteEffectPresetById(p.id)} aria-label={`Delete preset ${p.name}`} className="text-[var(--color-text-muted)] hover:text-red-300"><X className="h-3.5 w-3.5" /></button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-ink-border pt-2">
+                    <input type="text" value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Preset name" aria-label="Preset name" className="field w-40 py-1.5 text-xs" />
+                    <button type="button" onClick={saveCurrentAsEffectPreset} disabled={!selectedSegment?.filter} className="btn-ghost disabled:opacity-40">Save current filter as preset</button>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -9110,6 +11655,46 @@ export function EditorPage() {
                       needed. Needs captions first.
                     </p>
                   )}
+                </div>
+                {/* Round 5 — word-level caption timing (item 7). */}
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Word timing — click a word to select it</span>
+                  {(() => {
+                    const segs = captionSegmentsFromOverlays()
+                    if (segs.length === 0) {
+                      return <p className="text-xs text-[var(--color-text-muted)]">No captions yet — run Auto captions first.</p>
+                    }
+                    return (
+                      <div className="space-y-2">
+                        {segs.map((seg, si) => {
+                          const overlayId = captionOverlaysSorted()[si]?.id ?? ''
+                          return (
+                          <div key={si} className="space-y-1 rounded-lg border border-ink-border bg-ink-panel p-2">
+                            <span className="text-xs text-[var(--color-text-muted)]">Caption {si + 1} · {formatDuration(seg.start)} – {formatDuration(seg.end)}</span>
+                            <div className="flex flex-wrap gap-1">
+                              {(seg.words ?? []).map((w, wi) => {
+                                const sel = capWordSel?.overlayId === overlayId && capWordSel.wordIndex === wi
+                                return (
+                                  <button key={wi} type="button" onClick={() => setCapWordSel({ overlayId, wordIndex: wi })}
+                                    className={`rounded-lg px-2 py-1 text-xs ${sel ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel2 text-white'}`}>
+                                    {w.text} <span className="opacity-70 tabular-nums">{w.start.toFixed(2)}s</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                          )
+                        })}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" onClick={() => nudgeSelectedCaptionWord(-0.1)} disabled={!capWordSel} className="btn-ghost disabled:opacity-40">−0.1s</button>
+                          <button type="button" onClick={() => nudgeSelectedCaptionWord(0.1)} disabled={!capWordSel} className="btn-ghost disabled:opacity-40">+0.1s</button>
+                          <button type="button" onClick={splitSelectedCaptionWord} disabled={!capWordSel} className="btn-ghost disabled:opacity-40">Split word</button>
+                          <button type="button" onClick={mergeSelectedCaptionWord} disabled={!capWordSel} className="btn-ghost disabled:opacity-40">Merge with next</button>
+                        </div>
+                        <p className="text-xs text-[var(--color-text-muted)]">Nudge moves the selected word&apos;s start by 0.1 s; split divides it in two; merge joins it with the next word. The export uses the same timings.</p>
+                      </div>
+                    )
+                  })()}
                 </div>
               </div>
             )}
@@ -9231,6 +11816,528 @@ export function EditorPage() {
                   Safe-zone guides — show the TikTok safe area on the preview (never in the
                   export)
                 </label>
+              </div>
+            )}
+
+            {tool === 'ai' && (
+              <div className="space-y-4">
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Auto Edit — one tap</span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Cuts silences, places transitions on the detected beats, re-adds the
+                    captions and centre-reframes every piece. Each step only runs when its
+                    input exists — the note below says which steps ran.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void runAutoEdit()}
+                    disabled={autoEditBusy || !project}
+                    className="inline-flex items-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-medium text-white disabled:opacity-40"
+                  >
+                    <Wand2 className="h-4 w-4" /> {autoEditBusy ? 'Auto-editing…' : 'Auto Edit'}
+                  </button>
+                  {autoEditNote ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">{autoEditNote}</p>
+                  ) : null}
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Transcript editor</span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Words from the auto captions — tap words to select them, then cut them
+                    out of the video. Run Auto captions (Captions tab) first if this list is
+                    empty.
+                  </p>
+                  {(() => {
+                    const words = transcriptWords(captionSegmentsFromOverlays())
+                    const fillers = words.filter((w) => findFillerWords(captionSegmentsFromOverlays()).some((f) => f.key === w.key))
+                    if (words.length === 0) {
+                      return <p className="text-xs text-[var(--color-text-muted)]">No transcript yet — no captions on the timeline.</p>
+                    }
+                    return (
+                      <>
+                        <div className="flex max-h-44 flex-wrap gap-1 overflow-y-auto">
+                          {words.map((w) => {
+                            const selected = transcriptSel.has(w.key)
+                            const isFiller = fillers.some((f) => f.key === w.key)
+                            return (
+                              <button
+                                key={w.key}
+                                type="button"
+                                onClick={() =>
+                                  setTranscriptSel((prev) => {
+                                    const next = new Set(prev)
+                                    if (next.has(w.key)) next.delete(w.key)
+                                    else next.add(w.key)
+                                    return next
+                                  })
+                                }
+                                title={`${formatDuration(w.start)} – ${formatDuration(w.end)}${isFiller ? ' · filler word' : ''}`}
+                                aria-pressed={selected}
+                                className={`rounded-lg px-2 py-1 text-xs ${selected ? 'bg-brand text-white' : isFiller ? 'border border-amber-400/60 bg-amber-400/10 text-amber-200' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}
+                              >
+                                {w.text}
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => cutTranscriptWords(transcriptSel)}
+                            disabled={transcriptSel.size === 0}
+                            className="rounded-xl bg-brand px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+                          >
+                            Cut {transcriptSel.size > 0 ? `${transcriptSel.size} selected word${transcriptSel.size === 1 ? '' : 's'}` : 'selected words'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTranscriptSel(new Set(findFillerWords(captionSegmentsFromOverlays()).map((w) => w.key)))
+                            }
+                            disabled={fillers.length === 0}
+                            className="btn-ghost disabled:opacity-40"
+                          >
+                            Select filler words ({fillers.length})
+                          </button>
+                          <button type="button" onClick={() => setTranscriptSel(new Set())} className="btn-ghost">
+                            Clear selection
+                          </button>
+                        </div>
+                      </>
+                    )
+                  })()}
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Filler-word removal</span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Finds um / uh / er / erm / hmm / ah / like / “you know” in the captions and
+                    cuts them out in one tap.
+                  </p>
+                  <button type="button" onClick={removeFillerWords} className="rounded-xl bg-brand px-4 py-2 text-sm font-medium text-white">
+                    Remove all filler words
+                  </button>
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Silence highlights</span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Shows silences as amber bands on the video track. Times are source times —
+                    after cuts they may sit a little off.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => void loadSilenceHighlights()} disabled={silenceHlBusy} className="btn-ghost disabled:opacity-40">
+                      {silenceHlBusy ? 'Listening…' : silenceHl ? 'Refresh silences' : 'Show silences on timeline'}
+                    </button>
+                    {silenceHl ? (
+                      <button type="button" onClick={() => setSilenceHl(null)} className="btn-ghost">
+                        Hide
+                      </button>
+                    ) : null}
+                  </div>
+                  {silenceHl && silenceHl.length > 0 ? (
+                    <ul className="space-y-1">
+                      {silenceHl.map((r, i) => (
+                        <li key={i} className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                          <span className="min-w-0 flex-1 truncate text-white">{r.label} · {formatDuration(r.start)} – {formatDuration(r.end)}</span>
+                          <button type="button" onClick={() => cutSilenceHighlight(r.start, r.end)} className="shrink-0 text-red-300 hover:text-red-200">
+                            Cut
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : silenceHl ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">No silences of 0.5 s or longer found.</p>
+                  ) : null}
+                </div>
+              </div>
+            )}
+
+            {tool === 'mask' && (
+              <div className="space-y-4">
+                <p className="text-sm text-[var(--color-text-muted)]">
+                  Freeform polygon mask — click the preview to add points, drag them in the
+                  list below, feather the edge, invert it, or keyframe the shape at the
+                  playhead.
+                </p>
+                <div>
+                  <span className="text-xs text-[var(--color-text-muted)]">Mask target</span>
+                  <span className="mt-2 flex flex-wrap gap-1" role="group" aria-label="Mask target">
+                    {(
+                      [
+                        { id: 'segment', label: 'Video piece', ready: !!selectedSegment },
+                        { id: 'text', label: 'Text', ready: !!selectedText },
+                        { id: 'sticker', label: 'Sticker', ready: !!selectedSticker },
+                        { id: 'pip', label: 'PIP', ready: !!selectedPipAny },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setMaskTarget(m.id)}
+                        disabled={!m.ready}
+                        aria-pressed={maskTarget === m.id}
+                        title={m.ready ? undefined : `Select a ${m.label.toLowerCase()} first`}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+                          maskTarget === m.id
+                            ? 'bg-brand text-white'
+                            : 'border border-ink-border bg-ink-panel2 text-[var(--color-text-muted)]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+                {(() => {
+                  const mask = maskForTarget()
+                  const targetReady =
+                    (maskTarget === 'segment' && !!selectedSegment) ||
+                    (maskTarget === 'text' && !!selectedText) ||
+                    (maskTarget === 'sticker' && !!selectedSticker) ||
+                    (maskTarget === 'pip' && !!selectedPipAny)
+                  if (!targetReady) {
+                    return <p className="text-sm text-[var(--color-text-muted)]">Select a video piece, text, sticker or PIP overlay first — the mask edits that item.</p>
+                  }
+                  const points = mask?.points ?? []
+                  return (
+                    <>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setMaskPickMode((v) => !v)}
+                          aria-pressed={maskPickMode}
+                          className={`rounded-xl px-4 py-2.5 text-sm font-medium ${maskPickMode ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel2 text-white'}`}
+                        >
+                          <Crosshair className="h-4 w-4" /> {maskPickMode ? 'Click the preview to add points (on)' : 'Pick points on preview'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => patchMask({ ...(mask ?? DEFAULT_ADVANCED_MASK), points: DEFAULT_ADVANCED_MASK.points })}
+                          className="btn-ghost"
+                        >
+                          Reset to rectangle
+                        </button>
+                        <button type="button" onClick={() => patchMask(null)} disabled={!mask} className="btn-ghost disabled:opacity-40">
+                          Clear mask
+                        </button>
+                      </div>
+                      {points.length > 0 ? (
+                        <ul className="space-y-1">
+                          {points.map((p, i) => (
+                            <li key={i} className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                              <span className="w-14 shrink-0 text-white">Point {i + 1}</span>
+                              <label className="flex items-center gap-1">x
+                                <input type="number" min={0} max={1} step={0.01} value={p.x}
+                                  onChange={(e) => patchMask({ ...(mask ?? DEFAULT_ADVANCED_MASK), points: points.map((q, j) => (j === i ? { ...q, x: Math.max(0, Math.min(1, Number(e.target.value))) } : q)) })}
+                                  aria-label={`Mask point ${i + 1} x`} className="field w-20 py-1" />
+                              </label>
+                              <label className="flex items-center gap-1">y
+                                <input type="number" min={0} max={1} step={0.01} value={p.y}
+                                  onChange={(e) => patchMask({ ...(mask ?? DEFAULT_ADVANCED_MASK), points: points.map((q, j) => (j === i ? { ...q, y: Math.max(0, Math.min(1, Number(e.target.value))) } : q)) })}
+                                  aria-label={`Mask point ${i + 1} y`} className="field w-20 py-1" />
+                              </label>
+                              <button type="button" onClick={() => patchMask({ ...(mask ?? DEFAULT_ADVANCED_MASK), points: points.filter((_, j) => j !== i) })} disabled={points.length <= 3} aria-label={`Delete mask point ${i + 1}`} className="text-red-300 hover:text-red-200 disabled:opacity-40">
+                                <X className="h-4 w-4" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-xs text-[var(--color-text-muted)]">No mask yet — turn on “Pick points on preview” and click at least 3 points, or use “Reset to rectangle”.</p>
+                      )}
+                      <label className="block">
+                        <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                          <span>Feather (soft edge)</span>
+                          <span className="text-white tabular-nums">{Math.round(mask?.feather ?? 0)} px</span>
+                        </span>
+                        <input type="range" min={0} max={40} step={1} value={mask?.feather ?? 0}
+                          onChange={(e) => patchMask({ ...(mask ?? DEFAULT_ADVANCED_MASK), feather: Number(e.target.value) })}
+                          aria-label="Mask feather" className="mt-1 w-full accent-[#7C3AED]" />
+                      </label>
+                      <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                        <input type="checkbox" checked={mask?.invert ?? false}
+                          onChange={(e) => patchMask({ ...(mask ?? DEFAULT_ADVANCED_MASK), invert: e.target.checked })}
+                          className="accent-[#7C3AED]" />
+                        Invert — mask everything outside the polygon instead
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button type="button" onClick={addMaskKeyframe} disabled={!mask || mask.points.length < 3} className="btn-ghost disabled:opacity-40">
+                          Add position keyframe at playhead
+                        </button>
+                        <span className="text-xs text-[var(--color-text-muted)]">
+                          {(mask?.keyframes ?? []).length} keyframe{(mask?.keyframes ?? []).length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      {maskTarget !== 'segment' ? (
+                        <p className="text-xs text-amber-200">
+                          Freeform masks on text, stickers and PIP apply in the export — the
+                          preview shows them only on video pieces.
+                        </p>
+                      ) : null}
+                    </>
+                  )
+                })()}
+              </div>
+            )}
+
+            {tool === 'audiomix' && (
+              <div className="space-y-4">
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-white">Per-track mix</span>
+                    <button type="button" onClick={enableMeters} disabled={metersOn || edit.music.length === 0} className="ml-auto btn-ghost disabled:opacity-40">
+                      {metersOn ? 'Meters on' : 'Enable live meters'}
+                    </button>
+                  </div>
+                  {edit.music.length === 0 ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">No audio tracks yet — add music or a voiceover in the Audio tab.</p>
+                  ) : (
+                    <ul className="space-y-3">
+                      {edit.music.map((m) => {
+                        const level = meterLevels.get(m.id) ?? 0
+                        const db = level > 0 ? 20 * Math.log10(level) : -Infinity
+                        return (
+                          <li key={m.id}>
+                            <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                              <span className="min-w-0 flex-1 truncate text-white">{m.name} <span className="text-[var(--color-text-muted)]">· {m.kind}</span></span>
+                              <span className="text-white tabular-nums">{Math.round(m.volume * 100)}%</span>
+                            </span>
+                            <span className="mt-1 flex items-center gap-2">
+                              <input type="range" min={0} max={1} step={0.05} value={m.volume}
+                                onChange={(e) => patchMusicTrack(m.id, { volume: Number(e.target.value) })}
+                                aria-label={`Mix volume for ${m.name}`} className="min-w-0 flex-1 accent-[#7C3AED]" />
+                              <span className="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-black/60" title={metersOn ? `Peak ${Number.isFinite(db) ? `${db.toFixed(1)} dBFS` : 'silent'}` : 'Meters off — enable live meters to read levels'}>
+                                <span className="block h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${Math.round(Math.max(0, Math.min(1, level)) * 100)}%` }} />
+                              </span>
+                            </span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                  {metersNote ? <p className="text-xs text-[var(--color-text-muted)]">{metersNote}</p> : null}
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Mastering</span>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                    <input type="checkbox" checked={edit.mastering?.enabled ?? false}
+                      onChange={(e) => patchEdit((prev) => ({ ...prev, mastering: { ...(prev.mastering ?? { enabled: false, targetLufs: -14 }), enabled: e.target.checked } }))}
+                      className="accent-[#7C3AED]" />
+                    Enable mastering — loudness target + true-peak limiter on export
+                  </label>
+                  <label className="block">
+                    <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                      <span>Loudness target</span>
+                      <span className="text-white tabular-nums">{edit.mastering?.targetLufs ?? -14} LUFS</span>
+                    </span>
+                    <input type="range" min={-20} max={-8} step={1} value={edit.mastering?.targetLufs ?? -14}
+                      onChange={(e) => patchEdit((prev) => ({ ...prev, mastering: { ...(prev.mastering ?? { enabled: false, targetLufs: -14 }), targetLufs: Number(e.target.value) } }))}
+                      aria-label="Mastering loudness target" className="mt-1 w-full accent-[#7C3AED]" />
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => void measureMastering()} disabled={masteringBusy} className="btn-ghost disabled:opacity-40">
+                      {masteringBusy ? 'Measuring…' : 'Measure loudness'}
+                    </button>
+                  </div>
+                  {masteringMeasured ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      Source: {Number.isFinite(masteringMeasured.lufsApprox) ? `${masteringMeasured.lufsApprox.toFixed(1)} LUFS` : 'unmeasurable'} · true peak {Number.isFinite(masteringMeasured.truePeakDb) ? `${masteringMeasured.truePeakDb.toFixed(1)} dBTP` : '—'}
+                      {mixLufs != null && Number.isFinite(mixLufs) ? ` · mix about ${mixLufs.toFixed(1)} LUFS` : ''} (K-weighted estimate, not a broadcast meter).
+                    </p>
+                  ) : null}
+                  {masteringNote ? <p className="text-xs text-[var(--color-text-muted)]">{masteringNote}</p> : null}
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Ducking preset</span>
+                  <span className="flex flex-wrap gap-1" role="group" aria-label="Ducking preset">
+                    {(Object.keys(DUCKING_PROFILES) as DuckingProfileId[]).map((id) => (
+                      <button key={id} type="button"
+                        onClick={() => patchEdit((prev) => ({ ...prev, duckingProfile: id }))}
+                        aria-pressed={(edit.duckingProfile ?? 'voiceover') === id}
+                        title={`Music drops to ${Math.round(DUCKING_PROFILES[id].depth * 100)}% under voice`}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${(edit.duckingProfile ?? 'voiceover') === id ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}
+                      >
+                        {DUCKING_PROFILES[id].label}
+                      </button>
+                    ))}
+                  </span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    How far music ducks under voiceover / detached audio. Per-track ducking
+                    switches live in the Audio tab.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {tool === 'colour' && (
+              <div className="space-y-4">
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Scopes</span>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                    <input type="checkbox" checked={scopesOn}
+                      onChange={(e) => {
+                        setScopesOn(e.target.checked)
+                        if (e.target.checked) ensureVideoAnalyser()
+                      }}
+                      className="accent-[#7C3AED]" />
+                    Histogram + waveform from the live preview
+                  </label>
+                  {scopesOn ? (
+                    <>
+                      <span className="text-xs text-[var(--color-text-muted)]">Histogram (luminance)</span>
+                      {histData ? (
+                        <svg viewBox="0 0 128 48" className="h-12 w-full" role="img" aria-label="Luminance histogram">
+                          {histData.luma.filter((_, i) => i % 2 === 0).map((v, i) => (
+                            <rect key={i} x={i * 2} y={48 - v * 48} width={1.5} height={Math.max(0.5, v * 48)} fill="#a78bfa" />
+                          ))}
+                        </svg>
+                      ) : (
+                        <p className="text-xs text-[var(--color-text-muted)]">Reading the preview frame…</p>
+                      )}
+                      <span className="text-xs text-[var(--color-text-muted)]">Waveform (preview audio)</span>
+                      {waveData ? (
+                        <svg viewBox="0 0 128 32" className="h-8 w-full" role="img" aria-label="Audio waveform">
+                          {waveData.map((v, i) => (
+                            <rect key={i} x={i} y={16 - v * 16} width={1} height={Math.max(1, v * 32)} fill="#34d399" />
+                          ))}
+                        </svg>
+                      ) : (
+                        <p className="text-xs text-[var(--color-text-muted)]">Play the preview to see the waveform — it reads the live audio, nothing is invented.</p>
+                      )}
+                    </>
+                  ) : null}
+                  {scopesNote ? <p className="text-xs text-amber-200">{scopesNote}</p> : null}
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    Grade backend — available in this browser: <span className="text-white">{colourGradeBackendAvailable()}</span>
+                    {gradeBackend ? <> · last grade ran on <span className="text-white">{gradeBackend}</span></> : ' · no grade applied yet'}
+                    {gradeBackend === 'cpu' && edit.grade?.lutId ? ' — CPU fallback: the LUT is skipped on this path, curves still apply.' : ''}
+                  </p>
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">LUT</span>
+                  <span className="flex flex-wrap gap-1" role="group" aria-label="Colour LUT">
+                    <button type="button" onClick={() => applyLut(null)} aria-pressed={!edit.grade?.lutId}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${!edit.grade?.lutId ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}>
+                      None
+                    </button>
+                    {BUILTIN_LUTS.map((l) => (
+                      <button key={l.id} type="button" onClick={() => applyLut(l.id)} aria-pressed={edit.grade?.lutId === l.id}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${edit.grade?.lutId === l.id ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}>
+                        {l.label}
+                      </button>
+                    ))}
+                    {(edit.customLuts ?? []).map((l) => (
+                      <button key={l.id} type="button" onClick={() => applyLut(l.id)} aria-pressed={edit.grade?.lutId === l.id}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${edit.grade?.lutId === l.id ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}>
+                        {l.name}
+                      </button>
+                    ))}
+                  </span>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                    Import a .cube LUT
+                    <input type="file" accept=".cube" className="hidden"
+                      onChange={(e) => { void importCubeFile(e.target.files?.[0]); e.target.value = '' }} />
+                    <span className="rounded-lg border border-ink-border bg-ink-panel px-3 py-1.5 text-xs font-semibold text-white">Choose file</span>
+                  </label>
+                  {lutFileNote ? <p className="text-xs text-[var(--color-text-muted)]">{lutFileNote}</p> : null}
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Colour curves</span>
+                  <span className="flex gap-1" role="group" aria-label="Curve channel">
+                    {(['r', 'g', 'b'] as const).map((ch) => (
+                      <button key={ch} type="button" onClick={() => setCurveChannel(ch)} aria-pressed={curveChannel === ch}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${curveChannel === ch ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}>
+                        {ch === 'r' ? 'Red' : ch === 'g' ? 'Green' : 'Blue'}
+                      </button>
+                    ))}
+                  </span>
+                  <PointsCurveEditor
+                    points={(edit.grade?.curves ?? DEFAULT_RGB_CURVES)[curveChannel]}
+                    onChange={setCurveChannelPoints}
+                    ariaLabel={`${curveChannel === 'r' ? 'Red' : curveChannel === 'g' ? 'Green' : 'Blue'} colour curve`}
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button"
+                      onClick={() => setCurveChannelPoints([...(edit.grade?.curves ?? DEFAULT_RGB_CURVES)[curveChannel], { x: 0.5, y: 0.5 }])}
+                      className="btn-ghost">Add point</button>
+                    <button type="button"
+                      onClick={() => patchEdit((prev) => ({ ...prev, grade: { ...(prev.grade ?? {}), curves: DEFAULT_RGB_CURVES } }))}
+                      className="btn-ghost">Reset curves</button>
+                  </div>
+                  <p className="text-xs text-[var(--color-text-muted)]">Drag points — double-click one to delete it. The grade runs through the same shared helper in preview and export.</p>
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">HSL</span>
+                  <span className="flex flex-wrap gap-1" role="group" aria-label="HSL colour band">
+                    {HSL_BANDS.map((b) => (
+                      <button key={b.id} type="button" onClick={() => setHslBand(b.id)} aria-pressed={hslBand === b.id}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${hslBand === b.id ? 'bg-brand text-white' : 'border border-ink-border bg-ink-panel text-[var(--color-text-muted)]'}`}>
+                        {b.label}
+                      </button>
+                    ))}
+                  </span>
+                  {(Object.keys((edit.grade?.hsl ?? DEFAULT_HSL_ADJUST)[hslBand]) as ('hue' | 'saturation' | 'lightness')[]).map((field) => (
+                    <label key={field} className="block">
+                      <span className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                        <span>{field === 'hue' ? 'Hue shift' : field === 'saturation' ? 'Saturation' : 'Lightness'}</span>
+                        <span className="text-white tabular-nums">{((edit.grade?.hsl ?? DEFAULT_HSL_ADJUST)[hslBand][field]).toFixed(2)}</span>
+                      </span>
+                      <input type="range" min={-1} max={1} step={0.05} value={(edit.grade?.hsl ?? DEFAULT_HSL_ADJUST)[hslBand][field]}
+                        onChange={(e) => setHslBandValue(hslBand, field, Number(e.target.value))}
+                        aria-label={`${HSL_BANDS.find((b) => b.id === hslBand)?.label} ${field}`} className="mt-1 w-full accent-[#7C3AED]" />
+                    </label>
+                  ))}
+                  <button type="button"
+                    onClick={() => patchEdit((prev) => ({ ...prev, grade: { ...(prev.grade ?? {}), hsl: DEFAULT_HSL_ADJUST } }))}
+                    className="btn-ghost">Reset HSL</button>
+                </div>
+                <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                  <span className="text-xs font-medium text-white">Adjustment layers</span>
+                  <p className="text-xs text-[var(--color-text-muted)]">
+                    A time-ranged layer that grades everything below it on the timeline.
+                  </p>
+                  {(edit.adjustmentLayers ?? []).length === 0 ? (
+                    <p className="text-xs text-[var(--color-text-muted)]">No adjustment layers yet.</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {(edit.adjustmentLayers ?? []).map((l) => (
+                        <li key={l.id} className="flex items-center gap-2 rounded-lg border border-ink-border bg-ink-panel px-3 py-2 text-xs text-white">
+                          <span className="min-w-0 flex-1 truncate">
+                            {formatDuration(l.start)} – {formatDuration(l.end)} · {FILTERS.find((f) => f.id === l.filter)?.label ?? l.filter}
+                            {l.lutId ? ` · LUT ${BUILTIN_LUTS.find((b) => b.id === l.lutId)?.label ?? (edit.customLuts ?? []).find((c) => c.id === l.lutId)?.name ?? l.lutId}` : ''}
+                          </span>
+                          <button type="button" onClick={() => patchEdit((prev) => ({ ...prev, adjustmentLayers: (prev.adjustmentLayers ?? []).filter((x) => x.id !== l.id) }))} className="shrink-0 text-red-300 hover:text-red-200">Remove</button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="text-xs text-[var(--color-text-muted)]">Start (s)
+                      <input type="number" min={0} max={total} step={0.1} value={adjStart} onChange={(e) => setAdjStart(Number(e.target.value))} aria-label="Adjustment layer start" className="field ml-1 w-20 py-1" />
+                    </label>
+                    <label className="text-xs text-[var(--color-text-muted)]">End (s)
+                      <input type="number" min={0} max={total} step={0.1} value={adjEnd} onChange={(e) => setAdjEnd(Number(e.target.value))} aria-label="Adjustment layer end" className="field ml-1 w-20 py-1" />
+                    </label>
+                    <label className="text-xs text-[var(--color-text-muted)]">Filter
+                      <select value={adjFilter} onChange={(e) => setAdjFilter(e.target.value as FilterId)} aria-label="Adjustment layer filter" className="field ml-1 py-1">
+                        {FILTERS.map((f) => (<option key={f.id} value={f.id}>{f.label}</option>))}
+                      </select>
+                    </label>
+                    <label className="text-xs text-[var(--color-text-muted)]">LUT
+                      <select value={adjLut} onChange={(e) => setAdjLut(e.target.value)} aria-label="Adjustment layer LUT" className="field ml-1 py-1">
+                        <option value="">None</option>
+                        {BUILTIN_LUTS.map((l) => (<option key={l.id} value={l.id}>{l.label}</option>))}
+                        {(edit.customLuts ?? []).map((l) => (<option key={l.id} value={l.id}>{l.name}</option>))}
+                      </select>
+                    </label>
+                    <button type="button"
+                      onClick={() => {
+                        if (adjEnd <= adjStart) { setLutFileNote('The layer end must be after its start.'); return }
+                        const layer: AdjustmentLayer = { id: newId(), start: adjStart, end: adjEnd, filter: adjFilter, lutId: adjLut || null }
+                        patchEdit((prev) => ({ ...prev, adjustmentLayers: [...(prev.adjustmentLayers ?? []), layer] }))
+                      }}
+                      className="rounded-xl bg-brand px-4 py-2 text-sm font-medium text-white">Add layer</button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -9397,6 +12504,61 @@ export function EditorPage() {
                       ))}
                     </div>
                   ) : null}
+                  {/* Round 5 — export advanced (items 49–54). */}
+                  <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                    <span className="text-xs font-medium text-white">Still image & GIF</span>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => void snapshotPng()} className="btn-ghost">
+                        <ImageIcon className="h-4 w-4" /> Snapshot PNG
+                      </button>
+                      <button type="button" onClick={() => void exportGif()} disabled={gifBusy} className="btn-ghost disabled:opacity-40">
+                        <Film className="h-4 w-4" /> {gifBusy ? 'Rendering GIF…' : 'Export selected piece as GIF'}
+                      </button>
+                    </div>
+                    {snapshotNote ? <p className="text-xs text-[var(--color-text-muted)]">{snapshotNote}</p> : null}
+                    {gifNote ? <p className="text-xs text-[var(--color-text-muted)]">{gifNote}</p> : null}
+                    <p className="text-xs text-[var(--color-text-muted)]">GIFs are small and low frame-rate by design — {gifEncodeLimits().maxFps} fps, {gifEncodeLimits().maxWidth} px wide, up to {gifEncodeLimits().maxSeconds}s per piece.</p>
+                  </div>
+                  <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                    <span className="text-xs font-medium text-white">Batch & subtitles</span>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => void batchExport()} disabled={batchBusy} className="btn-ghost disabled:opacity-40">
+                        <Download className="h-4 w-4" /> {batchBusy ? 'Exporting pieces…' : 'Export all pieces'}
+                      </button>
+                      <button type="button" onClick={() => downloadCaptions('srt')} className="btn-ghost">Captions .srt</button>
+                      <button type="button" onClick={() => downloadCaptions('vtt')} className="btn-ghost">Captions .vtt</button>
+                      <button type="button" onClick={downloadMarkers} className="btn-ghost">Download markers</button>
+                    </div>
+                    {batchNote ? <p className="text-xs text-[var(--color-text-muted)]">{batchNote}</p> : null}
+                    <p className="text-xs text-[var(--color-text-muted)]">“Export all pieces” renders every video piece as its own file, one after another. Captions download only when captions exist; markers list the timeline markers and clip notes.</p>
+                  </div>
+                  <div className="space-y-2 rounded-xl border border-ink-border bg-ink-panel2 p-3">
+                    <span className="text-xs font-medium text-white">Render queue</span>
+                    <p className="text-xs text-[var(--color-text-muted)]">Queue exports and run them one after another — {renderQueueProgress(renderQueue).done} of {renderQueueProgress(renderQueue).total} finished.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={enqueueFullExport} className="btn-ghost">Queue full export</button>
+                      <button type="button" onClick={() => enqueuePieceExport(selectedSegmentIndex >= 0 ? selectedSegmentIndex : 0)} className="btn-ghost">Queue selected piece</button>
+                      <button type="button" onClick={() => void runQueue()} disabled={queueRunning || renderQueue.jobs.filter((j) => j.status === 'queued').length === 0} className="btn-ghost disabled:opacity-40">
+                        {queueRunning ? 'Running queue…' : 'Run queue'}
+                      </button>
+                      <button type="button" onClick={() => setRenderQueue((prev) => clearFinishedJobs(prev))} disabled={renderQueue.jobs.filter((j) => j.status === 'done' || j.status === 'failed' || j.status === 'cancelled').length === 0} className="btn-ghost disabled:opacity-40">Clear finished</button>
+                    </div>
+                    {renderQueue.jobs.length > 0 ? (
+                      <ul className="space-y-1">
+                        {renderQueue.jobs.map((j) => (
+                          <li key={j.id} className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
+                            <span className="min-w-0 flex-1 truncate text-white">{j.name}</span>
+                            <span className="shrink-0">{j.status}{j.error ? ` — ${j.error}` : ''}</span>
+                            {j.status === 'queued' ? (
+                              <button type="button" onClick={() => setRenderQueue((prev) => cancelRenderJob(prev, j.id))} className="shrink-0 text-red-300">Cancel</button>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-[var(--color-text-muted)]">Nothing queued yet.</p>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"

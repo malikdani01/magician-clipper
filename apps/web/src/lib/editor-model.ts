@@ -10,6 +10,22 @@
  */
 
 import type { CaptionSegment } from './editor-captions'
+import type { AdvancedMask } from './editor-masks'
+import type { ColourGradeSettings } from './editor-curves'
+import type { CustomLut } from './editor-luts'
+import {
+  normaliseVelocityCurve,
+  velocityAverageMultiplier,
+  velocityMultiplierAt,
+  velocityPosFromSource,
+  velocitySourceOffset,
+  type BezierVelocityCurve,
+} from './editor-velocity'
+
+export type { BezierVelocityCurve }
+export type { AdvancedMask }
+export type { ColourGradeSettings }
+export type { CustomLut }
 
 export type RatioId = 'original' | '9:16' | '1:1' | '4:5' | '4:3' | '16:9' | '3:4' | '2:3' | '21:9'
 
@@ -470,7 +486,9 @@ export function textFontFamily(font: TextFont | undefined, customFamily?: string
   return TEXT_FONTS.find((f) => f.id === font)?.family ?? TEXT_FONTS[0].family
 }
 
-export type BlendMode = 'normal' | 'screen' | 'multiply' | 'overlay' | 'lighten'
+export type BlendMode =
+  | 'normal' | 'screen' | 'multiply' | 'overlay' | 'lighten'
+  | 'plus-lighter' | 'difference' | 'exclusion' | 'hue' | 'saturation' | 'color' | 'luminosity'
 
 export const BLEND_MODES: { id: BlendMode; label: string }[] = [
   { id: 'normal', label: 'Normal' },
@@ -478,11 +496,30 @@ export const BLEND_MODES: { id: BlendMode; label: string }[] = [
   { id: 'multiply', label: 'Multiply' },
   { id: 'overlay', label: 'Overlay' },
   { id: 'lighten', label: 'Lighten' },
+  { id: 'plus-lighter', label: 'Add' },
+  { id: 'difference', label: 'Difference' },
+  { id: 'exclusion', label: 'Exclusion' },
+  { id: 'hue', label: 'Hue' },
+  { id: 'saturation', label: 'Saturation' },
+  { id: 'color', label: 'Color' },
+  { id: 'luminosity', label: 'Luminosity' },
 ]
 
-/** Canvas composite operation for a blend mode ('normal' -> 'source-over'). */
+/**
+ * Canvas composite operation for a blend mode ('normal' -> 'source-over').
+ * 'Add' has no canvas composite of its own — the id is 'plus-lighter'
+ * (the CSS name for additive blending, so the HTML preview accepts it
+ * too) and it maps to canvas 'lighter', which IS the additive composite.
+ */
 export function blendComposite(blend: BlendMode): GlobalCompositeOperation {
-  return blend === 'normal' ? 'source-over' : blend
+  switch (blend) {
+    case 'normal':
+      return 'source-over'
+    case 'plus-lighter':
+      return 'lighter'
+    default:
+      return blend
+  }
 }
 
 /** Overlay masks (round 3, §4). */
@@ -494,6 +531,120 @@ export const MASKS: { id: MaskId; label: string }[] = [
   { id: 'rect', label: 'Rectangle' },
   { id: 'gradient', label: 'Fade' },
 ]
+
+// ---------------------------------------------------------------------------
+// Round 5 types (items 2–5, 9, 11, 12, 33–34, 55–56)
+// ---------------------------------------------------------------------------
+
+/** Text effects (round 5, items 9 + 33): '3d' is extruded text, the rest are fills/glows. */
+export type TextEffect = 'none' | 'neon' | 'long-shadow' | 'gradient-fill' | '3d'
+
+export const TEXT_EFFECTS: { id: TextEffect; label: string }[] = [
+  { id: 'none', label: 'None' },
+  { id: 'neon', label: 'Neon glow' },
+  { id: 'long-shadow', label: 'Long shadow' },
+  { id: 'gradient-fill', label: 'Gradient fill' },
+  { id: '3d', label: '3D extruded' },
+]
+
+/** A time-ranged adjustment layer (round 5, item 4): grades everything below it. */
+export interface AdjustmentLayer {
+  id: string
+  start: number
+  end: number
+  filter: FilterId
+  /** Built-in or custom LUT id (see editor-luts.ts); null = no LUT. */
+  lutId?: string | null
+}
+
+/** Multi-cam angles (round 5, item 12): two files of the same timeline, switched by time. */
+export interface CamAngles {
+  /** Music-track-style file id for angle A (the main source file when absent). */
+  aFileId?: string
+  /** File id for angle B (in the editor's cam-file map). */
+  bFileId?: string
+  /** Switches, sorted by t; the last switch at or before t wins. */
+  switches: { t: number; angle: 'a' | 'b' }[]
+}
+
+/** Audio mastering (round 5, item 6). */
+export interface MasteringSettings {
+  enabled: boolean
+  /** Loudness target in LUFS, default −14. */
+  targetLufs: number
+}
+
+export const DEFAULT_MASTERING_SETTINGS: MasteringSettings = {
+  enabled: false,
+  targetLufs: -14,
+}
+
+/** Ducking profiles (round 5, item 37): how far music ducks under voice. */
+export type DuckingProfileId = 'voiceover' | 'music' | 'podcast'
+
+export const DUCKING_PROFILES: Record<DuckingProfileId, { label: string; depth: number }> = {
+  voiceover: { label: 'Voiceover', depth: 0.25 },
+  music: { label: 'Music', depth: 0.5 },
+  podcast: { label: 'Podcast', depth: 0.15 },
+}
+
+/** Named PIP geometry presets (round 5, item 55). */
+export interface PipPreset {
+  id: string
+  label: string
+  x: number
+  y: number
+  w: number
+  borderWidth: number
+  borderColor: string
+  shadow: number
+}
+
+export const PIP_PRESETS: PipPreset[] = [
+  { id: 'bottom-right', label: 'Bottom right', x: 0.62, y: 0.62, w: 0.32, borderWidth: 0, borderColor: '#ffffff', shadow: 0 },
+  { id: 'bottom-left', label: 'Bottom left', x: 0.06, y: 0.62, w: 0.32, borderWidth: 0, borderColor: '#ffffff', shadow: 0 },
+  { id: 'top-right', label: 'Top right', x: 0.62, y: 0.06, w: 0.32, borderWidth: 0, borderColor: '#ffffff', shadow: 0 },
+  { id: 'top-left', label: 'Top left', x: 0.06, y: 0.06, w: 0.32, borderWidth: 0, borderColor: '#ffffff', shadow: 0 },
+  { id: 'center', label: 'Centre', x: 0.3, y: 0.3, w: 0.4, borderWidth: 0, borderColor: '#ffffff', shadow: 0 },
+  { id: 'framed', label: 'Framed corner', x: 0.62, y: 0.62, w: 0.32, borderWidth: 3, borderColor: '#ffffff', shadow: 0.4 },
+]
+
+/** Apply a PIP preset's geometry to an overlay (new overlay, never mutates). */
+export function applyPipPreset(pip: PipOverlay, presetId: string): PipOverlay {
+  const preset = PIP_PRESETS.find((p) => p.id === presetId)
+  if (!preset) return pip
+  return {
+    ...pip,
+    x: preset.x,
+    y: preset.y,
+    w: preset.w,
+    borderWidth: preset.borderWidth,
+    borderColor: preset.borderColor,
+    shadow: preset.shadow,
+  }
+}
+
+/** Safe-area presets per platform (round 5, item 56): 0..1 insets from each edge. */
+export type SafeAreaPlatform = 'tiktok' | 'instagram' | 'youtube'
+
+export const SAFE_AREA_PRESETS: Record<
+  SafeAreaPlatform,
+  { label: string; top: number; bottom: number; left: number; right: number }
+> = {
+  tiktok: { label: 'TikTok', top: 0.12, bottom: 0.18, left: 0.05, right: 0.05 },
+  instagram: { label: 'Instagram', top: 0.1, bottom: 0.15, left: 0.05, right: 0.05 },
+  youtube: { label: 'YouTube', top: 0.08, bottom: 0.12, left: 0.05, right: 0.05 },
+}
+
+export function safeAreaFor(platform: SafeAreaPlatform): {
+  label: string
+  top: number
+  bottom: number
+  left: number
+  right: number
+} {
+  return SAFE_AREA_PRESETS[platform] ?? SAFE_AREA_PRESETS.tiktok
+}
 
 /** Chroma key (green screen) for PIP overlays (round 3, §3). */
 export interface ChromaKey {
@@ -735,6 +886,20 @@ export interface VideoSegment {
   /** Stabilization requested (round 4, item 11) — only applied when
    * motion data was actually computed; otherwise renders unstabilized. */
   stabilize: boolean
+  /** Custom Bezier velocity curve (round 5, item 2). Overrides
+   * `speedCurve` when present; null/undefined = named curve. */
+  velocityCurve?: BezierVelocityCurve | null
+  /** Freeform polygon mask (round 5, item 3). */
+  advancedMask?: AdvancedMask | null
+  /** Background-replacement image file id (round 5, item 8): the
+   * editor holds the File in its bg-image map; the model stores only
+   * the id, so drafts stay JSON. Drawn behind the cutout person. */
+  bgImageId?: string | null
+  /** Nested sequence (round 5, item 11): a sub-timeline edited in
+   * place; export flattens it (max depth 1). */
+  nested?: EditorEdit | null
+  /** Clip note / comment (round 5, item 47). */
+  note?: string
 }
 
 export interface TextOverlay {
@@ -780,6 +945,14 @@ export interface TextOverlay {
   ttsAudioId?: string
   /** Word timestamps for karaoke highlight, relative to overlay start (round 4, item 36). */
   words?: { start: number; end: number; text: string }[]
+  /** Text effect: neon / long shadow / gradient fill / 3D (round 5, items 9 + 33). */
+  textEffect?: TextEffect
+  /** Outline gradient (round 5, item 9): stroke gradient from/to when style is 'outline'. */
+  outlineGradient?: { from: string; to: string } | null
+  /** 3D extrusion depth in px at font-size 1.0 scale (round 5, item 9). */
+  extrudeDepth?: number
+  /** Freeform polygon mask (round 5, item 3). */
+  advancedMask?: AdvancedMask | null
 }
 
 /** Preset text card (round 4, item 14): one-tap styled text. */
@@ -901,6 +1074,11 @@ export interface StickerOverlay {
   keyframes: OverlayKeyframe[]
   /** Loop animation (round 4, item 50). */
   animation: StickerAnimation
+  /** Follow a text overlay (round 5, item 34): the sticker sits at
+   * the text's position + its own x/y offset. */
+  followTextId?: string | null
+  /** Freeform polygon mask (round 5, item 3). */
+  advancedMask?: AdvancedMask | null
 }
 
 /** Sticker loop animations (round 4, item 50). */
@@ -958,6 +1136,19 @@ export interface PipOverlay {
   chroma: ChromaKey
   /** Overlay mask (round 3, §4). */
   mask: MaskId
+  /** Freeform polygon mask (round 5, item 3). */
+  advancedMask?: AdvancedMask | null
+  /** Border width in px at 720p (round 5, item 55). */
+  borderWidth?: number
+  /** Border colour (round 5, item 55). */
+  borderColor?: string
+  /** Drop-shadow strength 0..1 (round 5, item 55). */
+  shadow?: number
+  /** Position keyframes (round 5, item 1) — motion tracking stores the
+   * tracked path here; when present, the keyframed x/y is the CENTRE
+   * of the PIP (the point it follows), unlike the base x/y which is
+   * the top-left corner. */
+  keyframes?: OverlayKeyframe[]
 }
 
 export type MusicKind = 'music' | 'detached' | 'voiceover' | 'sfx'
@@ -1016,6 +1207,15 @@ export interface MusicTrack {
   locked: boolean
   /** Solo — when any track is solo, non-solo tracks are silent (round 4, item 22). */
   solo: boolean
+  /** Crossfade into the next overlapping music track, seconds (round 5, item 36). */
+  crossfadeSeconds?: number
+  /** SFX speed multiplier, 0.5..2 (round 5, item 41). */
+  sfxRate?: number
+  /** SFX pitch shift in semitones, -12..12 (round 5, item 41). A media
+   * element has no independent pitch control, so this is folded into
+   * the playback rate (see `sfxPlaybackRate`) — pitch and speed move
+   * together, exactly like the voice effects. */
+  sfxPitch?: number
 }
 
 /** Canvas background behind a fitted video (round 4, item 3/56). */
@@ -1059,6 +1259,20 @@ export interface EditorEdit {
   splitScreen: SplitScreenMode
   /** Auto-reframe mode (round 4, item 12). */
   reframeMode: ReframeMode
+  /** Adjustment layers (round 5, item 4). */
+  adjustmentLayers: AdjustmentLayer[]
+  /** Multi-cam angles (round 5, item 12). */
+  camAngles: CamAngles
+  /** Project colour grade: LUT + curves + HSL (round 5, items 5/18/19). */
+  grade: ColourGradeSettings
+  /** Custom .cube LUTs imported by the user (round 5, item 5). */
+  customLuts: CustomLut[]
+  /** Audio mastering (round 5, item 6). */
+  mastering: MasteringSettings
+  /** Ducking profile (round 5, item 37). */
+  duckingProfile: DuckingProfileId
+  /** Safe-area guide preset (round 5, item 56); null = none. */
+  safeAreaPreset: SafeAreaPlatform | null
 }
 
 export function newId(): string {
@@ -1093,6 +1307,11 @@ export function newSegment(sourceStart: number, sourceEnd: number): VideoSegment
     vignette: 0,
     grain: 0,
     stabilize: false,
+    velocityCurve: null,
+    advancedMask: null,
+    bgImageId: null,
+    nested: null,
+    note: '',
   }
 }
 
@@ -1114,6 +1333,13 @@ export function blankEdit(sourceDuration: number): EditorEdit {
     shapes: [],
     splitScreen: 'none',
     reframeMode: 'off',
+    adjustmentLayers: [],
+    camAngles: { switches: [] },
+    grade: {},
+    customLuts: [],
+    mastering: { ...DEFAULT_MASTERING_SETTINGS },
+    duckingProfile: 'voiceover',
+    safeAreaPreset: null,
   }
 }
 
@@ -1142,6 +1368,10 @@ export function newTextOverlay(text: string, start: number, duration: number): T
     lineHeight: 1.15,
     curve: 'none',
     bgShape: 'none',
+    textEffect: 'none',
+    outlineGradient: null,
+    extrudeDepth: 4,
+    advancedMask: null,
   }
 }
 
@@ -1159,6 +1389,8 @@ export function newStickerOverlay(glyph: string, start: number, duration: number
     mask: 'none',
     keyframes: [],
     animation: 'none',
+    followTextId: null,
+    advancedMask: null,
   }
 }
 
@@ -1208,6 +1440,9 @@ export function newMusicTrack(
     muted: false,
     locked: false,
     solo: false,
+    crossfadeSeconds: 0,
+    sfxRate: 1,
+    sfxPitch: 0,
   }
 }
 
@@ -1218,6 +1453,8 @@ export function isFrozenSegment(seg: VideoSegment): boolean {
 /** Average effective speed over the segment (frozen segments are 0). */
 export function segmentAverageSpeed(seg: VideoSegment): number {
   if (isFrozenSegment(seg)) return 0
+  const curve = normaliseVelocityCurve(seg.velocityCurve)
+  if (curve) return seg.speed * velocityAverageMultiplier(curve)
   switch (seg.speedCurve ?? 'constant') {
     case 'ramp-in':
     case 'ramp-out':
@@ -1236,6 +1473,8 @@ export function segmentSpeedAt(seg: VideoSegment, posInSegSeconds: number): numb
   const len = segmentTimelineLength(seg)
   if (len <= 0) return seg.speed
   const pos = Math.max(0, Math.min(len, posInSegSeconds))
+  const curve = normaliseVelocityCurve(seg.velocityCurve)
+  if (curve) return seg.speed * velocityMultiplierAt(curve, pos / len)
   switch (seg.speedCurve ?? 'constant') {
     case 'ramp-in':
       return seg.speed * (0.5 + 0.5 * (pos / len))
@@ -1254,6 +1493,13 @@ function segmentSourceAtForward(seg: VideoSegment, posInSegSeconds: number): num
   const len = segmentTimelineLength(seg)
   if (len <= 0) return seg.sourceStart
   const pos = Math.max(0, Math.min(len, posInSegSeconds))
+  const curve = normaliseVelocityCurve(seg.velocityCurve)
+  if (curve) {
+    return (
+      seg.sourceStart +
+      velocitySourceOffset(curve, seg.speed, seg.sourceEnd - seg.sourceStart, pos, len)
+    )
+  }
   switch (seg.speedCurve ?? 'constant') {
     case 'ramp-in':
       return seg.sourceStart + seg.speed * (0.5 * pos + (pos * pos) / (4 * len))
@@ -1285,6 +1531,10 @@ function segmentPosFromSourceForward(seg: VideoSegment, sourceOffsetSeconds: num
   const len = segmentTimelineLength(seg)
   if (len <= 0 || seg.speed <= 0) return 0
   const offset = Math.max(0, sourceOffsetSeconds)
+  const curve = normaliseVelocityCurve(seg.velocityCurve)
+  if (curve) {
+    return velocityPosFromSource(curve, seg.speed, seg.sourceEnd - seg.sourceStart, offset, len)
+  }
   switch (seg.speedCurve ?? 'constant') {
     case 'ramp-in':
       return Math.max(0, Math.min(len, 2 * len * (-0.5 + Math.sqrt(0.25 + offset / (seg.speed * len)))))
@@ -1447,6 +1697,227 @@ export function segmentAt(
   return null
 }
 
+// ---------------------------------------------------------------------------
+// Round 5 helpers (items 11, 12, 14, 38, 42–45, 47–48)
+// ---------------------------------------------------------------------------
+
+/** Active camera angle at a timeline time ('a' when no switches). */
+export function camAngleAt(edit: EditorEdit, timelineSeconds: number): 'a' | 'b' {
+  const switches = [...(edit.camAngles?.switches ?? [])].sort((a, b) => a.t - b.t)
+  let angle: 'a' | 'b' = 'a'
+  for (const s of switches) {
+    if (timelineSeconds >= s.t) angle = s.angle
+    else break
+  }
+  return angle
+}
+
+/** Set (or replace) the camera angle at `timelineSeconds` (new edit). */
+export function switchCamAngle(edit: EditorEdit, timelineSeconds: number, angle: 'a' | 'b'): EditorEdit {
+  const switches = [...(edit.camAngles?.switches ?? [])]
+  const existing = switches.findIndex((s) => Math.abs(s.t - timelineSeconds) < 0.05)
+  if (existing >= 0) switches[existing] = { t: timelineSeconds, angle }
+  else switches.push({ t: Math.round(timelineSeconds * 100) / 100, angle })
+  switches.sort((a, b) => a.t - b.t)
+  return { ...edit, camAngles: { ...(edit.camAngles ?? { switches: [] }), switches } }
+}
+
+/**
+ * Flatten nested sequences (round 5, item 11): a segment carrying a
+ * nested edit is replaced by that edit's segments, with the nested
+ * texts/music offset to the nested segment's timeline start. Max
+ * depth 1 — a nested segment inside a nested edit is flattened
+ * without its own nesting (`droppedNested` counts those). Plain JSON
+ * cannot hold a reference cycle, so depth-1 is also the cycle guard.
+ */
+export function flattenEdit(edit: EditorEdit): {
+  edit: EditorEdit
+  flattened: boolean
+  droppedNested: number
+} {
+  let flattened = false
+  let droppedNested = 0
+  const segments: VideoSegment[] = []
+  const texts = [...edit.texts]
+  const music = [...edit.music]
+  let timelinePos = 0
+  for (const seg of edit.segments) {
+    const nested = seg.nested
+    if (nested && Array.isArray(nested.segments) && nested.segments.length > 0) {
+      flattened = true
+      const nestedStart = timelinePos
+      for (const inner of nested.segments) {
+        const copy = cloneSegment(inner)
+        if (copy.nested) {
+          copy.nested = null
+          droppedNested++
+        }
+        segments.push(copy)
+        timelinePos += segmentTimelineLength(copy)
+      }
+      for (const t of nested.texts ?? []) {
+        texts.push({ ...t, id: newId(), start: t.start + nestedStart })
+      }
+      for (const m of nested.music ?? []) {
+        music.push({ ...m, id: newId(), start: m.start + nestedStart })
+      }
+    } else {
+      if (nested) droppedNested++
+      segments.push(seg)
+      timelinePos += segmentTimelineLength(seg)
+    }
+  }
+  if (!flattened && droppedNested === 0) return { edit, flattened: false, droppedNested: 0 }
+  return { edit: { ...edit, segments, texts, music }, flattened, droppedNested }
+}
+
+/**
+ * Beat-synced transitions (round 5, item 38): split at every beat
+ * time, then put `transition` on each piece that starts on a beat.
+ * Beats come from `detectBeats` (editor-beats.ts).
+ */
+export function placeTransitionsOnBeats(
+  edit: EditorEdit,
+  beats: number[],
+  type: TransitionType = 'dissolve',
+  duration = 0.5,
+): EditorEdit {
+  const split = splitAtTimes(edit, beats)
+  const starts: number[] = []
+  let t = 0
+  for (const seg of split.segments) {
+    starts.push(t)
+    t += segmentTimelineLength(seg)
+  }
+  return {
+    ...split,
+    segments: split.segments.map((seg, i) => {
+      if (i === 0) return seg
+      const onBeat = beats.some((b) => Math.abs(b - starts[i]) < 0.05)
+      return onBeat ? { ...seg, transition: { type, duration } } : seg
+    }),
+  }
+}
+
+/**
+ * Delete a time range from the edit (transcript cuts, silence cuts):
+ * split at both edges, drop the segments fully inside the range.
+ * Returns a new edit; no-op when the range is empty or outside.
+ */
+export function deleteTimeRange(edit: EditorEdit, start: number, end: number): EditorEdit {
+  if (end <= start) return edit
+  const total = editDuration(edit)
+  const s = Math.max(0, start)
+  const e = Math.min(total, end)
+  if (s >= e) return edit
+  const split = splitAtTimes(edit, [s, e])
+  const segments: VideoSegment[] = []
+  let t = 0
+  for (const seg of split.segments) {
+    const len = segmentTimelineLength(seg)
+    const segStart = t
+    const segEnd = t + len
+    t = segEnd
+    // Keep pieces that lie (even partly) outside the range.
+    if (segEnd <= s + 0.01 || segStart >= e - 0.01) segments.push(seg)
+  }
+  if (segments.length === 0) return edit
+  if (segments.length === split.segments.length) return edit
+  return { ...split, segments }
+}
+
+/**
+ * One-tap Auto Edit (round 5, item 14, engine side): cut the given
+ * silence ranges, place transitions on the given beats, add caption
+ * overlays, and apply a reframe crop to every segment. Each input is
+ * optional — pass only what the AI tab computed. Returns a new edit.
+ */
+export function buildAutoEdit(
+  edit: EditorEdit,
+  options: {
+    silenceRanges?: { start: number; end: number }[]
+    beats?: number[]
+    transitionType?: TransitionType
+    captions?: CaptionSegment[]
+    captionPreset?: 'tiktok' | 'youtube' | 'netflix' | 'minimal'
+    reframeCrop?: { x: number; y: number; w: number; h: number }
+  },
+): EditorEdit {
+  let out = edit
+  // Cut silences last-to-first so earlier times stay valid.
+  const ranges = [...(options.silenceRanges ?? [])].sort((a, b) => b.start - a.start)
+  for (const r of ranges) out = deleteTimeRange(out, r.start, r.end)
+  if (options.beats && options.beats.length > 0) {
+    out = placeTransitionsOnBeats(out, options.beats, options.transitionType ?? 'dissolve', 0.5)
+  }
+  if (options.captions && options.captions.length > 0) {
+    const overlays = captionSegmentsToOverlays(options.captions, options.captionPreset ?? 'tiktok')
+    out = {
+      ...out,
+      texts: [
+        ...out.texts,
+        ...overlays.map((o) => ({
+          ...o,
+          id: newId(),
+          keyframes: [],
+          mask: 'none' as const,
+          textEffect: 'none' as const,
+          outlineGradient: null,
+          extrudeDepth: 4,
+          advancedMask: null,
+        })),
+      ],
+    }
+  }
+  if (options.reframeCrop) {
+    const crop = options.reframeCrop
+    out = {
+      ...out,
+      segments: out.segments.map((seg) => ({ ...seg, crop: { ...crop } })),
+    }
+  }
+  return out
+}
+
+/** All segment ids (round 5, item 48 — select all). */
+export function selectAllSegmentIds(edit: EditorEdit): string[] {
+  return edit.segments.map((s) => s.id)
+}
+
+/** Invert a selection: every segment id NOT in `selectedIds` (item 48). */
+export function invertSelectionIds(edit: EditorEdit, selectedIds: string[]): string[] {
+  const selected = new Set(selectedIds)
+  return edit.segments.filter((s) => !selected.has(s.id)).map((s) => s.id)
+}
+
+/** Preview playback speeds (round 5, item 43). */
+export const PREVIEW_SPEEDS = [0.25, 0.5, 1, 2]
+
+/** Timeline zoom presets (round 5, item 42): px per second, 'fit' = auto. */
+export const TIMELINE_ZOOM_PRESETS: { id: string; label: string; pxPerSecond: number | null }[] = [
+  { id: 'fit', label: 'Fit', pxPerSecond: null },
+  { id: '1x', label: '1x', pxPerSecond: 60 },
+  { id: '2x', label: '2x', pxPerSecond: 120 },
+  { id: '4x', label: '4x', pxPerSecond: 240 },
+]
+
+/** Timecode HH:MM:SS:FF (round 5, item 45). */
+export function formatTimecode(seconds: number, fps = 30): string {
+  const total = Math.max(0, seconds)
+  const frames = Math.floor((total % 1) * fps)
+  const s = Math.floor(total) % 60
+  const m = Math.floor(total / 60) % 60
+  const h = Math.floor(total / 3600)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${pad(h)}:${pad(m)}:${pad(s)}:${pad(frames)}`
+}
+
+/** One frame step from `seconds` (round 5, item 44): +1 or −1 frame, clamped at 0. */
+export function frameStepTime(seconds: number, fps: number, direction: 1 | -1): number {
+  const f = Math.max(1, fps)
+  return Math.max(0, seconds + direction / f)
+}
+
 /**
  * CSS filter string for an effect. Effects are temporal only now
  * (fades / motion), so no effect produces a colour filter: 'none'
@@ -1502,10 +1973,12 @@ export function musicVolumeAt(track: MusicTrack, localSeconds: number): number {
 }
 
 /**
- * Duck factor at a timeline position (round 4, item 6): 1 when no
- * voiceover/detached track is sounding at `timelineSeconds`, otherwise
- * 0.25. A track with `ducking: false` is never ducked (returns 1).
- * The caller lerps toward this target (0.2/frame) so the gain never pumps.
+ * Duck factor at a timeline position (round 4, item 6; round 5,
+ * item 37 profiles): 1 when no voiceover/detached track is sounding
+ * at `timelineSeconds`, otherwise the active profile's depth
+ * (voiceover 0.25, music 0.5, podcast 0.15). A track with
+ * `ducking: false` is never ducked (returns 1). The caller lerps
+ * toward this target (0.2/frame) so the gain never pumps.
  */
 export function duckFactorAt(edit: EditorEdit, timelineSeconds: number, selfId: string): number {
   const self = edit.music.find((m) => m.id === selfId)
@@ -1518,7 +1991,54 @@ export function duckFactorAt(edit: EditorEdit, timelineSeconds: number, selfId: 
       timelineSeconds >= m.start &&
       timelineSeconds < m.start + m.duration,
   )
-  return voiceSounding ? 0.25 : 1
+  if (!voiceSounding) return 1
+  const profile = DUCKING_PROFILES[edit.duckingProfile ?? 'voiceover'] ?? DUCKING_PROFILES.voiceover
+  return profile.depth
+}
+
+/**
+ * Audio crossfade factor (round 5, item 36): 1 when the track is not
+ * overlapping a neighbour, ramping down into the next overlapping
+ * music track's start and ramping up from the previous overlapping
+ * track. `localSeconds` is time from the track's own start.
+ */
+export function crossfadeFactor(track: MusicTrack, edit: EditorEdit, localSeconds: number): number {
+  const cf = Math.max(0, track.crossfadeSeconds ?? 0)
+  if (cf <= 0) return 1
+  const timelinePos = track.start + localSeconds
+  const trackEnd = track.start + track.duration
+  let factor = 1
+  // Fade OUT into the next overlapping music track.
+  const next = edit.music
+    .filter((m) => m.id !== track.id && m.kind === 'music' && !m.muted)
+    .filter((m) => m.start > track.start && m.start < trackEnd)
+    .sort((a, b) => a.start - b.start)[0]
+  if (next && timelinePos >= next.start && timelinePos < next.start + cf) {
+    factor = Math.min(factor, 1 - (timelinePos - next.start) / cf)
+  }
+  // Fade IN from the previous overlapping music track.
+  const prev = edit.music
+    .filter((m) => m.id !== track.id && m.kind === 'music' && !m.muted)
+    .filter((m) => m.start < track.start && m.start + m.duration > track.start)
+    .sort((a, b) => b.start - a.start)[0]
+  if (prev && localSeconds >= 0 && localSeconds < cf) {
+    factor = Math.min(factor, Math.max(0, localSeconds / cf))
+  }
+  return Math.max(0, Math.min(1, factor))
+}
+
+/**
+ * Effective playback rate for an SFX track (round 5, item 41):
+ * audio speed × voice effect × SFX rate × pitch factor (2^(semitones/12)).
+ * A media element has no independent pitch control (preservesPitch is
+ * false in the export), so pitch and speed move together — the pitch
+ * control IS a rate change, exactly like the voice effects.
+ */
+export function sfxPlaybackRate(track: MusicTrack): number {
+  const base = (track.speed ?? 1) * voiceEffectRate(track.voiceEffect)
+  const rate = track.sfxRate ?? 1
+  const pitch = track.sfxPitch ?? 0
+  return base * rate * Math.pow(2, pitch / 12)
 }
 
 /**
@@ -1672,6 +2192,29 @@ export function stickerVisualState(
       break
   }
   return { x, y, scale, opacity: base.opacity, rotation }
+}
+
+/**
+ * Visual state of a PIP overlay (round 5, item 1 — motion tracking).
+ * Keyframes, when present, are CENTRE positions (the point the PIP
+ * follows); the base x/y is the top-left corner. `centered` tells the
+ * caller which anchor the returned x/y uses, so preview and export
+ * can both place the PIP the same way.
+ */
+export function pipVisualState(
+  pip: PipOverlay,
+  localSeconds: number,
+): { x: number; y: number; opacity: number; centered: boolean } {
+  const dur = Math.max(0.1, pip.duration)
+  const t01 = Math.max(0, Math.min(1, localSeconds / dur))
+  const keys = pip.keyframes ?? []
+  const vs = interpolateKeyframes(keys, t01, {
+    x: pip.x,
+    y: pip.y,
+    scale: 1,
+    opacity: pip.opacity ?? 1,
+  })
+  return { x: vs.x, y: vs.y, opacity: vs.opacity, centered: keys.length > 0 }
 }
 
 /**
@@ -1843,6 +2386,25 @@ export function migrateEdit(edit: EditorEdit): EditorEdit {
     if (typeof seg.grain !== 'number') seg.grain = 0
     seg.grain = Math.max(0, Math.min(1, seg.grain))
     if (typeof seg.stabilize !== 'boolean') seg.stabilize = false
+    // Round 5, §17: new segment fields.
+    if (seg.velocityCurve !== undefined && seg.velocityCurve !== null) {
+      const norm = normaliseVelocityCurve(seg.velocityCurve)
+      seg.velocityCurve = norm
+    }
+    if (seg.advancedMask !== undefined && seg.advancedMask !== null) {
+      if (!Array.isArray(seg.advancedMask.points) || seg.advancedMask.points.length < 3) {
+        seg.advancedMask = null
+      }
+    }
+    if (seg.bgImageId !== undefined && typeof seg.bgImageId !== 'string') seg.bgImageId = null
+    if (seg.nested !== undefined && seg.nested !== null) {
+      // Nested edits migrate too, but only one level deep — a nested
+      // segment inside a nested edit loses its own nesting.
+      const inner = migrateEdit(seg.nested as EditorEdit)
+      for (const innerSeg of inner.segments) innerSeg.nested = null
+      seg.nested = inner
+    }
+    if (typeof seg.note !== 'string') seg.note = ''
   }
   for (const text of edit.texts) {
     if (!text.animation) text.animation = 'none'
@@ -1864,6 +2426,24 @@ export function migrateEdit(edit: EditorEdit): EditorEdit {
     if (text.ttsVoice !== undefined && typeof text.ttsVoice !== 'string') delete text.ttsVoice
     if (text.ttsAudioId !== undefined && typeof text.ttsAudioId !== 'string') delete text.ttsAudioId
     if (text.words !== undefined && !Array.isArray(text.words)) delete text.words
+    // Round 5, §17: new text fields.
+    if (!TEXT_EFFECTS.some((e) => e.id === text.textEffect)) text.textEffect = 'none'
+    if (text.outlineGradient !== undefined && text.outlineGradient !== null) {
+      if (
+        typeof text.outlineGradient.from !== 'string' ||
+        typeof text.outlineGradient.to !== 'string'
+      ) {
+        text.outlineGradient = null
+      }
+    }
+    if (typeof text.extrudeDepth !== 'number') text.extrudeDepth = 4
+    text.extrudeDepth = Math.max(0, Math.min(24, text.extrudeDepth))
+    if (text.advancedMask !== undefined && text.advancedMask !== null) {
+      if (!Array.isArray(text.advancedMask.points) || text.advancedMask.points.length < 3) {
+        text.advancedMask = null
+      }
+    }
+    if (text.blend && !BLEND_MODES.some((b) => b.id === text.blend)) text.blend = 'normal'
   }
   for (const sticker of edit.stickers) {
     if (typeof sticker.opacity !== 'number') sticker.opacity = 1
@@ -1871,6 +2451,14 @@ export function migrateEdit(edit: EditorEdit): EditorEdit {
     if (!Array.isArray(sticker.keyframes)) sticker.keyframes = []
     sticker.mask = migrateMask(sticker.mask)
     if (!STICKER_ANIMATIONS.some((a) => a.id === sticker.animation)) sticker.animation = 'none'
+    // Round 5, §17: follow-text + advanced mask + extended blends.
+    if (sticker.followTextId !== undefined && typeof sticker.followTextId !== 'string') sticker.followTextId = null
+    if (sticker.advancedMask !== undefined && sticker.advancedMask !== null) {
+      if (!Array.isArray(sticker.advancedMask.points) || sticker.advancedMask.points.length < 3) {
+        sticker.advancedMask = null
+      }
+    }
+    if (sticker.blend && !BLEND_MODES.some((b) => b.id === sticker.blend)) sticker.blend = 'normal'
   }
   if (!Array.isArray(edit.shapes)) edit.shapes = []
   for (const shape of edit.shapes) {
@@ -1882,12 +2470,27 @@ export function migrateEdit(edit: EditorEdit): EditorEdit {
     if (typeof shape.strokeWidth !== 'number') shape.strokeWidth = 0
     if (typeof shape.fill !== 'string') shape.fill = '#ffffff'
     if (typeof shape.stroke !== 'string') shape.stroke = '#000000'
+    if (shape.blend && !BLEND_MODES.some((b) => b.id === shape.blend)) shape.blend = 'normal'
   }
   const migratePip = (pip: PipOverlay): void => {
     if (typeof pip.opacity !== 'number') pip.opacity = 1
     if (!pip.blend) pip.blend = 'normal'
     pip.chroma = migrateChromaKey(pip.chroma)
     pip.mask = migrateMask(pip.mask)
+    // Round 5, §17: advanced mask + border/shadow + extended blends.
+    if (pip.advancedMask !== undefined && pip.advancedMask !== null) {
+      if (!Array.isArray(pip.advancedMask.points) || pip.advancedMask.points.length < 3) {
+        pip.advancedMask = null
+      }
+    }
+    if (typeof pip.borderWidth !== 'number') pip.borderWidth = 0
+    pip.borderWidth = Math.max(0, Math.min(20, pip.borderWidth))
+    if (typeof pip.borderColor !== 'string' || pip.borderColor.length === 0) pip.borderColor = '#ffffff'
+    if (typeof pip.shadow !== 'number') pip.shadow = 0
+    pip.shadow = Math.max(0, Math.min(1, pip.shadow))
+    // Round 5, item 1: motion-tracking keyframes (empty by default).
+    if (!Array.isArray(pip.keyframes)) pip.keyframes = []
+    if (pip.blend && !BLEND_MODES.some((b) => b.id === pip.blend)) pip.blend = 'normal'
   }
   for (const pip of edit.pips) migratePip(pip)
   for (const pip of edit.pips2) migratePip(pip)
@@ -1913,6 +2516,13 @@ export function migrateEdit(edit: EditorEdit): EditorEdit {
     if (typeof track.muted !== 'boolean') track.muted = false
     if (typeof track.locked !== 'boolean') track.locked = false
     if (typeof track.solo !== 'boolean') track.solo = false
+    // Round 5, §17: new music-track fields.
+    if (typeof track.crossfadeSeconds !== 'number') track.crossfadeSeconds = 0
+    track.crossfadeSeconds = Math.max(0, Math.min(5, track.crossfadeSeconds))
+    if (typeof track.sfxRate !== 'number') track.sfxRate = 1
+    track.sfxRate = Math.max(0.5, Math.min(2, track.sfxRate))
+    if (typeof track.sfxPitch !== 'number') track.sfxPitch = 0
+    track.sfxPitch = Math.max(-12, Math.min(12, track.sfxPitch))
   }
   // Round 4, §1: edit-level fields.
   if (!edit.canvasBg || typeof edit.canvasBg !== 'object') edit.canvasBg = { ...DEFAULT_CANVAS_BG }
@@ -1928,6 +2538,40 @@ export function migrateEdit(edit: EditorEdit): EditorEdit {
   )
   if (edit.splitScreen !== 'side' && edit.splitScreen !== 'top') edit.splitScreen = 'none'
   if (edit.reframeMode !== 'center' && edit.reframeMode !== 'face') edit.reframeMode = 'off'
+  // Round 5, §17: edit-level fields.
+  if (!Array.isArray(edit.adjustmentLayers)) edit.adjustmentLayers = []
+  edit.adjustmentLayers = edit.adjustmentLayers.filter(
+    (l): l is AdjustmentLayer =>
+      !!l && typeof l.id === 'string' && typeof l.start === 'number' && typeof l.end === 'number'
+      && l.end > l.start,
+  )
+  if (!edit.camAngles || typeof edit.camAngles !== 'object') edit.camAngles = { switches: [] }
+  if (!Array.isArray(edit.camAngles.switches)) edit.camAngles.switches = []
+  edit.camAngles.switches = edit.camAngles.switches
+    .filter((s) => s && typeof s.t === 'number' && (s.angle === 'a' || s.angle === 'b'))
+    .sort((a, b) => a.t - b.t)
+  if (!edit.grade || typeof edit.grade !== 'object') edit.grade = {}
+  if (edit.grade.lutId !== undefined && edit.grade.lutId !== null && typeof edit.grade.lutId !== 'string') {
+    edit.grade.lutId = null
+  }
+  if (!Array.isArray(edit.customLuts)) edit.customLuts = []
+  edit.customLuts = edit.customLuts.filter(
+    (l): l is CustomLut =>
+      !!l && typeof l.id === 'string' && typeof l.name === 'string' && typeof l.cubeText === 'string',
+  )
+  if (!edit.mastering || typeof edit.mastering !== 'object') edit.mastering = { ...DEFAULT_MASTERING_SETTINGS }
+  if (typeof edit.mastering.enabled !== 'boolean') edit.mastering.enabled = false
+  if (typeof edit.mastering.targetLufs !== 'number') edit.mastering.targetLufs = -14
+  edit.mastering.targetLufs = Math.max(-30, Math.min(0, edit.mastering.targetLufs))
+  if (!DUCKING_PROFILES[edit.duckingProfile as DuckingProfileId]) edit.duckingProfile = 'voiceover'
+  if (
+    edit.safeAreaPreset !== null &&
+    edit.safeAreaPreset !== undefined &&
+    !SAFE_AREA_PRESETS[edit.safeAreaPreset as SafeAreaPlatform]
+  ) {
+    edit.safeAreaPreset = null
+  }
+  if (edit.safeAreaPreset === undefined) edit.safeAreaPreset = null
   return edit
 }
 

@@ -10,6 +10,11 @@ import { BrandKitPage } from './pages/BrandKit'
 import { ClipperPage } from './pages/Clipper'
 import { DashboardPage } from './pages/Dashboard'
 import { EditorPage } from './pages/Editor'
+import { EditorAudioLibraryPage } from './pages/EditorAudioLibrary'
+import { EditorEffectsPage } from './pages/EditorEffects'
+import { EditorExportPresetsPage } from './pages/EditorExportPresets'
+import { EditorShortcutsPage } from './pages/EditorShortcuts'
+import { EditorTemplatesPage } from './pages/EditorTemplates'
 import { ExportsPage } from './pages/Exports'
 import { HelpPage } from './pages/Help'
 import { JobDetailPage } from './pages/JobDetail'
@@ -91,6 +96,15 @@ export function App() {
                     via OAuth, for posting from the queue. */}
                 <Route path="accounts" element={<ConnectedAccountsPage />} />
                 <Route path="editor" element={<EditorPage />} />
+                {/* Round 5 (2026-12-04, §17 items 21–25): Studio Editor
+                    standalone pages — templates, effects, audio, export
+                    presets, shortcuts. Each hands off to /editor via a
+                    localStorage pending key. */}
+                <Route path="editor/templates" element={<EditorTemplatesPage />} />
+                <Route path="editor/effects" element={<EditorEffectsPage />} />
+                <Route path="editor/audio-library" element={<EditorAudioLibraryPage />} />
+                <Route path="editor/export-presets" element={<EditorExportPresetsPage />} />
+                <Route path="editor/shortcuts" element={<EditorShortcutsPage />} />
                 <Route path="captions" element={<Navigate to="/settings" replace />} />
                 <Route path="brand-kit" element={<BrandKitPage />} />
                 <Route path="exports" element={<ExportsPage />} />

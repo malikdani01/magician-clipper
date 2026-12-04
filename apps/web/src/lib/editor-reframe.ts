@@ -17,8 +17,9 @@
  * import from CDN at runtime — same pattern as editor-segmentation.ts).
  */
 
-import type { VideoSegment } from './editor-model'
-import { segmentSourceAt, segmentTimelineLength } from './editor-model'
+import type { VideoKeyframe, VideoSegment } from './editor-model'
+import { segmentPosFromSource, segmentSourceAt, segmentTimelineLength } from './editor-model'
+import { decodeFileToMono } from './editor-beats'
 
 export interface ReframeWindow {
   x: number
@@ -477,4 +478,183 @@ export async function pickSharpestFrame(
     if (score > best.score) best = { time: t, score: Math.round(score * 100) / 100 }
   }
   return best.score < 0 ? { time: times[0] ?? 0, score: 0 } : best
+}
+
+// ---------------------------------------------------------------------------
+// Round 5 — per-face reframe pan keyframes (item 10) + auto-zoom on
+// speaker change (item 60)
+// ---------------------------------------------------------------------------
+
+export interface FacePanResult {
+  /** Video keyframes (t 0..1 of the segment) panning the crop window to the face. */
+  keyframes: VideoKeyframe[]
+  /** Samples where a face was actually found. */
+  facesFound: number
+  samples: number
+  note: string
+}
+
+/**
+ * Face-tracked pan keyframes (round 5, item 10): detect the largest
+ * face at ~2 fps across the segment (MediaPipe FaceDetector on proxy
+ * frames, via `detectFaceWindows`), then emit video keyframes whose x
+ * offset moves the reframe window onto the face. The caller sets
+ * `seg.crop` to the target-ratio window first (centre or the face
+ * window at the first sample) — the keyframes only PAN it. When no
+ * face is found at a sample the previous position holds; when no face
+ * is found anywhere the keyframes are all x = 0, i.e. the centre
+ * reframe — the honest fallback, stated in `note`.
+ */
+export async function computeFacePanKeyframes(
+  file: File,
+  seg: VideoSegment,
+  targetRatio: number,
+  options?: { sampleFps?: number },
+): Promise<FacePanResult> {
+  const sampleFps = options?.sampleFps ?? 2
+  const segLen = segmentTimelineLength(seg)
+  if (segLen <= 0) {
+    return { keyframes: [], facesFound: 0, samples: 0, note: 'Segment is too short to reframe.' }
+  }
+  const step = 1 / Math.max(1, sampleFps)
+  const positions: number[] = []
+  for (let pos = 0; pos <= segLen + 0.001; pos += step) positions.push(pos)
+  if (positions[positions.length - 1] < segLen - 0.01) positions.push(segLen)
+  const sourceTimes = positions.map((pos) => segmentSourceAt(seg, pos))
+  const faces = await detectFaceWindows(file, sourceTimes)
+  // Source frame size: probe from the video element via the first
+  // detection pass is not exposed, so read it from a fresh load.
+  const video = await loadVideoElement(file)
+  const sourceW = video.videoWidth
+  const sourceH = video.videoHeight
+  if (sourceW < 1 || sourceH < 1) {
+    return { keyframes: [], facesFound: 0, samples: positions.length, note: 'Could not read the video size.' }
+  }
+  const keyframes: VideoKeyframe[] = []
+  let facesFound = 0
+  let lastX = 0
+  positions.forEach((pos, i) => {
+    const face = faces.get(sourceTimes[i]) ?? null
+    let x = lastX
+    if (face) {
+      facesFound++
+      const window = faceReframeWindow(face, sourceW, sourceH, targetRatio)
+      // Pan offset: face-window centre minus the frame centre.
+      x = window.x + window.w / 2 - 0.5
+      lastX = x
+    }
+    keyframes.push({
+      t: Math.round((pos / segLen) * 1000) / 1000,
+      x: Math.round(x * 1000) / 1000,
+      y: 0,
+      scale: 1,
+      opacity: 1,
+      rotate: 0,
+    })
+  })
+  const note =
+    facesFound === 0
+      ? 'No face found in this piece — falling back to the centre reframe.'
+      : facesFound < positions.length
+        ? `Face found in ${facesFound} of ${positions.length} samples; the pan holds the last face position where none was found.`
+        : `Face tracked across all ${positions.length} samples.`
+  return { keyframes, facesFound, samples: positions.length, note }
+}
+
+export interface SpeakerZoomResult {
+  /** Video keyframes (t 0..1 of the segment) punching in on loud moments. */
+  keyframes: VideoKeyframe[]
+  /** Loud moments found. */
+  loudMoments: number
+  note: string
+}
+
+/**
+ * Auto-zoom on speaker change (round 5, item 60): energy-based
+ * punch-in. RMS per ~0.25 s window of the segment's audio; a window
+ * is "loud" when its RMS is above `thresholdDb` AND a local maximum
+ * over its neighbours. Each loud moment gets a punch-in keyframe
+ * (scale = `zoom`) with release keyframes 0.2 s either side
+ * (scale 1). No face detection is involved — this is audio energy
+ * only, and the note says so. Returns no keyframes when the audio is
+ * flat or silent.
+ */
+export async function computeSpeakerZoomKeyframes(
+  file: File,
+  seg: VideoSegment,
+  options?: { zoom?: number; windowSeconds?: number; thresholdDb?: number },
+): Promise<SpeakerZoomResult> {
+  const zoom = Math.max(1.05, Math.min(2, options?.zoom ?? 1.3))
+  const windowSeconds = options?.windowSeconds ?? 0.25
+  const thresholdDb = options?.thresholdDb ?? -30
+  const segLen = segmentTimelineLength(seg)
+  if (segLen <= 0) {
+    return { keyframes: [], loudMoments: 0, note: 'Segment is too short to auto-zoom.' }
+  }
+  let mono: { samples: Float32Array; sampleRate: number }
+  try {
+    mono = await decodeFileToMono(file)
+  } catch {
+    throw new Error('Could not read audio from this file for auto-zoom.')
+  }
+  const { samples, sampleRate } = mono
+  const windowSize = Math.max(1, Math.round(sampleRate * windowSeconds))
+  const threshold = Math.pow(10, thresholdDb / 20)
+  // RMS per window, restricted to the segment's source range.
+  const windows: { sourceTime: number; rms: number }[] = []
+  const startSample = Math.floor(seg.sourceStart * sampleRate)
+  const endSample = Math.min(samples.length, Math.ceil(seg.sourceEnd * sampleRate))
+  for (let off = startSample; off < endSample; off += windowSize) {
+    const end = Math.min(endSample, off + windowSize)
+    let sum = 0
+    for (let i = off; i < end; i++) sum += samples[i] * samples[i]
+    const rms = Math.sqrt(sum / Math.max(1, end - off))
+    windows.push({ sourceTime: off / sampleRate, rms })
+  }
+  if (windows.length < 3) {
+    return { keyframes: [], loudMoments: 0, note: 'Not enough audio to measure speaker changes.' }
+  }
+  const loud: number[] = []
+  for (let i = 0; i < windows.length; i++) {
+    const rms = windows[i].rms
+    if (rms < threshold) continue
+    const prev = i > 0 ? windows[i - 1].rms : 0
+    const next = i < windows.length - 1 ? windows[i + 1].rms : 0
+    if (rms >= prev && rms >= next) loud.push(i)
+  }
+  // Merge loud windows closer than 0.5 s apart (one punch-in, not a strobe).
+  const merged: number[] = []
+  for (const idx of loud) {
+    const last = merged[merged.length - 1]
+    if (last !== undefined && windows[idx].sourceTime - windows[last].sourceTime < 0.5) continue
+    merged.push(idx)
+  }
+  const keyframes: VideoKeyframe[] = []
+  const push = (t01: number, scale: number): void => {
+    const t = Math.max(0, Math.min(1, t01))
+    const last = keyframes[keyframes.length - 1]
+    if (last && Math.abs(last.t - t) < 0.01) {
+      last.scale = scale
+      return
+    }
+    keyframes.push({ t: Math.round(t * 1000) / 1000, x: 0, y: 0, scale, opacity: 1, rotate: 0 })
+  }
+  for (const idx of merged) {
+    const sourceTime = windows[idx].sourceTime
+    const pos = segmentPosFromSource(seg, Math.max(0, sourceTime - seg.sourceStart))
+    const t01 = pos / segLen
+    const release = 0.2 / segLen
+    push(t01 - release, 1)
+    push(t01, zoom)
+    push(t01 + release, 1)
+  }
+  keyframes.sort((a, b) => a.t - b.t)
+  return {
+    keyframes,
+    loudMoments: merged.length,
+    note:
+      merged.length === 0
+        ? 'No loud moment stood out from the rest of the audio — no zoom keyframes added.'
+        : `${merged.length} loud moment(s) found by audio energy (not face detection); punch-in ${zoom.toFixed(2)}x with 0.2s releases.`,
+  }
 }
