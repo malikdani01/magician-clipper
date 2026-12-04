@@ -16,7 +16,7 @@
  * encrypted end-to-end (RFC 8291) — this worker only ever sees
  * the decrypted JSON the browser hands it.
  */
-const CACHE = 'magician-clipper-v2'
+const CACHE = 'magician-clipper-v3' // bumped 2026-12-05: new Magician Clipper logo icons (user-supplied) replace the old "M" icons; old v2 cache must not keep serving them
 const PRECACHE = ['/', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png']
 
 self.addEventListener('install', (event) => {
