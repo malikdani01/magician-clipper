@@ -14,10 +14,12 @@ use App\Models\User;
 use App\Models\UserPlan;
 use App\Models\UserSetting;
 use App\Support\DatabaseBackup;
+use App\Support\BulkJobNotifier;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
 use App\Support\PushDispatcher;
 use App\Support\StorageUsage;
+use App\Support\UserNotifier;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -310,6 +312,20 @@ class AdminController extends Controller
             'email' => $user->email,
         ]);
 
+        // Full notification coverage (2026-12-06): tell the user
+        // WHY they cannot log in. Push still reaches their browser
+        // (a PushSubscription is per-browser, not per-session) —
+        // that is the point: a suspended user otherwise finds out
+        // only from a bare login refusal.
+        UserNotifier::notify(
+            $user->fresh(),
+            Notification::TYPE_ACCOUNT_SUSPENDED,
+            'Your account was suspended',
+            'Your account was suspended — contact the admin to restore access.',
+            '/',
+            "account_suspended:{$user->id}:{$user->suspended_at->timestamp}",
+        );
+
         return response()->json(['user' => $user->fresh()]);
     }
 
@@ -329,6 +345,17 @@ class AdminController extends Controller
         AdminActivityLog::record($request->user(), 'user.activated', 'user', $user->id, [
             'email' => $user->email,
         ]);
+
+        // Full notification coverage (2026-12-06): tell the user
+        // they can sign in again (bell + push).
+        UserNotifier::notify(
+            $user->fresh(),
+            Notification::TYPE_ACCOUNT_ACTIVATED,
+            'Your account is active again',
+            'Your account is active again — you can sign in.',
+            '/',
+            "account_activated:{$user->id}:".now()->timestamp,
+        );
 
         return response()->json(['user' => $user->fresh()]);
     }
@@ -389,6 +416,20 @@ class AdminController extends Controller
         AdminActivityLog::record($request->user(), 'user.password_reset', 'user', $user->id, [
             'email' => $user->email,
         ]);
+
+        // Full notification coverage (2026-12-06): a password
+        // change IS a notifiable event — the user whose password
+        // was reset is told (bell + push, tap → login). The
+        // temporary password itself is NEVER in the notification
+        // (it is shown to the admin once, in this response only).
+        UserNotifier::notify(
+            $user->fresh(),
+            Notification::TYPE_PASSWORD_RESET,
+            'Your password was reset',
+            'Your password was reset by an admin — sign in with the temporary password they shared with you.',
+            '/login',
+            "password_reset:{$user->id}:".now()->timestamp,
+        );
 
         return response()->json([
             'message' => 'Password reset — show this password to the user once; it will not be shown again.',
@@ -656,24 +697,32 @@ class AdminController extends Controller
         // 'cancelling' and is pushed when the worker finalises it.)
         // The bell gets the same cancelled row here (2026-12-06:
         // every event has a bell row now, not just ready/failed).
+        //
+        // Full coverage (2026-12-06): a job in a multi-job bulk
+        // batch gets NO per-job bell + push here — the batch gets
+        // ONE summary when its last job finishes.
         if ($target === ProcessingJob::STATE_CANCELLED) {
-            Notification::firstOrCreate(
-                [
-                    'user_id' => $job->user_id,
-                    'job_id' => $job->id,
-                    'type' => Notification::TYPE_JOB_CANCELLED,
-                ],
-                [
-                    'title' => "Job #{$job->id} was cancelled",
-                    'body' => 'Cancelled by an admin.',
-                    'link' => "/jobs/{$job->id}",
-                ]
-            );
-            PushDispatcher::dispatchJobEvent(
-                $job->fresh(),
-                PushDispatcher::EVENT_JOB_CANCELLED,
-                'Cancelled by an admin.',
-            );
+            if (BulkJobNotifier::isBulkGroup($job->fresh())) {
+                BulkJobNotifier::maybeDispatchSummary($job->fresh());
+            } else {
+                Notification::firstOrCreate(
+                    [
+                        'user_id' => $job->user_id,
+                        'job_id' => $job->id,
+                        'type' => Notification::TYPE_JOB_CANCELLED,
+                    ],
+                    [
+                        'title' => "Job #{$job->id} was cancelled",
+                        'body' => 'Cancelled by an admin.',
+                        'link' => "/jobs/{$job->id}",
+                    ]
+                );
+                PushDispatcher::dispatchJobEvent(
+                    $job->fresh(),
+                    PushDispatcher::EVENT_JOB_CANCELLED,
+                    'Cancelled by an admin.',
+                );
+            }
         }
 
         AdminActivityLog::record($request->user(), 'job.cancelled', 'job', $job->id, [
@@ -972,6 +1021,29 @@ class AdminController extends Controller
             $created += count($rows);
         }
 
+        // Full notification coverage (2026-12-06): a broadcast
+        // used to be bell-only — an announcement never reached
+        // the phone. Now every recipient also gets a push with the
+        // broadcast title + message (tap → dashboard). Chunked
+        // like the bell insert; best-effort per user — one dead
+        // endpoint never blocks the rest (dispatchUserEvent never
+        // throws). The push title is the broadcast title itself,
+        // so the bell row and the banner say the same thing.
+        $broadcastKey = 'broadcast:'.md5($validated['title'].$validated['message'].$now->timestamp);
+        foreach ($userIds->chunk(500) as $chunk) {
+            foreach (User::whereIn('id', $chunk->all())->get() as $recipient) {
+                PushDispatcher::dispatchUserEvent(
+                    $recipient,
+                    Notification::TYPE_BROADCAST,
+                    $validated['message'],
+                    '/',
+                    'clipper-broadcast',
+                    "{$broadcastKey}:{$recipient->id}",
+                    $validated['title'],
+                );
+            }
+        }
+
         AdminActivityLog::record($request->user(), 'notification.broadcast', null, null, [
             'target' => $validated['target'],
             'user_id' => $validated['target'] === 'user' ? (int) $validated['user_id'] : null,
@@ -1252,6 +1324,18 @@ class AdminController extends Controller
             'ends_at' => $userPlan->ends_at->toIso8601String(),
         ]);
 
+        // Full notification coverage (2026-12-06): tell the user
+        // their plan is active, with the end date (bell + push,
+        // tap → /plans).
+        UserNotifier::notify(
+            $planRequest->user,
+            Notification::TYPE_PLAN_APPROVED,
+            "Your {$planRequest->plan->name} plan is active",
+            "Your {$planRequest->plan->name} plan is active until {$userPlan->ends_at->format('j M Y')}.",
+            '/plans',
+            "plan_approved:{$userPlan->id}",
+        );
+
         return response()->json([
             'request' => $planRequest->fresh(),
             'user_plan' => $userPlan->load('plan:id,name'),
@@ -1285,6 +1369,18 @@ class AdminController extends Controller
             'plan' => $planRequest->plan->name,
         ]);
 
+        // Full notification coverage (2026-12-06): tell the user
+        // with the admin's exact reason (bell + push, tap → /plans).
+        // Before this they only saw it by opening the Plans page.
+        UserNotifier::notify(
+            $planRequest->user,
+            Notification::TYPE_PLAN_DECLINED,
+            "Your {$planRequest->plan->name} plan request was declined",
+            "Your {$planRequest->plan->name} plan request was declined — {$validated['reason']}",
+            '/plans',
+            "plan_declined:{$planRequest->id}",
+        );
+
         return response()->json(['request' => $planRequest->fresh()]);
     }
 
@@ -1313,6 +1409,18 @@ class AdminController extends Controller
             'ends_at' => $userPlan->ends_at->toIso8601String(),
         ]);
 
+        // Full notification coverage (2026-12-06): tell the user
+        // the admin gave them a plan, with the end date (bell +
+        // push, tap → /plans).
+        UserNotifier::notify(
+            $user,
+            Notification::TYPE_PLAN_ASSIGNED,
+            "You got the {$plan->name} plan",
+            "The admin gave you the {$plan->name} plan until {$userPlan->ends_at->format('j M Y')}.",
+            '/plans',
+            "plan_assigned:{$userPlan->id}",
+        );
+
         return response()->json(['user_plan' => $userPlan->load('plan:id,name')], 201);
     }
 
@@ -1335,6 +1443,24 @@ class AdminController extends Controller
             'user_id' => $userPlan->user_id,
             'plan_id' => $userPlan->plan_id,
         ]);
+
+        // Full notification coverage (2026-12-06): a revoked plan
+        // drops the user to Free immediately — tell them (bell +
+        // push, tap → /plans). Same family as approve/decline/
+        // assign; leaving it unwired would mean the user finds out
+        // only from the Plans page or a refused job.
+        $revokedUser = $userPlan->user;
+        if ($revokedUser !== null) {
+            $planName = $userPlan->plan?->name ?? 'plan';
+            UserNotifier::notify(
+                $revokedUser,
+                Notification::TYPE_PLAN_REVOKED,
+                "Your {$planName} plan was revoked",
+                "Your {$planName} plan was revoked by an admin — you're now on the Free plan.",
+                '/plans',
+                "plan_revoked:{$userPlan->id}",
+            );
+        }
 
         return response()->json(['user_plan' => $userPlan->fresh()->load('plan:id,name')]);
     }

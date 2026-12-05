@@ -11,18 +11,23 @@ use App\Models\ClipRerender;
 use App\Models\Notification;
 use App\Models\ProcessingJob;
 use App\Models\Project;
+use App\Models\ScheduledPost;
 use App\Models\StockFootageSetting;
+use App\Models\UserPlan;
 use App\Models\UserSetting;
 use App\Models\VoiceCloneSetting;
+use App\Support\BulkJobNotifier;
 use App\Support\CampaignChecklist;
 use App\Support\ChannelWatchService;
 use App\Support\MediaStorage;
 use App\Support\PlanService;
 use App\Support\PlatformSettings;
 use App\Support\PushDispatcher;
+use App\Support\UserNotifier;
 use App\Support\WebhookDispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -655,6 +660,14 @@ class MuseJobController extends Controller
         // a phone banner for one job replaces the last (same tag),
         // so without these rows a fast started → failed sequence
         // would leave no in-app record of the start or the cancel.
+        //
+        // Full coverage (2026-12-06): a job in a multi-job bulk
+        // batch gets NO per-job bell row here — the batch gets ONE
+        // summary when its last job finishes (BulkJobNotifier,
+        // called after the push block below). Webhooks are NOT
+        // summarised and still fire per job.
+        $isBulkBatch = BulkJobNotifier::isBulkGroup($job->fresh());
+        if (! $isBulkBatch) {
         if ($public === 'processing') {
             Notification::firstOrCreate(
                 [
@@ -716,6 +729,7 @@ class MuseJobController extends Controller
                 ]
             );
         }
+        }
 
         // Batch 20: fire the owner's webhooks on a real terminal
         // transition (this code only runs on a real transition — the
@@ -734,7 +748,9 @@ class MuseJobController extends Controller
         // (2026-12-06). Best-effort like webhooks: a push failure
         // never breaks this response; the dispatcher catches
         // everything, dedupes on (job, event), and prunes dead
-        // endpoints.
+        // endpoints. A bulk batch skips the per-job push (the
+        // summary below replaces it).
+        if (! $isBulkBatch) {
         match ($public) {
             'processing' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_STARTED),
             'ready' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_READY),
@@ -754,6 +770,11 @@ class MuseJobController extends Controller
             ),
             default => null,
         };
+        } else {
+            // One summary when the batch's last job finishes;
+            // no-op while any member is still in flight.
+            BulkJobNotifier::maybeDispatchSummary($job->fresh());
+        }
 
         // Keep the project in step with its job: the dashboard's Recent
         // projects list reads project.status, and it used to stay
@@ -1392,7 +1413,63 @@ class MuseJobController extends Controller
             'error_message' => $validated['error_message'] ?? ($next === ClipRerender::STATUS_FAILED ? 'Worker reported failure without a reason.' : null),
         ]);
 
+        // Full notification coverage (2026-12-06): a terminal
+        // re-render tells its owner. (The usual ready path is
+        // replaceClipFile / uploadVariantClip below — the worker
+        // reports ready there with the file — but a worker that
+        // reports ready/failed straight here notifies too. The
+        // dedupe key is per re-render + outcome, so the two paths
+        // can never double-notify the same re-render.)
+        if ($next === ClipRerender::STATUS_READY || $next === ClipRerender::STATUS_FAILED) {
+            $this->notifyRerender($rerender->fresh(), $next, $validated['error_message'] ?? null);
+        }
+
         return response()->json(['rerender' => $rerender->fresh()->toWorkerArray()]);
+    }
+
+    /**
+     * Full notification coverage (2026-12-06): bell + push for a
+     * finished clip re-render, to the clip's job owner only.
+     * Ready: "Your re-rendered clip is ready — <style> style."
+     * Failed: "Your clip re-render failed — <reason>." Tap goes
+     * to the parent job page (a re-render is not a job and has no
+     * page of its own). Best-effort via UserNotifier — a
+     * notification failure never breaks the worker's report.
+     */
+    private function notifyRerender(ClipRerender $rerender, string $status, ?string $reason = null): void
+    {
+        $clip = $rerender->clip;
+        $user = $rerender->user ?? $clip?->job?->user;
+        if ($user === null) {
+            return;
+        }
+
+        $jobId = $clip?->job_id;
+        $link = $jobId !== null ? "/jobs/{$jobId}" : '/jobs';
+        $style = $rerender->caption_style ?? 'default';
+
+        if ($status === ClipRerender::STATUS_READY) {
+            UserNotifier::notify(
+                $user,
+                Notification::TYPE_RERENDER_READY,
+                'Re-rendered clip is ready',
+                "Your re-rendered clip is ready — {$style} style.",
+                $link,
+                "rerender_ready:{$rerender->id}",
+                $jobId,
+            );
+        } else {
+            $reasonText = $reason ?? $rerender->error_message ?? 'No reason was reported.';
+            UserNotifier::notify(
+                $user,
+                Notification::TYPE_RERENDER_FAILED,
+                'Clip re-render failed',
+                "Your clip re-render failed — {$reasonText}",
+                $link,
+                "rerender_failed:{$rerender->id}",
+                $jobId,
+            );
+        }
     }
 
     /**
@@ -1408,6 +1485,91 @@ class MuseJobController extends Controller
         $summary = ChannelWatchService::checkDue(10);
 
         return response()->json($summary);
+    }
+
+    /**
+     * Full notification coverage (2026-12-06) — POST
+     * /api/v1/muse/scheduled-posts/check-due: the bridge poll calls
+     * this on its 5-minute tick, right next to the channel-watch
+     * check, with the same auth (X-Muse-Api-Key) and throttle
+     * (1/min). Two reminders, both best-effort, never throwing:
+     *
+     * (i) Due scheduled posts: status=scheduled, scheduled_at
+     * passed, never reminded — ONE push + bell each ("Your
+     * scheduled post is due — <clip title> on <platform> is ready
+     * to post.", tap → /schedule) and reminded_at is set, so the
+     * next sweep skips it. The row stays 'scheduled' until the
+     * user posts or cancels it — nothing is ever auto-posted.
+     * (ii) Expired plans: status=active, ends_at passed — flipped
+     * to 'expired' (the same lazy flip PlanService::activePlan
+     * does on read) + ONE push + bell each. The flip itself is
+     * the dedupe marker: a plan already flipped by a read is
+     * never re-notified by this sweep.
+     */
+    public function checkScheduledPostsDue(Request $request)
+    {
+        $dueReminded = 0;
+        $plansExpired = 0;
+
+        try {
+            $duePosts = ScheduledPost::where('status', ScheduledPost::STATUS_SCHEDULED)
+                ->where('scheduled_at', '<=', now())
+                ->whereNull('reminded_at')
+                ->with(['clip', 'user'])
+                ->get();
+            foreach ($duePosts as $post) {
+                $user = $post->user;
+                if ($user === null) {
+                    continue;
+                }
+                $clipTitle = $post->clip?->title ?? 'a clip';
+                $platform = match ($post->platform) {
+                    'instagram' => 'Instagram',
+                    default => 'TikTok',
+                };
+                UserNotifier::notify(
+                    $user,
+                    Notification::TYPE_POST_DUE,
+                    'Your scheduled post is due',
+                    "Your scheduled post is due — {$clipTitle} on {$platform} is ready to post.",
+                    '/schedule',
+                    "post_due:{$post->id}",
+                );
+                $post->update(['reminded_at' => now()]);
+                $dueReminded++;
+            }
+
+            $expiredPlans = UserPlan::where('status', UserPlan::STATUS_ACTIVE)
+                ->where('ends_at', '<', now())
+                ->with(['user', 'plan'])
+                ->get();
+            foreach ($expiredPlans as $userPlan) {
+                $userPlan->update(['status' => UserPlan::STATUS_EXPIRED]);
+                $user = $userPlan->user;
+                if ($user === null) {
+                    continue;
+                }
+                $planName = $userPlan->plan?->name ?? 'plan';
+                UserNotifier::notify(
+                    $user,
+                    Notification::TYPE_PLAN_EXPIRED,
+                    "Your {$planName} plan expired",
+                    "Your {$planName} plan expired — you're now on the Free plan.",
+                    '/plans',
+                    "plan_expired:{$userPlan->id}",
+                );
+                $plansExpired++;
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Scheduled-post due check failed', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        return response()->json([
+            'due_posts_reminded' => $dueReminded,
+            'plans_expired' => $plansExpired,
+        ]);
     }
 
     /**
@@ -1523,6 +1685,10 @@ class MuseJobController extends Controller
             'ost_burned_text' => $rerender->headline_override ?? $clip->ost_burned_text,
         ]);
         $rerender->update(['status' => ClipRerender::STATUS_READY, 'error_message' => null]);
+
+        // Full notification coverage (2026-12-06): the re-rendered
+        // clip is ready — tell its owner (bell + push, job page).
+        $this->notifyRerender($rerender->fresh(), ClipRerender::STATUS_READY);
 
         // Only now, with the new file safely recorded, remove the old
         // ones — a failure above leaves the original clip intact.
@@ -1701,6 +1867,10 @@ class MuseJobController extends Controller
             'variant_of_clip_id' => $clip->id,
         ]);
         $rerender->update(['status' => ClipRerender::STATUS_READY, 'error_message' => null]);
+
+        // Full notification coverage (2026-12-06): the Variant B
+        // render is ready — tell its owner (bell + push, job page).
+        $this->notifyRerender($rerender->fresh(), ClipRerender::STATUS_READY);
 
         // Batch 11: a Variant B is a new rendered clip row — it
         // counts against the owner's active plan like a main clip.

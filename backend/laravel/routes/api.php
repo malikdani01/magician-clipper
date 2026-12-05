@@ -492,6 +492,12 @@ Route::prefix('v1')->group(function () {
         // (one call a minute; a run checks at most 10 watches).
         Route::post('/channel-watches/check', [MuseJobController::class, 'checkChannelWatches'])
             ->middleware('throttle:1,1');
+        // Full notification coverage (2026-12-06): the bridge poll
+        // checks due scheduled posts + expired plans here, right
+        // next to the channel-watch check — same auth, same
+        // 1/min throttle.
+        Route::post('/scheduled-posts/check-due', [MuseJobController::class, 'checkScheduledPostsDue'])
+            ->middleware('throttle:1,1');
         Route::post('/clips/{clip}/file', [MuseJobController::class, 'replaceClipFile'])
             ->middleware('throttle:30,1');
         // Batch 9: an A/B variant render uploads as a NEW clip row

@@ -90,10 +90,15 @@ if [ "${1:-}" = "--once" ]; then
   if [ -n "$_muse_key" ]; then
     _watch_out="$(curl -fsS -m 30 -X POST "$_muse_base/api/v1/muse/channel-watches/check" -H "X-Muse-Api-Key: $_muse_key" 2>&1 || true)"
     printf '%s\n' "channel-watch check: ${_watch_out:-<no response>}" >>"$LOG_FILE" 2>&1 || true
+    # Full notification coverage (2026-12-06): same tick, same
+    # pattern — remind due scheduled posts + expire lapsed plans
+    # (best-effort, never blocks the poll).
+    _due_out="$(curl -fsS -m 30 -X POST "$_muse_base/api/v1/muse/scheduled-posts/check-due" -H "X-Muse-Api-Key: $_muse_key" 2>&1 || true)"
+    printf '%s\n' "scheduled-post due check: ${_due_out:-<no response>}" >>"$LOG_FILE" 2>&1 || true
   else
     printf '%s\n' "channel-watch check: skipped (MUSE_JOB_API_KEY not found in backend/laravel/.env)" >>"$LOG_FILE" 2>&1 || true
   fi
-  unset _muse_key _muse_base _watch_out
+  unset _muse_key _muse_base _watch_out _due_out
   # Forward any extra flags (e.g. --job-id N) to the worker.
   exec "$VENV_PY" "$ENGINE_DIR/workers/muse_worker.py" --once "$@" >>"$LOG_FILE" 2>&1
 fi

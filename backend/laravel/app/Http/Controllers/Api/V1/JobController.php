@@ -13,6 +13,7 @@ use App\Models\Project;
 use App\Models\User;
 use App\Support\CampaignBriefParser;
 use App\Support\CampaignChecklist;
+use App\Support\BulkJobNotifier;
 use App\Support\JobSettingsRules;
 use App\Support\MediaStorage;
 use App\Support\PlatformGate;
@@ -630,6 +631,12 @@ class JobController extends Controller
         }
 
         $jobs = [];
+        // Full notification coverage (2026-12-06): one uuid for
+        // the whole batch — the notifier replaces the per-job
+        // pushes + bell rows with ONE summary when the batch
+        // finishes. A 1-link "bulk" still gets the id, but the
+        // notifier treats a 1-job group as a normal single job.
+        $bulkGroupId = (string) Str::uuid();
         foreach ($urls as $url) {
             $jobProject = $project ?? $user->projects()->create([
                 'title' => $validated['title'] ?? ('Clip job — '.parse_url($url, PHP_URL_HOST)),
@@ -644,6 +651,7 @@ class JobController extends Controller
                 'project_id' => $jobProject->id,
                 'user_id' => $user->id,
                 'media_asset_id' => null,
+                'bulk_group_id' => $bulkGroupId,
                 'state' => ProcessingJob::STATE_QUEUED,
                 'stage' => 'Queued',
                 'progress' => 0,
@@ -1330,24 +1338,32 @@ class JobController extends Controller
         // finalises it in MuseJobController.) The bell gets the same
         // cancelled row here (2026-12-06: every event has a bell
         // row now, not just ready/failed).
+        //
+        // Full coverage (2026-12-06): a job in a multi-job bulk
+        // batch gets NO per-job bell + push here — the batch gets
+        // ONE summary when its last job finishes.
         if ($target === ProcessingJob::STATE_CANCELLED) {
-            Notification::firstOrCreate(
-                [
-                    'user_id' => $job->user_id,
-                    'job_id' => $job->id,
-                    'type' => Notification::TYPE_JOB_CANCELLED,
-                ],
-                [
-                    'title' => "Job #{$job->id} was cancelled",
-                    'body' => 'You cancelled this job.',
-                    'link' => "/jobs/{$job->id}",
-                ]
-            );
-            PushDispatcher::dispatchJobEvent(
-                $job->fresh(),
-                PushDispatcher::EVENT_JOB_CANCELLED,
-                'You cancelled this job.',
-            );
+            if (BulkJobNotifier::isBulkGroup($job->fresh())) {
+                BulkJobNotifier::maybeDispatchSummary($job->fresh());
+            } else {
+                Notification::firstOrCreate(
+                    [
+                        'user_id' => $job->user_id,
+                        'job_id' => $job->id,
+                        'type' => Notification::TYPE_JOB_CANCELLED,
+                    ],
+                    [
+                        'title' => "Job #{$job->id} was cancelled",
+                        'body' => 'You cancelled this job.',
+                        'link' => "/jobs/{$job->id}",
+                    ]
+                );
+                PushDispatcher::dispatchJobEvent(
+                    $job->fresh(),
+                    PushDispatcher::EVENT_JOB_CANCELLED,
+                    'You cancelled this job.',
+                );
+            }
         }
 
         return response()->json(['job' => $job->fresh()->toUserArray()]);

@@ -23,11 +23,35 @@ class Notification extends Model
     public const TYPE_JOB_CANCELLED = 'job_cancelled';
     /** Batch 10: an admin broadcast (all users or one user). */
     public const TYPE_BROADCAST = 'broadcast';
+    /**
+     * Full notification coverage (2026-12-06): every remaining
+     * system event gets a bell row + a push through UserNotifier
+     * (dedupe_key = one row per event occurrence). The bell list
+     * endpoint and the bell component are type-generic — no UI
+     * change was needed for any of these.
+     */
+    public const TYPE_RERENDER_READY = 'rerender_ready';
+    public const TYPE_RERENDER_FAILED = 'rerender_failed';
+    public const TYPE_CHANNEL_WATCH_NEW_VIDEO = 'channel_watch_new_video';
+    public const TYPE_CHANNEL_WATCH_FAILED = 'channel_watch_failed';
+    public const TYPE_PLAN_APPROVED = 'plan_approved';
+    public const TYPE_PLAN_DECLINED = 'plan_declined';
+    public const TYPE_PLAN_ASSIGNED = 'plan_assigned';
+    public const TYPE_PLAN_EXPIRED = 'plan_expired';
+    /** An admin ended the user's plan early (revoke). */
+    public const TYPE_PLAN_REVOKED = 'plan_revoked';
+    public const TYPE_ACCOUNT_SUSPENDED = 'account_suspended';
+    public const TYPE_ACCOUNT_ACTIVATED = 'account_activated';
+    public const TYPE_BULK_FINISHED = 'bulk_finished';
+    public const TYPE_POST_DUE = 'post_due';
+    /** An admin reset the user's password (AdminController). */
+    public const TYPE_PASSWORD_RESET = 'password_reset';
 
     protected $fillable = [
         'user_id',
         'job_id',
         'type',
+        'dedupe_key',
         'title',
         'body',
         'link',

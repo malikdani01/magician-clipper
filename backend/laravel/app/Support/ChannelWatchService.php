@@ -5,6 +5,7 @@ namespace App\Support;
 use App\Http\Controllers\Api\V1\JobController;
 use App\Models\ChannelWatch;
 use App\Models\ChannelWatchDetection;
+use App\Models\Notification;
 use App\Models\ProcessingJob;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -339,13 +340,83 @@ class ChannelWatchService
             $watch->last_error = $created['error'];
             $watch->save();
 
+            // Full notification coverage (2026-12-06): the owner
+            // is told the job could NOT be created — otherwise
+            // they hear nothing at all (no job exists to fire its
+            // own started/ready pushes). Deduped per watch + video:
+            // the retries that follow must NOT re-notify.
+            self::notifyWatchEvent(
+                $watch,
+                Notification::TYPE_CHANNEL_WATCH_FAILED,
+                'channel_watch_failed',
+                "New video on ".self::channelLabel($watch),
+                "New video on ".self::channelLabel($watch)." — the clip job could not be created: {$created['error']}",
+                '/channel-watches',
+                (string) $latest['video_id'],
+            );
+
             return ['checked' => true, 'created_job_id' => null, 'video_id' => $latest['video_id'], 'error' => $created['error'], 'reason' => 'job_failed'];
         }
 
         $watch->last_error = null;
         $watch->save();
 
+        // Full notification coverage (2026-12-06): the owner is
+        // told a new video was found and clipping started. The
+        // job's own started/ready pushes still fire too — a
+        // different fact (detection vs progress), not a duplicate.
+        self::notifyWatchEvent(
+            $watch,
+            Notification::TYPE_CHANNEL_WATCH_NEW_VIDEO,
+            'channel_watch_new_video',
+            "New video on ".self::channelLabel($watch),
+            "New video on ".self::channelLabel($watch)." — clipping started as Job #{$created['job']->id}.",
+            "/jobs/{$created['job']->id}",
+            (string) $latest['video_id'],
+            $created['job']->id,
+        );
+
         return ['checked' => true, 'created_job_id' => $created['job']->id, 'video_id' => $latest['video_id'], 'error' => null, 'reason' => 'job_created'];
+    }
+
+    /** The channel as the user knows it (resolved title, else ref). */
+    private static function channelLabel(ChannelWatch $watch): string
+    {
+        $label = $watch->channel_title ?? $watch->channel_ref;
+
+        return $label !== null && trim((string) $label) !== '' ? (string) $label : 'the channel';
+    }
+
+    /**
+     * Bell + push for one watch event, to the watch owner only.
+     * Best-effort via UserNotifier (never throws, never breaks
+     * the check). Dedupe key is per watch + video + event, so a
+     * retried job_failed notifies exactly once.
+     */
+    private static function notifyWatchEvent(
+        ChannelWatch $watch,
+        string $type,
+        string $event,
+        string $title,
+        string $body,
+        string $link,
+        string $videoId,
+        ?int $jobId = null,
+    ): void {
+        $user = $watch->user;
+        if ($user === null) {
+            return;
+        }
+
+        UserNotifier::notify(
+            $user,
+            $type,
+            $title,
+            $body,
+            $link,
+            "{$event}:{$watch->id}:{$videoId}",
+            $jobId,
+        );
     }
 
     /**

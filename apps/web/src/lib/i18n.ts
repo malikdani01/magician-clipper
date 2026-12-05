@@ -332,7 +332,7 @@ const EN: Record<TranslationKey, string> = {
   tabWebhooks: 'Webhooks',
   pushTitle: 'Clip notifications',
   pushDesc:
-    'Get a phone notification when your clips start being made, are ready, fail, or get cancelled. Tap a notification to open its job page.',
+    'Get a phone notification for everything — clips ready or failed, re-renders, new videos found by channel watches, plan and account changes, and admin announcements. Tap a notification to open the page it is about.',
   pushEnable: 'Turn on phone notifications',
   pushDisable: 'Turn off phone notifications',
   pushOn: 'On — this phone will be notified',
@@ -534,7 +534,7 @@ const UR: Partial<Record<TranslationKey, string>> = {
   tabWebhooks: 'Webhooks',
   pushTitle: 'Clip notifications',
   pushDesc:
-    'Jab aapki clips ban rahi hon, tayyar hon, fail hon ya cancel hon to phone par notification milegi. Notification par tap karein to us job ka page khul jayega.',
+    'Har cheez ki phone par notification milegi — clips tayyar ya fail hon, re-render, channel watch par nayi video, plan ya account mein tabdeeli, aur admin announcements. Notification par tap karein to mutaliqa page khul jayega.',
   pushEnable: 'Phone notifications on karein',
   pushDisable: 'Phone notifications band karein',
   pushOn: 'On hai — is phone par notification aayegi',

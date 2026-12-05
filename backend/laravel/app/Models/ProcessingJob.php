@@ -178,6 +178,10 @@ class ProcessingJob extends Model
         // after transcription (null on silent jobs / jobs made
         // before this batch).
         'transcript_segments',
+        // Full notification coverage (2026-12-06): the bulk batch
+        // this job belongs to (one uuid per storeBulkLinks call).
+        // Null on single jobs and on jobs made before this deploy.
+        'bulk_group_id',
     ];
 
     protected function casts(): array

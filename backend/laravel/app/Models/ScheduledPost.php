@@ -51,6 +51,11 @@ class ScheduledPost extends Model
         'connected_account_id',
         'platform',
         'scheduled_at',
+        // Full notification coverage (2026-12-06): when the
+        // once-only "your post is due" reminder was sent (null =
+        // not reminded yet). The row stays 'scheduled' until the
+        // user posts or cancels it.
+        'reminded_at',
         'status',
         'post_attempted_at',
         'posted_at',
@@ -60,6 +65,7 @@ class ScheduledPost extends Model
 
     protected $casts = [
         'scheduled_at' => 'datetime',
+        'reminded_at' => 'datetime',
         'post_attempted_at' => 'datetime',
         'posted_at' => 'datetime',
     ];
