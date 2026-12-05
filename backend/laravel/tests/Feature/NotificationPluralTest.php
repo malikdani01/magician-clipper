@@ -81,7 +81,9 @@ class NotificationPluralTest extends TestCase
         $this->uploadClip($job['id'], 'Clip 1');
         $this->setStatus($job['id'], ['status' => 'Ready'])->assertStatus(200);
 
-        $notification = Notification::firstOrFail();
+        // The started row exists too now (2026-12-06) — pick the
+        // ready row by type, not the first row overall.
+        $notification = Notification::where('type', 'job_ready')->firstOrFail();
         $this->assertSame('1 clip is ready to preview and download.', $notification->body);
     }
 
@@ -95,7 +97,7 @@ class NotificationPluralTest extends TestCase
         $this->uploadClip($job['id'], 'Clip 2');
         $this->setStatus($job['id'], ['status' => 'Ready'])->assertStatus(200);
 
-        $notification = Notification::firstOrFail();
+        $notification = Notification::where('type', 'job_ready')->firstOrFail();
         $this->assertSame('2 clips are ready to preview and download.', $notification->body);
     }
 

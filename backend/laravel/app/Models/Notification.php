@@ -11,6 +11,16 @@ class Notification extends Model
 
     public const TYPE_JOB_READY = 'job_ready';
     public const TYPE_JOB_FAILED = 'job_failed';
+    /**
+     * Notifications (2026-12-06): the bell keeps every job event,
+     * not just the terminal ones — a started job gets a row when
+     * the worker claims it, a cancelled job when the cancel is
+     * finalised. The phone banner for one job replaces the last
+     * (same tag), so without these rows a fast started → failed
+     * sequence would leave no in-app record of the start.
+     */
+    public const TYPE_JOB_STARTED = 'job_started';
+    public const TYPE_JOB_CANCELLED = 'job_cancelled';
     /** Batch 10: an admin broadcast (all users or one user). */
     public const TYPE_BROADCAST = 'broadcast';
 

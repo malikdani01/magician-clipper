@@ -78,16 +78,24 @@ class NotificationTest extends TestCase
         $user = User::factory()->create();
         $job = $this->createLinkJob($user);
 
-        // Processing alone notifies nobody.
+        // Processing creates the started bell row (2026-12-06: the
+        // bell keeps every job event now, not just the terminal
+        // ones — the old "Processing alone notifies nobody" rule
+        // is gone with the user's "sab notification alerts" ask).
         $this->setStatus($job['id'], ['status' => 'Processing'])->assertStatus(200);
-        $this->assertSame(0, Notification::count());
+        $this->assertSame(1, Notification::count());
+        $started = Notification::firstOrFail();
+        $this->assertSame('job_started', $started->type);
+        $this->assertSame("Job #{$job['id']} started", $started->title);
+        $this->assertSame('Your clips are being made now.', $started->body);
+        $this->assertSame("/jobs/{$job['id']}", $started->link);
 
         $this->uploadOneClip($job['id']);
 
         $this->setStatus($job['id'], ['status' => 'Ready'])->assertStatus(200);
-        $this->assertSame(1, Notification::count());
+        $this->assertSame(2, Notification::count());
 
-        $notification = Notification::firstOrFail();
+        $notification = Notification::where('type', 'job_ready')->firstOrFail();
         $this->assertSame($user->id, $notification->user_id);
         $this->assertSame($job['id'], $notification->job_id);
         $this->assertSame('job_ready', $notification->type);
@@ -99,7 +107,7 @@ class NotificationTest extends TestCase
         // A repeated Ready report is the same-status early return and
         // must NOT create a second notification.
         $this->setStatus($job['id'], ['status' => 'Ready'])->assertStatus(200);
-        $this->assertSame(1, Notification::count());
+        $this->assertSame(2, Notification::count());
     }
 
     public function test_failed_transition_creates_exactly_one_notification_with_the_reason(): void
@@ -125,6 +133,46 @@ class NotificationTest extends TestCase
             'error_reason' => 'yt-dlp failed: video unavailable',
         ])->assertStatus(200);
         $this->assertSame(1, Notification::count());
+    }
+
+    public function test_cancelled_transition_creates_a_notification_with_the_reason(): void
+    {
+        $user = User::factory()->create();
+        $job = $this->createLinkJob($user);
+
+        // In-flight: Processing creates the started row, the user
+        // cancel moves the job to 'cancelling' (no row yet — the
+        // cancel is only finalised when the worker reports it).
+        $this->setStatus($job['id'], ['status' => 'Processing'])->assertStatus(200);
+        $this->assertSame(1, Notification::count());
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/v1/jobs/{$job['id']}/cancel")
+            ->assertOk();
+        $this->assertSame(1, Notification::count());
+
+        // Worker finalises the cancel: the cancelled row carries the
+        // reason stored when the user asked for the cancel.
+        $this->setStatus($job['id'], ['status' => 'Cancelled'])->assertStatus(200);
+        $this->assertSame(2, Notification::count());
+        $cancelled = Notification::where('type', 'job_cancelled')->firstOrFail();
+        $this->assertSame("Job #{$job['id']} was cancelled", $cancelled->title);
+        $this->assertSame('You cancelled this job.', $cancelled->body);
+        $this->assertSame("/jobs/{$job['id']}", $cancelled->link);
+    }
+
+    public function test_user_cancel_of_queued_job_creates_cancelled_notification_at_once(): void
+    {
+        $user = User::factory()->create();
+        $job = $this->createLinkJob($user);
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/v1/jobs/{$job['id']}/cancel")
+            ->assertOk();
+
+        $this->assertSame(1, Notification::count());
+        $cancelled = Notification::firstOrFail();
+        $this->assertSame('job_cancelled', $cancelled->type);
+        $this->assertSame('You cancelled this job.', $cancelled->body);
     }
 
     public function test_list_read_and_read_all_are_scoped_to_the_owner(): void

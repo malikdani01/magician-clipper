@@ -164,6 +164,11 @@ class ProcessingJob extends Model
         'retry_count',
         'retry_after_at',
         'failure_history',
+        // Notifications (2026-12-06): why the job was cancelled,
+        // stored when the cancel is requested (user: 'You cancelled
+        // this job.', admin: 'Cancelled by an admin.') so the push
+        // + bell for a worker-finalised cancel still carry it.
+        'cancellation_reason',
         // Batch 12: campaign compliance — the server-computed
         // checklist (on completion) and the user's manual brief
         // checks (ticked by hand on the job page).

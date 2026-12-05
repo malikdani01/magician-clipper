@@ -27,9 +27,10 @@ function timeAgo(iso: string): string {
 
 /**
  * Real notifications bell, shared by the user TopBar and the admin
- * header. The backend creates one notification when a job turns Ready
- * or Failed (one per job + type). Polls every 30s while signed in.
- * Clicking a notification marks it read and opens its job page.
+ * header. The backend creates one notification per job event —
+ * started, ready, failed, cancelled (one per job + type). Polls
+ * every 30s while signed in. Clicking a notification marks it
+ * read and opens its job page.
  */
 export function NotificationsBell() {
   const { token } = useAuth()

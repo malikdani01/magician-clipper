@@ -16,7 +16,7 @@
  * encrypted end-to-end (RFC 8291) — this worker only ever sees
  * the decrypted JSON the browser hands it.
  */
-const CACHE = 'magician-clipper-v4' // bumped 2026-12-05: new Magician Clipper logo icons (user-supplied) replace the old "M" icons; old v2 cache must not keep serving them
+const CACHE = 'magician-clipper-v5' // bumped 2026-12-06: notificationclick now focuses a tab already on the job page (pathname match) instead of opening a duplicate tab
 const PRECACHE = ['/', '/manifest.json', '/icons/icon-192.png', '/icons/icon-512.png']
 
 self.addEventListener('install', (event) => {
@@ -118,19 +118,28 @@ self.addEventListener('push', (event) => {
 
 // Web Push (2026-12-02): tapping the notification opens the job
 // page — focusing the tab if it is already open, otherwise
-// opening a new one.
+// opening a new one. The match is by pathname (2026-12-06): an
+// open tab on /jobs/28?tab=clips is the same job page, and an
+// exact-string match would have opened a duplicate tab instead.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const url =
     (event.notification.data && event.notification.data.url) || '/jobs'
-  const target = new URL(url, self.location.origin).href
+  const target = new URL(url, self.location.origin)
+  const targetPath = target.pathname
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
-        if (client.url === target && 'focus' in client) return client.focus()
+        try {
+          if (new URL(client.url).pathname === targetPath && 'focus' in client) {
+            return client.focus()
+          }
+        } catch {
+          // A client URL that cannot be parsed is not our job page.
+        }
       }
-      if (self.clients.openWindow) return self.clients.openWindow(target)
+      if (self.clients.openWindow) return self.clients.openWindow(target.href)
       return undefined
     }),
   )

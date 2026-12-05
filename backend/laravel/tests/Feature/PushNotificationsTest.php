@@ -273,11 +273,17 @@ class PushNotificationsTest extends TestCase
         $this->assertSame("clipper-job-{$job->id}", $payload['tag']);
         $this->assertSame("/jobs/{$job->id}", $payload['data']['url']);
         $this->assertSame('job.started', $payload['event']);
+        // The phone shows the app logo with the notification.
+        $this->assertSame('/icons/icon-192.png', $payload['icon']);
+        $this->assertSame('/icons/icon-192.png', $payload['badge']);
         $this->assertSame(1, PushDelivery::count());
-        // The in-app bell deliberately stays ready/failed only —
-        // a started job pushes to the phone and adds no bell row
-        // ("Processing alone notifies nobody", NotificationTest).
-        $this->assertSame(0, Notification::count());
+        // The bell gets a started row too (2026-12-06: every event
+        // has a bell row now, not just ready/failed).
+        $this->assertSame(1, Notification::count());
+        $started = Notification::firstOrFail();
+        $this->assertSame('job_started', $started->type);
+        $this->assertSame("Job #{$job->id} started", $started->title);
+        $this->assertSame("/jobs/{$job->id}", $started->link);
     }
 
     public function test_ready_push_carries_clip_count_and_best_viral_score(): void
@@ -324,6 +330,10 @@ class PushNotificationsTest extends TestCase
         $user = $this->makeUser();
         $this->createSubscription($user);
         $job = $this->makeJob($user, ProcessingJob::STATE_CANCELLING);
+        // The reason was stored when the user asked for the cancel
+        // (2026-12-06 audit gap: the worker-finalised path used to
+        // push with no reason at all).
+        $job->update(['cancellation_reason' => 'You cancelled this job.']);
 
         $this->withHeaders($this->museHeaders())
             ->patchJson("/api/v1/muse/jobs/{$job->id}/status", ['status' => 'Cancelled'])
@@ -332,9 +342,12 @@ class PushNotificationsTest extends TestCase
         $this->assertCount(1, $this->fakeSender->calls);
         $payload = json_decode($this->fakeSender->calls[0]['payload'], true);
         $this->assertStringContainsString('cancelled', $payload['body']);
+        $this->assertStringContainsString('You cancelled this job', $payload['body']);
         $this->assertSame('job.cancelled', $payload['event']);
-        // No bell row for a cancellation either — phone push only.
-        $this->assertSame(0, Notification::count());
+        // The bell row carries the same reason.
+        $this->assertSame(1, Notification::count());
+        $this->assertSame('job_cancelled', Notification::firstOrFail()->type);
+        $this->assertSame('You cancelled this job.', Notification::firstOrFail()->body);
     }
 
     public function test_user_cancel_of_queued_job_pushes_immediately(): void
@@ -352,6 +365,49 @@ class PushNotificationsTest extends TestCase
         $payload = json_decode($this->fakeSender->calls[0]['payload'], true);
         $this->assertSame('job.cancelled', $payload['event']);
         $this->assertStringContainsString('You cancelled this job', $payload['body']);
+        // The bell row is created at the same transition.
+        $this->assertSame(1, Notification::count());
+        $this->assertSame('job_cancelled', Notification::firstOrFail()->type);
+    }
+
+    public function test_admin_cancel_push_and_bell_carry_admin_reason(): void
+    {
+        $owner = $this->makeUser();
+        $admin = User::factory()->admin()->create();
+        $this->createSubscription($owner);
+        $job = $this->makeJob($owner, ProcessingJob::STATE_QUEUED);
+
+        $this->actingAs($admin, 'sanctum')
+            ->postJson("/api/v1/admin/jobs/{$job->id}/cancel")
+            ->assertOk();
+        $this->assertSame(ProcessingJob::STATE_CANCELLED, $job->fresh()->state);
+        $this->assertSame('Cancelled by an admin.', $job->fresh()->cancellation_reason);
+
+        $this->assertCount(1, $this->fakeSender->calls);
+        $payload = json_decode($this->fakeSender->calls[0]['payload'], true);
+        $this->assertSame('job.cancelled', $payload['event']);
+        $this->assertStringContainsString('Cancelled by an admin', $payload['body']);
+        $this->assertSame(1, Notification::count());
+        $this->assertSame('Cancelled by an admin.', Notification::firstOrFail()->body);
+    }
+
+    public function test_worker_finalised_cancel_without_stored_reason_falls_back_neutrally(): void
+    {
+        $user = $this->makeUser();
+        $this->createSubscription($user);
+        // A job cancelled before the reason column existed (or by
+        // any path that did not store one) still pushes + bells —
+        // with a neutral reason, never a bare "was cancelled".
+        $job = $this->makeJob($user, ProcessingJob::STATE_CANCELLING);
+
+        $this->withHeaders($this->museHeaders())
+            ->patchJson("/api/v1/muse/jobs/{$job->id}/status", ['status' => 'Cancelled'])
+            ->assertOk();
+
+        $this->assertCount(1, $this->fakeSender->calls);
+        $payload = json_decode($this->fakeSender->calls[0]['payload'], true);
+        $this->assertStringContainsString('Cancelled before it finished', $payload['body']);
+        $this->assertSame('Cancelled before it finished.', Notification::firstOrFail()->body);
     }
 
     public function test_push_goes_to_job_owner_only(): void

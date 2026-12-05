@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Avatar;
 use App\Models\LibraryMusic;
 use App\Models\MediaAsset;
+use App\Models\Notification;
 use App\Models\Plan;
 use App\Models\ProcessingJob;
 use App\Models\Project;
@@ -1306,6 +1307,13 @@ class JobController extends Controller
             ? ProcessingJob::STATE_CANCELLED
             : ProcessingJob::STATE_CANCELLING;
 
+        // Notifications (2026-12-06): remember WHY this job was
+        // cancelled, so the push + bell still carry the reason when
+        // the worker finalises an in-flight cancel later. Set before
+        // transitionTo — it saves, so the reason is persisted with
+        // the state change.
+        $job->cancellation_reason = 'You cancelled this job.';
+
         try {
             $job->transitionTo($target);
         } catch (InvalidArgumentException $e) {
@@ -1319,9 +1327,22 @@ class JobController extends Controller
         // reaches the worker, so no worker report will ever notify
         // it — push at this transition instead. (An in-flight job
         // goes to 'cancelling' and is pushed when the worker
-        // finalises it in MuseJobController.) No in-app bell row:
-        // the bell stays ready/failed only, by design.
+        // finalises it in MuseJobController.) The bell gets the same
+        // cancelled row here (2026-12-06: every event has a bell
+        // row now, not just ready/failed).
         if ($target === ProcessingJob::STATE_CANCELLED) {
+            Notification::firstOrCreate(
+                [
+                    'user_id' => $job->user_id,
+                    'job_id' => $job->id,
+                    'type' => Notification::TYPE_JOB_CANCELLED,
+                ],
+                [
+                    'title' => "Job #{$job->id} was cancelled",
+                    'body' => 'You cancelled this job.',
+                    'link' => "/jobs/{$job->id}",
+                ]
+            );
             PushDispatcher::dispatchJobEvent(
                 $job->fresh(),
                 PushDispatcher::EVENT_JOB_CANCELLED,

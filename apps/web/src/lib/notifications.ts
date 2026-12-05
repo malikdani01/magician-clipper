@@ -1,8 +1,9 @@
 /**
  * In-app notifications API client — GET /api/v1/notifications,
  * PATCH /api/v1/notifications/{id}/read, POST /read-all.
- * Notifications are created by the backend when a job turns Ready or
- * Failed (one per job + type). All calls hit the real Laravel backend.
+ * Notifications are created by the backend for every job event —
+ * started, ready, failed, cancelled (one per job + type). All calls
+ * hit the real Laravel backend.
  */
 
 import { API_URL, getToken } from './api'

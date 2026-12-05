@@ -648,6 +648,44 @@ class MuseJobController extends Controller
             }
             $job->save();
         }
+        // Notifications (2026-12-06): the bell keeps EVERY job
+        // event now, not just the terminal ones — the old
+        // "push only, no bell" rule for started/cancelled is gone
+        // (the user's "sab notification alerts" ask, 2026-12-06):
+        // a phone banner for one job replaces the last (same tag),
+        // so without these rows a fast started → failed sequence
+        // would leave no in-app record of the start or the cancel.
+        if ($public === 'processing') {
+            Notification::firstOrCreate(
+                [
+                    'user_id' => $job->user_id,
+                    'job_id' => $job->id,
+                    'type' => Notification::TYPE_JOB_STARTED,
+                ],
+                [
+                    'title' => "Job #{$job->id} started",
+                    'body' => 'Your clips are being made now.',
+                    'link' => "/jobs/{$job->id}",
+                ]
+            );
+        } elseif ($public === 'cancelled') {
+            // The reason was stored when the cancel was requested
+            // (user or admin) — the worker never knows who asked.
+            $cancelReason = $job->fresh()->cancellation_reason
+                ?? 'Cancelled before it finished.';
+            Notification::firstOrCreate(
+                [
+                    'user_id' => $job->user_id,
+                    'job_id' => $job->id,
+                    'type' => Notification::TYPE_JOB_CANCELLED,
+                ],
+                [
+                    'title' => "Job #{$job->id} was cancelled",
+                    'body' => $cancelReason,
+                    'link' => "/jobs/{$job->id}",
+                ]
+            );
+        }
         if ($public === 'ready') {
             $clipCount = $job->clips()->count();
             Notification::firstOrCreate(
@@ -692,12 +730,11 @@ class MuseJobController extends Controller
 
         // Web Push (2026-12-02): the same real transition, to the
         // job owner's browsers — started, ready, failed, cancelled.
-        // Note the in-app bell deliberately stays ready/failed only
-        // ("Processing alone notifies nobody", NotificationTest):
-        // started/cancelled get a phone push and no bell row.
-        // Best-effort like webhooks: a push failure never breaks
-        // this response; the dispatcher catches everything, dedupes
-        // on (job, event), and prunes dead endpoints.
+        // The in-app bell now gets a row for every event too
+        // (2026-12-06). Best-effort like webhooks: a push failure
+        // never breaks this response; the dispatcher catches
+        // everything, dedupes on (job, event), and prunes dead
+        // endpoints.
         match ($public) {
             'processing' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_STARTED),
             'ready' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_READY),
@@ -706,7 +743,15 @@ class MuseJobController extends Controller
                 PushDispatcher::EVENT_JOB_FAILED,
                 $validated['error_reason'] ?? null,
             ),
-            'cancelled' => PushDispatcher::dispatchJobEvent($job->fresh(), PushDispatcher::EVENT_JOB_CANCELLED),
+            // The cancel reason was stored when the cancel was
+            // requested — without it the push would say only
+            // "was cancelled" with no reason (the gap found in the
+            // 2026-12-06 audit).
+            'cancelled' => PushDispatcher::dispatchJobEvent(
+                $job->fresh(),
+                PushDispatcher::EVENT_JOB_CANCELLED,
+                $job->fresh()->cancellation_reason ?? 'Cancelled before it finished.',
+            ),
             default => null,
         };
 
