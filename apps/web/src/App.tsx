@@ -23,6 +23,7 @@ import { ConnectedAccountsPage } from './pages/ConnectedAccounts'
 import { JobsPage } from './pages/Jobs'
 import { LibraryPage } from './pages/Library'
 import { InstallPrompt } from './components/InstallPrompt'
+import { NotificationPrompt } from './components/NotificationPrompt'
 import { LoginPage } from './pages/Login'
 import { NotFoundPage } from './pages/NotFound'
 import { PlansPage } from './pages/Plans'
@@ -191,6 +192,10 @@ export function App() {
             {/* PWA (2026-11-29): floating install prompt on every page,
                 including the auth pages — hidden once installed. */}
             <InstallPrompt />
+            {/* First-visit notification permission (2026-12-06): asks
+                once on first open as a signed-in user; sequenced
+                after the install card so the two never stack. */}
+            <NotificationPrompt />
           </PreferencesProvider>
         </AuthProvider>
       </ProjectProvider>

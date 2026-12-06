@@ -152,6 +152,11 @@ export type TranslationKey =
   | 'pushThisBrowser'
   | 'pushOtherBrowsers'
   | 'pushRemove'
+  | 'notifPromptTitle'
+  | 'notifPromptBody'
+  | 'notifPromptAllow'
+  | 'notifPromptDeny'
+  | 'notifPromptChangeLater'
   | 'bellPushHint'
   | 'bellPushBlocked'
   | 'appearance'
@@ -349,6 +354,12 @@ const EN: Record<TranslationKey, string> = {
   pushThisBrowser: 'This browser',
   pushOtherBrowsers: 'Other browsers',
   pushRemove: 'Remove',
+  notifPromptTitle: 'Allow Magician Clipper to send you notifications?',
+  notifPromptBody:
+    'Allow notifications and we will tell you when your clips are ready, when a job fails or is cancelled, and when a watched channel posts a new video.',
+  notifPromptAllow: 'Allow',
+  notifPromptDeny: "Don't allow",
+  notifPromptChangeLater: 'You can change this anytime in Settings → Notifications.',
   bellPushHint:
     'Turn on clip notifications in Settings → Notifications to get a phone alert when a job is ready.',
   bellPushBlocked:
@@ -551,6 +562,12 @@ const UR: Partial<Record<TranslationKey, string>> = {
   pushThisBrowser: 'Is browser',
   pushOtherBrowsers: 'Doosre browsers',
   pushRemove: 'Hata dein',
+  notifPromptTitle: 'Kya Magician Clipper aap ko notifications bhej sakta hai?',
+  notifPromptBody:
+    'Notifications on karein — jab aap ke clips tayyar hon, job fail ya cancel ho, ya watched channel par nayi video aaye, to aap ko phone par notification milegi.',
+  notifPromptAllow: 'Allow karein',
+  notifPromptDeny: 'Allow na karein',
+  notifPromptChangeLater: 'Aap ye kabhi bhi Settings → Notifications mein badal sakte hain.',
   bellPushHint:
     'Job tayyar hote hi phone par alert ke liye Settings → Notifications mein clip notifications on karein.',
   bellPushBlocked:

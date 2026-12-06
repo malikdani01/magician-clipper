@@ -32,6 +32,9 @@ export interface BeforeInstallPromptEvent extends Event {
 declare global {
   interface Window {
     __deferredInstallPrompt?: BeforeInstallPromptEvent
+    /** Live mirror of this card's visibility — NotificationPrompt reads
+        it (and the event below) so the two popups never stack. */
+    __magicianInstallPromptVisible?: boolean
   }
 }
 
@@ -132,6 +135,17 @@ export function InstallPrompt() {
       window.removeEventListener('magician-installed', onInstalled)
     }
   }, [])
+
+  // Notification sequencing (2026-12-06): broadcast visibility so the
+  // first-visit notification popup (NotificationPrompt) can wait its
+  // turn — the user never sees both popups at once. The window flag
+  // is the synchronous mirror for a listener that mounts later.
+  useEffect(() => {
+    window.__magicianInstallPromptVisible = visible
+    window.dispatchEvent(
+      new CustomEvent('magician-install-prompt', { detail: { visible } }),
+    )
+  }, [visible])
 
   const dismiss = () => {
     try {
