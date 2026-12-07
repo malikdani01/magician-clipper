@@ -748,6 +748,31 @@ class FullCoverageNotificationsTest extends TestCase
         $this->assertSame(1, Notification::where('type', Notification::TYPE_PLAN_EXPIRED)->count());
         $this->assertCount(1, $this->fakeSender->calls);
     }
+
+    public function test_bridge_poll_calls_both_checks_in_the_same_minute(): void
+    {
+        // Throttle-collision regression (2026-12-07): both 1/min Muse
+        // endpoints used the bare `throttle:1,1`, and Laravel keys
+        // that bucket by domain + IP — NOT by route — so the two
+        // routes shared ONE token. The bridge poll calls
+        // channel-watches/check first and check-due second, seconds
+        // apart, from the same egress IP, so check-due ALWAYS got
+        // 429 (565 attempts in the worker log, 563 x 429, zero
+        // successes since f662482) and the due-post reminders +
+        // plan-expiry sweep never ran. Each endpoint now has its own
+        // named 1/min limiter, so the poll's two calls in the same
+        // minute must BOTH succeed — the second must NOT 429.
+        $this->withHeaders($this->museHeaders())
+            ->postJson('/api/v1/muse/channel-watches/check')
+            ->assertOk()
+            ->assertJsonPath('checked', 0);
+
+        $this->withHeaders($this->museHeaders())
+            ->postJson('/api/v1/muse/scheduled-posts/check-due')
+            ->assertOk()
+            ->assertJsonPath('due_posts_reminded', 0)
+            ->assertJsonPath('plans_expired', 0);
+    }
 }
 
 /**

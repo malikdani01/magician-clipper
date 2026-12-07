@@ -490,14 +490,19 @@ Route::prefix('v1')->group(function () {
         Route::patch('/rerenders/{rerender}/status', [MuseJobController::class, 'updateRerenderStatus']);
         // Batch 25: the bridge poll checks due channel watches here
         // (one call a minute; a run checks at most 10 watches).
+        // Named 1/min limiter (AppServiceProvider::boot) — NOT a
+        // bare `throttle:1,1`: Laravel keys the bare throttle by
+        // domain + IP, not by route, so the bare form shared ONE
+        // token with check-due below and check-due ALWAYS got 429
+        // (2026-12-07 fix).
         Route::post('/channel-watches/check', [MuseJobController::class, 'checkChannelWatches'])
-            ->middleware('throttle:1,1');
+            ->middleware('throttle:muse-channel-watch-check');
         // Full notification coverage (2026-12-06): the bridge poll
         // checks due scheduled posts + expired plans here, right
-        // next to the channel-watch check — same auth, same
-        // 1/min throttle.
+        // next to the channel-watch check — same auth, same 1/min
+        // rate, but its OWN named limiter bucket (see above).
         Route::post('/scheduled-posts/check-due', [MuseJobController::class, 'checkScheduledPostsDue'])
-            ->middleware('throttle:1,1');
+            ->middleware('throttle:muse-scheduled-posts-check-due');
         Route::post('/clips/{clip}/file', [MuseJobController::class, 'replaceClipFile'])
             ->middleware('throttle:30,1');
         // Batch 9: an A/B variant render uploads as a NEW clip row

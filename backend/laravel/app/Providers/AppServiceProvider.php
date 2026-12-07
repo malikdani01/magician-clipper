@@ -6,7 +6,10 @@ use App\Models\Clip;
 use App\Models\Project;
 use App\Policies\ClipPolicy;
 use App\Policies\ProjectPolicy;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
@@ -39,6 +42,29 @@ class AppServiceProvider extends ServiceProvider
             }
 
             return null;
+        });
+
+        // Named 1/min rate limiters for the two Muse bridge-poll
+        // endpoints (2026-12-07 fix — see routes/api.php). Each
+        // limiter gets its OWN bucket, keyed by caller IP.
+        //
+        // DO NOT collapse these back into a bare `throttle:1,1`:
+        // Laravel keys the bare throttle bucket by domain + IP, NOT
+        // by route, so two routes sharing `throttle:1,1` share ONE
+        // token. The bridge poll calls channel-watches/check first
+        // and check-due second, seconds apart, from the same egress
+        // IP — the first call ate the only token and check-due ALWAYS
+        // got 429 (565 attempts in the worker log, 563 x 429, zero
+        // successes since f662482), so the due-post reminders and
+        // plan-expiry sweep never ran in practice. A named limiter
+        // prefixes its cache key with the limiter name, so the two
+        // endpoints can never share a bucket again while each stays
+        // at 1/min.
+        RateLimiter::for('muse-channel-watch-check', function (Request $request) {
+            return Limit::perMinute(1)->by($request->ip());
+        });
+        RateLimiter::for('muse-scheduled-posts-check-due', function (Request $request) {
+            return Limit::perMinute(1)->by($request->ip());
         });
 
         // Generated URLs (clip download_url, etc.) must use the same
