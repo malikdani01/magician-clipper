@@ -23,9 +23,24 @@ FROM php:8.3-apache
 # code in app/, routes/ or the seeders touches SQLite — it is only
 # the local-dev default and the phpunit driver, neither of which
 # runs inside this image.
+# postgresql-client-18 comes from the official PGDG apt repository,
+# NOT Debian's postgresql-client: Debian trixie ships pg_dump 17, and
+# pg_dump refuses to dump a NEWER server — Render's PostgreSQL is 18.x,
+# so every live backup failed with "server version mismatch" (found
+# 2026-12-18, first real backup attempt). The client major must be >=
+# the server major; bump this package when Render moves past 18.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail \
+        https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && printf 'Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: %s-pgdg\nComponents: main\nSigned-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc\n' \
+        "$(. /etc/os-release && echo "$VERSION_CODENAME")" \
+        > /etc/apt/sources.list.d/pgdg.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
-        postgresql-client \
+        postgresql-client-18 \
         libpq-dev \
         libcurl4-openssl-dev \
         libzip-dev \
@@ -36,7 +51,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # PHP extensions the app needs:
-#   postgresql-client     — pg_dump + psql for `php artisan db:backup` /
+#   postgresql-client-18  — pg_dump + psql for `php artisan db:backup` /
 #                           db:restore (Batch 9 deploy-safety work).
 #                           The PHP extension above (pdo_pgsql) does NOT
 #                           ship these binaries, so the backup command
