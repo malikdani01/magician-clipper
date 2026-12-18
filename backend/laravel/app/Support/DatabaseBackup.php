@@ -104,13 +104,22 @@ class DatabaseBackup
         $filename = self::filenameForNow();
         $path = $dir.DIRECTORY_SEPARATOR.$filename;
 
-        $method = match ($driver) {
-            'pgsql' => self::dumpPostgres($path),
-            'sqlite' => self::dumpSqlite($path),
-            default => throw new RuntimeException(
-                "Database backup is not supported for driver '{$driver}' — only pgsql and sqlite."
-            ),
-        };
+        try {
+            $method = match ($driver) {
+                'pgsql' => self::dumpPostgres($path),
+                'sqlite' => self::dumpSqlite($path),
+                default => throw new RuntimeException(
+                    "Database backup is not supported for driver '{$driver}' — only pgsql and sqlite."
+                ),
+            };
+        } catch (\Throwable $e) {
+            // A failed dump must not leave a partial/empty .sql.gz
+            // behind: latest() would present it as the newest backup
+            // (seen live 2026-12-18: a 20-byte empty gzip from a
+            // failed pg_dump showed as "Latest backup").
+            @unlink($path);
+            throw $e;
+        }
 
         $createdAt = gmdate('c');
         $cloudKey = null;
@@ -211,12 +220,58 @@ class DatabaseBackup
     // PostgreSQL
     // ------------------------------------------------------------------
 
+    /**
+     * Effective pgsql connection settings for pg_dump/psql.
+     *
+     * Live (Render) the database is configured ONLY via DB_URL; the
+     * discrete host/port/database/username/password config values keep
+     * their local defaults (127.0.0.1 etc.) because Laravel parses the
+     * URL inside its connector, not into config. Reading the raw
+     * config therefore sent pg_dump to localhost and every live backup
+     * failed with connection-refused (found 2026-12-18, first real
+     * use). Parse the URL here with the same precedence Laravel uses:
+     * URL components override the discrete values.
+     */
+    public static function pgsqlConfig(): array
+    {
+        $cfg = (array) config('database.connections.pgsql');
+        $url = $cfg['url'] ?? null;
+        if (is_string($url) && $url !== '') {
+            $parts = parse_url($url);
+            if ($parts !== false) {
+                if (! empty($parts['host'])) {
+                    $cfg['host'] = $parts['host'];
+                }
+                if (! empty($parts['port'])) {
+                    $cfg['port'] = $parts['port'];
+                }
+                if (! empty($parts['user'])) {
+                    $cfg['username'] = urldecode($parts['user']);
+                }
+                if (isset($parts['pass'])) {
+                    $cfg['password'] = urldecode($parts['pass']);
+                }
+                if (! empty($parts['path']) && $parts['path'] !== '/') {
+                    $cfg['database'] = urldecode(ltrim($parts['path'], '/'));
+                }
+                if (! empty($parts['query'])) {
+                    parse_str($parts['query'], $query);
+                    if (! empty($query['sslmode'])) {
+                        $cfg['sslmode'] = $query['sslmode'];
+                    }
+                }
+            }
+        }
+
+        return $cfg;
+    }
+
     /** Stream pg_dump into $path (gzipped). Returns the method string. */
     private static function dumpPostgres(string $path): string
     {
         self::requireBinary('pg_dump', 'postgresql-client');
 
-        $cfg = config('database.connections.pgsql');
+        $cfg = self::pgsqlConfig();
         $command = [
             'pg_dump',
             '--no-owner',
@@ -257,7 +312,7 @@ class DatabaseBackup
     {
         self::requireBinary('psql', 'postgresql-client');
 
-        $cfg = config('database.connections.pgsql');
+        $cfg = self::pgsqlConfig();
         $sql = self::decompressToTemp($file, 'sql');
 
         try {
@@ -287,6 +342,9 @@ class DatabaseBackup
         $env = ['PGCONNECT_TIMEOUT' => '10'];
         if (! empty($cfg['password'])) {
             $env['PGPASSWORD'] = (string) $cfg['password'];
+        }
+        if (! empty($cfg['sslmode']) && $cfg['sslmode'] !== 'prefer') {
+            $env['PGSSLMODE'] = (string) $cfg['sslmode'];
         }
 
         return $env;

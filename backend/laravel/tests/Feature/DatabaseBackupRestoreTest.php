@@ -108,6 +108,71 @@ class DatabaseBackupRestoreTest extends TestCase
         $this->assertCount(2, glob($this->backupDir.'/*.sql.gz') ?: []);
     }
 
+    /**
+     * Live (Render) the DB is configured only via DB_URL and the
+     * discrete config values keep local defaults — pg_dump must use
+     * the URL's host/credentials, not 127.0.0.1 (2026-12-18 bug:
+     * every live backup failed connection-refused).
+     */
+    public function test_pgsql_config_parses_db_url_over_local_defaults(): void
+    {
+        config([
+            'database.connections.pgsql.url' => 'postgres://clipper_user:p%40ss%3Aword@dpg-example-a.oregon-postgres.render.com:5433/clipper_db?sslmode=require',
+            'database.connections.pgsql.host' => '127.0.0.1',
+            'database.connections.pgsql.port' => '5432',
+            'database.connections.pgsql.database' => 'magician_clipper',
+            'database.connections.pgsql.username' => 'root',
+            'database.connections.pgsql.password' => '',
+        ]);
+
+        $cfg = DatabaseBackup::pgsqlConfig();
+
+        $this->assertSame('dpg-example-a.oregon-postgres.render.com', $cfg['host']);
+        $this->assertSame(5433, $cfg['port']);
+        $this->assertSame('clipper_db', $cfg['database']);
+        $this->assertSame('clipper_user', $cfg['username']);
+        $this->assertSame('p@ss:word', $cfg['password']);
+        $this->assertSame('require', $cfg['sslmode']);
+    }
+
+    public function test_pgsql_config_without_url_keeps_discrete_values(): void
+    {
+        config([
+            'database.connections.pgsql.url' => null,
+            'database.connections.pgsql.host' => 'db.internal',
+            'database.connections.pgsql.port' => '5432',
+            'database.connections.pgsql.database' => 'clipper',
+            'database.connections.pgsql.username' => 'clipper',
+            'database.connections.pgsql.password' => 'secret',
+        ]);
+
+        $cfg = DatabaseBackup::pgsqlConfig();
+
+        $this->assertSame('db.internal', $cfg['host']);
+        $this->assertSame('clipper', $cfg['database']);
+        $this->assertSame('clipper', $cfg['username']);
+    }
+
+    /**
+     * A failed dump leaves NO partial .sql.gz behind — latest() must
+     * never present an empty file as the newest backup.
+     */
+    public function test_failed_backup_leaves_no_partial_file(): void
+    {
+        config(['database.connections.sqlite.database' => $this->scratchDir.'/missing.sqlite']);
+        DB::purge('sqlite');
+
+        try {
+            DatabaseBackup::create(null, $this->backupDir);
+            $this->fail('Expected the backup to fail for a missing database file.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('not found', $e->getMessage());
+        }
+
+        $this->assertCount(0, glob($this->backupDir.'/*.sql.gz') ?: []);
+        $this->assertNull(DatabaseBackup::latest($this->backupDir));
+    }
+
     public function test_restore_refuses_a_missing_file(): void
     {
         $this->assertSame(1, Artisan::call('db:restore', [
