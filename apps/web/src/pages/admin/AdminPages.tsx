@@ -1820,6 +1820,7 @@ function AdminBackupSection() {
   const [creating, setCreating] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [restoreFile, setRestoreFile] = useState<File | null>(null)
+  const [confirmRestore, setConfirmRestore] = useState(false)
   const [restoring, setRestoring] = useState(false)
   const [restoreResult, setRestoreResult] = useState<string | null>(null)
 
@@ -1903,13 +1904,14 @@ function AdminBackupSection() {
 
   async function onRestore() {
     if (!restoreFile) return
-    const confirmed = window.confirm(
-      `Restore "${restoreFile.name}"?\n\n` +
-        'This OVERWRITES the current database with the backup file. ' +
-        'A fresh safety backup of the current database is taken first, ' +
-        'so this can be undone. You may need to sign in again afterwards.',
-    )
-    if (!confirmed) return
+    // Inline two-step confirmation (not window.confirm, which some
+    // browsers/webviews silently auto-dismiss): first click arms the
+    // confirmation row below, second click actually restores.
+    if (!confirmRestore) {
+      setConfirmRestore(true)
+      return
+    }
+    setConfirmRestore(false)
     setMessage(null)
     setErrorMsg(null)
     setRestoreResult(null)
@@ -2072,7 +2074,10 @@ function AdminBackupSection() {
             type="file"
             accept=".sql.gz,.sql"
             aria-label="Backup file to restore"
-            onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              setRestoreFile(e.target.files?.[0] ?? null)
+              setConfirmRestore(false)
+            }}
             className="max-w-full text-sm text-[var(--color-text-muted)] file:mr-3 file:rounded-xl file:border file:border-ink-border file:bg-ink-panel2 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-ink-border"
           />
           <button
@@ -2084,6 +2089,32 @@ function AdminBackupSection() {
             {restoring ? 'Restoring…' : 'Restore backup'}
           </button>
         </div>
+        {confirmRestore && restoreFile ? (
+          <div className="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/10 p-3">
+            <p className="text-sm text-amber-200">
+              Restore &ldquo;{restoreFile.name}&rdquo;? This overwrites the current database.
+              A fresh safety backup is taken first, so it can be undone.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={onRestore}
+                disabled={restoring}
+                className="rounded-xl bg-red-500 px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Yes, restore now
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmRestore(false)}
+                disabled={restoring}
+                className="rounded-xl border border-ink-border bg-ink-panel2 px-5 py-2.5 text-sm font-medium text-white hover:bg-ink-border disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : null}
         {restoreResult ? <p className="mt-3 text-sm text-emerald-300">{restoreResult}</p> : null}
         {restoreCmd ? (
           <>
