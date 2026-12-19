@@ -786,10 +786,9 @@ class AdminController extends Controller
      *
      * Returns the newest local backup (or null), whether the signed-in
      * admin has cloud storage configured (backups upload there too),
-     * and the EXACT restore command — restore stays an artisan
-     * command on purpose (a web-request restore can time out
-     * mid-restore and corrupt data), so the panel shows the command
-     * instead of a restore button.
+     * and the EXACT artisan restore command. The panel also offers a
+     * restore upload (restoreBackup below); the command stays as the
+     * server-side alternative for very large dumps.
      */
     public function backupInfo(Request $request)
     {
@@ -853,6 +852,110 @@ class AdminController extends Controller
             $latest['filename'],
             ['Content-Type' => 'application/gzip']
         );
+    }
+
+    /**
+     * POST /api/v1/admin/backup/restore — restore an uploaded backup
+     * file (.sql.gz or .sql, max 50 MB) into the CURRENT database
+     * (2026-12-20, Neon migration: Render free has no shell, so the
+     * panel upload is how a verified backup gets into a fresh
+     * database; the artisan db:restore command remains for shell use).
+     *
+     * Safety, same order as DbRestoreCommand:
+     * 1. Row counts before.
+     * 2. A FRESH safety backup of the current database — if it fails,
+     *    the restore is NOT attempted.
+     * 3. Restore (psql ON_ERROR_STOP for PostgreSQL, file replacement
+     *    for SQLite). Our dump is ~367 KB uncompressed, so this takes
+     *    seconds, not a web-request timeout risk at this size; the
+     *    50 MB cap keeps it that way.
+     * 4. Row counts after + activity log.
+     *
+     * The upload is stored under storage/app/backups (not
+     * web-accessible) with a random name and deleted afterwards.
+     * Restoring replaces sessions/personal_access_tokens too, so the
+     * admin's own token may stop working — expected; the panel tells
+     * the admin re-login may be needed. The session is deliberately
+     * not preserved across a restore.
+     */
+    public function restoreBackup(Request $request)
+    {
+        $request->validate([
+            'file' => ['required', 'file', 'max:51200'],
+        ], [
+            'file.required' => 'Choose a backup file (.sql.gz or .sql) to restore.',
+            'file.file' => 'The restore upload must be a file.',
+            'file.max' => 'The backup file is too large — the limit is 50 MB.',
+        ]);
+
+        $upload = $request->file('file');
+        $originalName = (string) $upload->getClientOriginalName();
+        $lower = Str::lower($originalName);
+        $extension = str_ends_with($lower, '.sql.gz') ? 'sql.gz'
+            : (str_ends_with($lower, '.sql') ? 'sql' : null);
+        if ($extension === null) {
+            return response()->json([
+                'message' => 'Only backup files ending in .sql.gz or .sql can be restored.',
+                'errors' => ['file' => ['Only backup files ending in .sql.gz or .sql can be restored.']],
+            ], 422);
+        }
+
+        $tempPath = DatabaseBackup::backupDirectory()
+            .DIRECTORY_SEPARATOR.'restore-upload-'.bin2hex(random_bytes(6)).'.'.$extension;
+
+        try {
+            $upload->move(dirname($tempPath), basename($tempPath));
+
+            $countsBefore = DatabaseBackup::tableCounts();
+
+            // Safety first: snapshot the live database before touching
+            // it. If this fails, abort — restore is never attempted.
+            try {
+                $safety = DatabaseBackup::create($request->user());
+            } catch (\Throwable $e) {
+                return response()->json([
+                    'message' => 'Safety backup failed ('.$e->getMessage().') — restore aborted, nothing changed.',
+                ], 500);
+            }
+
+            try {
+                DatabaseBackup::restore($tempPath);
+            } catch (\Throwable $e) {
+                return response()->json([
+                    'message' => 'Restore failed: '.$e->getMessage(),
+                    'safety_backup' => $safety['filename'],
+                ], 500);
+            }
+
+            // SQLite restore replaced the file under the live
+            // connection — drop the stale handle so counts (and the
+            // activity log) read the restored database.
+            if (config('database.default') === 'sqlite') {
+                DB::purge('sqlite');
+            }
+
+            $countsAfter = DatabaseBackup::tableCounts();
+
+            try {
+                AdminActivityLog::record($request->user(), 'admin.backup_restored', null, null, [
+                    'uploaded_filename' => $originalName,
+                    'safety_backup' => $safety['filename'],
+                ]);
+            } catch (\Throwable) {
+                // The restore already succeeded; a log row must never
+                // turn it into a reported failure (e.g. the restored
+                // database has no user with the admin's old id).
+            }
+
+            return response()->json([
+                'message' => 'Restore complete. You may need to sign in again.',
+                'counts_before' => $countsBefore,
+                'counts_after' => $countsAfter,
+                'safety_backup' => $safety['filename'],
+            ]);
+        } finally {
+            @unlink($tempPath);
+        }
     }
 
     /** Public shape of a backup for the panel (paths stay server-side). */

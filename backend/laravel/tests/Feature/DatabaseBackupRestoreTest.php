@@ -2,13 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Models\AdminActivityLog;
 use App\Models\JobPreset;
 use App\Models\User;
 use App\Models\UserSetting;
 use App\Support\DatabaseBackup;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -171,6 +174,71 @@ class DatabaseBackupRestoreTest extends TestCase
 
         $this->assertCount(0, glob($this->backupDir.'/*.sql.gz') ?: []);
         $this->assertNull(DatabaseBackup::latest($this->backupDir));
+    }
+
+    /**
+     * Panel restore upload (2026-12-20, Neon migration): an admin
+     * uploads a backup file, the endpoint takes a safety backup of
+     * the current database first, restores, and reports counts.
+     * The safety backup lands in the default backup directory (the
+     * controller has no directory override) — removed in finally,
+     * same pattern as AdminBackupTest's dummy latest-backup file.
+     */
+    public function test_admin_restore_upload_roundtrip(): void
+    {
+        $admin = User::factory()->create(['name' => 'Restore Owner', 'role' => 'admin']);
+        $preset = JobPreset::create([
+            'user_id' => $admin->id,
+            'name' => 'Upload preset',
+            'settings' => ['caption_style' => 'marker'],
+        ]);
+        $backup = DatabaseBackup::create($admin, $this->backupDir);
+
+        // Mutate the live database after the backup.
+        $preset->delete();
+        $admin->update(['name' => 'Mutated Name']);
+        $this->assertSame(0, DatabaseBackup::tableCounts()['job_presets']);
+
+        $safetyPath = null;
+        try {
+            Sanctum::actingAs($admin);
+            $response = $this->post('/api/v1/admin/backup/restore', [
+                'file' => new UploadedFile(
+                    $backup['path'],
+                    $backup['filename'],
+                    'application/gzip',
+                    null,
+                    true,
+                ),
+            ], ['Accept' => 'application/json']);
+
+            $response->assertOk();
+            $this->assertSame(0, $response->json('counts_before.job_presets'));
+            $this->assertSame(1, $response->json('counts_after.job_presets'));
+            $this->assertSame(1, $response->json('counts_after.users'));
+
+            // Safety backup of the mutated state was taken first and
+            // its filename reported; the upload itself is gone.
+            $safetyPath = DatabaseBackup::backupDirectory()
+                .DIRECTORY_SEPARATOR.$response->json('safety_backup');
+            $this->assertFileExists($safetyPath);
+            $this->assertFileDoesNotExist($backup['path']);
+
+            DB::purge('sqlite');
+            $this->assertSame('Restore Owner', User::find($admin->id)->name);
+            $this->assertNotNull(JobPreset::find($preset->id));
+            $this->assertDatabaseHas('admin_activity_log', [
+                'admin_id' => $admin->id,
+                'action' => 'admin.backup_restored',
+            ]);
+            $log = AdminActivityLog::where('action', 'admin.backup_restored')->first();
+            $this->assertSame($backup['filename'], $log->details['uploaded_filename']);
+            $this->assertSame($response->json('safety_backup'), $log->details['safety_backup']);
+        } finally {
+            if ($safetyPath !== null) {
+                @unlink($safetyPath);
+            }
+        }
     }
 
     public function test_restore_refuses_a_missing_file(): void

@@ -1819,6 +1819,9 @@ function AdminBackupSection() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [restoreFile, setRestoreFile] = useState<File | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreResult, setRestoreResult] = useState<string | null>(null)
 
   const latest = created ?? data?.backup ?? null
   const cloud = cloudConfigured ?? data?.cloud_configured ?? false
@@ -1895,6 +1898,79 @@ function AdminBackupSection() {
       setErrorMsg(err instanceof Error ? err.message : 'Could not reach the backend.')
     } finally {
       setDownloading(false)
+    }
+  }
+
+  async function onRestore() {
+    if (!restoreFile) return
+    const confirmed = window.confirm(
+      `Restore "${restoreFile.name}"?\n\n` +
+        'This OVERWRITES the current database with the backup file. ' +
+        'A fresh safety backup of the current database is taken first, ' +
+        'so this can be undone. You may need to sign in again afterwards.',
+    )
+    if (!confirmed) return
+    setMessage(null)
+    setErrorMsg(null)
+    setRestoreResult(null)
+    const token = getToken()
+    if (!token) {
+      setErrorMsg('Sign in again — your session expired.')
+      return
+    }
+    setRestoring(true)
+    try {
+      const form = new FormData()
+      form.append('file', restoreFile)
+      const res = await fetch(`${API_URL}/admin/backup/restore`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+        body: form,
+      })
+      const body = (await res.json().catch(() => null)) as {
+        message?: unknown
+        counts_before?: Record<string, number>
+        counts_after?: Record<string, number>
+        safety_backup?: unknown
+      } | null
+      if (!res.ok) {
+        const safety =
+          typeof body?.safety_backup === 'string' && body.safety_backup
+            ? ` Safety backup taken first: ${body.safety_backup}.`
+            : ''
+        setErrorMsg(
+          (typeof body?.message === 'string' && body.message
+            ? body.message
+            : `Restore failed (HTTP ${res.status}).`) + safety,
+        )
+        return
+      }
+      const counts = (label: string, c?: Record<string, number>) =>
+        c
+          ? `${label}: ${Object.entries(c)
+              .map(([table, n]) => `${table}=${n}`)
+              .join(', ')}.`
+          : ''
+      setRestoreResult(
+        [
+          typeof body?.message === 'string' && body.message
+            ? body.message
+            : 'Restore complete. You may need to sign in again.',
+          counts('Rows before', body?.counts_before),
+          counts('Rows after', body?.counts_after),
+          typeof body?.safety_backup === 'string' && body.safety_backup
+            ? `Safety backup of the previous database: ${body.safety_backup} (download it from above if you need it).`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      )
+      setRestoreFile(null)
+      retry()
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not reach the backend.')
+    } finally {
+      setRestoring(false)
     }
   }
 
@@ -1984,19 +2060,44 @@ function AdminBackupSection() {
         </button>
       </div>
 
-      {restoreCmd ? (
-        <div className="mt-5">
-          <p className="text-sm font-medium text-white">Restore</p>
-          <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-            Restore is a server command, not a button — a web request can time out mid-restore
-            and corrupt data. Run it in the Render shell (or locally). It takes a fresh safety
-            backup first and needs <code className="font-mono text-xs text-white">--force</code>.
-          </p>
-          <code className="mt-2 block overflow-x-auto rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 font-mono text-xs text-white">
-            {restoreCmd}
-          </code>
+      <div className="mt-5">
+        <p className="text-sm font-medium text-white">Restore from backup file</p>
+        <p className="mt-1 text-sm text-amber-300">
+          Warning: restoring overwrites the current database with the backup file. A fresh
+          safety backup of the current database is taken first, so it can be undone. You may
+          need to sign in again afterwards.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <input
+            type="file"
+            accept=".sql.gz,.sql"
+            aria-label="Backup file to restore"
+            onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+            className="max-w-full text-sm text-[var(--color-text-muted)] file:mr-3 file:rounded-xl file:border file:border-ink-border file:bg-ink-panel2 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white hover:file:bg-ink-border"
+          />
+          <button
+            type="button"
+            onClick={onRestore}
+            disabled={!restoreFile || restoring}
+            className="rounded-xl btn-aurora px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {restoring ? 'Restoring…' : 'Restore backup'}
+          </button>
         </div>
-      ) : null}
+        {restoreResult ? <p className="mt-3 text-sm text-emerald-300">{restoreResult}</p> : null}
+        {restoreCmd ? (
+          <>
+            <p className="mt-4 text-sm text-[var(--color-text-muted)]">
+              Server alternative (for very large dumps): run this in a shell. It also takes a
+              fresh safety backup first and needs{' '}
+              <code className="font-mono text-xs text-white">--force</code>.
+            </p>
+            <code className="mt-2 block overflow-x-auto rounded-xl border border-ink-border bg-ink-panel2 px-3 py-2 font-mono text-xs text-white">
+              {restoreCmd}
+            </code>
+          </>
+        ) : null}
+      </div>
     </div>
   )
 }

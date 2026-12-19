@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\User;
 use App\Support\DatabaseBackup;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -39,12 +40,31 @@ class AdminBackupTest extends TestCase
         $this->getJson('/api/v1/admin/backup')->assertForbidden();
         $this->postJson('/api/v1/admin/backup')->assertForbidden();
         $this->getJson('/api/v1/admin/backup/download')->assertForbidden();
+        $this->postJson('/api/v1/admin/backup/restore')->assertForbidden();
     }
 
     public function test_unauthenticated_is_unauthorized(): void
     {
         $this->getJson('/api/v1/admin/backup')->assertUnauthorized();
         $this->postJson('/api/v1/admin/backup')->assertUnauthorized();
+        $this->postJson('/api/v1/admin/backup/restore')->assertUnauthorized();
+    }
+
+    public function test_restore_rejects_missing_and_wrong_type_files(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        // No file at all.
+        $this->postJson('/api/v1/admin/backup/restore')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('file');
+
+        // Wrong extension — only .sql.gz / .sql backups are accepted.
+        $this->post('/api/v1/admin/backup/restore', [
+            'file' => UploadedFile::fake()->create('notes.txt', 10, 'text/plain'),
+        ], ['Accept' => 'application/json'])
+            ->assertUnprocessable()
+            ->assertJsonPath('message', 'Only backup files ending in .sql.gz or .sql can be restored.');
     }
 
     public function test_info_reports_no_backup_yet(): void

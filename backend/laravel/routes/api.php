@@ -419,12 +419,16 @@ Route::prefix('v1')->group(function () {
             Route::patch('/settings/credentials', [AdminController::class, 'updateCredentials'])
                 ->middleware('throttle:5,1');
             // Batch 9: database backup & restore (deploy-safety).
-            // Create is throttled: a dump is real server work.
-            // Restore stays an artisan command — no panel endpoint.
+            // Create/restore are throttled: a dump/restore is real
+            // server work. Restore upload added 2026-12-20 for the
+            // Neon migration (Render free has no shell); it takes a
+            // fresh safety backup first, same as artisan db:restore.
             Route::get('/backup', [AdminController::class, 'backupInfo']);
             Route::post('/backup', [AdminController::class, 'createBackup'])
                 ->middleware('throttle:5,1');
             Route::get('/backup/download', [AdminController::class, 'downloadBackup']);
+            Route::post('/backup/restore', [AdminController::class, 'restoreBackup'])
+                ->middleware('throttle:5,1');
             Route::get('/system/health', [AdminController::class, 'health']);
             Route::get('/system/logs', [AdminController::class, 'logs']);
         });

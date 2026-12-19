@@ -18,9 +18,10 @@ use Illuminate\Console\Command;
  *    then prints row counts before/after so the admin can see the
  *    restore landed.
  *
- * Restore is an artisan command ON PURPOSE — never a panel button:
- * a web request can time out mid-restore and leave a half-restored
- * database. The panel shows this exact command instead.
+ * The panel also offers a restore upload (2026-12-20, Neon
+ * migration — Render free has no shell) with the same safety order;
+ * this command remains the shell route and the one to use for very
+ * large dumps, where a web request could time out mid-restore.
  */
 class DbRestoreCommand extends Command
 {
